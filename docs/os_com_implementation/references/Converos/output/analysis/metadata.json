@@ -1,0 +1,9 @@
+{
+  "title": "CONVEROS: Practical Model Checking for Verifying Rust OS Kernel Concurrency",
+  "authors": ["Ruize Tang", "Minghua Wang", "Xudong Sun", "Lin Huang", "Yu Huang", "Xiaoxing Ma"],
+  "venue": "2025 USENIX Annual Technical Conference (USENIX ATC '25)",
+  "year": 2025,
+  "pages": "1143-1159",
+  "url": "https://www.usenix.org/conference/atc25/presentation/tang",
+  "abstract": "CONVEROS is a practical model-checking methodology for concurrency modules in the Rust-based Asterinas OS. It combines multi-layered and multi-grained PlusCal/TLA+ specifications with incremental trace validation between specifications and implementation code. Its missing-event inference algorithm tolerates incomplete logging and uncertain event ordering while supporting discrepancy diagnosis. Applied to 12 concurrency modules, CONVEROS found 20 confirmed bugs with approximately four person-months of effort."
+}

@@ -1,0 +1,1469 @@
+# Extracted Text
+
+<!-- PAGE 1 -->
+PoWER Never Corrupts: Tool-Agnostic Verification
+of Crash Consistency and Corruption Detection
+Hayley LeBlanc, University of Texas at Austin; Jacob R. Lorch and Chris Hawblitzel,
+Microsoft Research; Cheng Huang and Yiheng Tao, Microsoft; Nickolai Zeldovich,
+MIT CSAIL and Microsoft Research; Vijay Chidambaram, University of Texas at Austin
+https://www.usenix.org/conference/osdi25/presentation/leblanc
+This paper is included in the Proceedings of the 19th USENIX Symposium
+on Operating Systems Design and Implementation.
+July 7–9, 2025 • Boston, MA, USA
+ISBN 978-1-939133-47-2
+Open access to the Proceedings of the 19th USENIX Symposium
+on Operating Systems Design and Implementation is sponsored by
+
+<!-- PAGE 2 -->
+PoWER Never Corrupts: Tool-Agnostic Verification of Crash Consistency
+and Corruption Detection
+HayleyLeBlanc JacobR.Lorch ChrisHawblitzel ChengHuang
+UniversityofTexasatAustin MicrosoftResearch MicrosoftResearch Microsoft
+YihengTao NickolaiZeldovich VijayChidambaram
+Microsoft MITCSAILandMicrosoftResearch UniversityofTexasatAustin
+Abstract Second,priorworkonprovablydetectingcorruptionmakes
+strongassumptionsaboutdatalayoutsthatarenotcompat-
+Storagesystemsmustmaintainintegrityevenafterrareand
+ible with all systems [21]. Third, verified storage systems
+difficult-to-test-forconditions like powerlosses andmedia
+have not been able to achieve state-of-the-art performance
+errors. Formal verification presents a promising avenue to
+thus far [7–9,21,57]. As a result,mainstream adoption of
+ensurestoragesystemsareresilient,butcurrentapproaches
+verificationforstoragesystemshasbeenlow.
+involvesignificantcomplexityandrelyonverificationcon-
+Inthispaper,wepresentanovelapproachforverifyingthat
+structsorformsoflogicbeyondwhatmostverifiersnatively
+storagesystems(1)arecrash-consistentand(2)canprovably
+support.Inthispaper,wepresenttwonewverificationtech-
+detectcorruption.Ourapproachistool-agnostic:itonlyrelies
+niquesthatrelyonlyonstandardconstructsprovidedbymost
+onHoarelogic[17,25],ghostvariables,andquantifiers,fea-
+verification tools suchas Hoare logic,ghostvariables,and
+turessupportedbymostverificationtools.Thisenablesusto
+quantifiers. First,we introduce PoWER (Preconditions on
+implementourapproachinexistingverificationtools,suchas
+WritesEnforcingRecoverability),anovelapproachtoveri-
+Dafny[45]andVerus[43],withoutchangingthetoolsthem-
+fyingcrashconsistencythatencodesitsrequirementsinthe
+selves.Ourmodelofcorruptionenablesprovablecorruption
+preconditionsofstorageAPImethods.Second,wepresenta
+detectionwithoutimposingrestrictionsondataplacement.
+newmodelofmediacorruptionforprovablecorruptiondetec-
+tiononanytypeofstoragedevice.Todemonstratethepower Todemonstrateourapproach,webuildtwoverifiedstor-
+ofthesenewtechniques,weusethemtobuildtwoverified age systems,a key-value store and a notary service,using
+storagesystemsusingtwodifferentverificationframeworks. twodifferentverificationframeworks.Weshowthatthekey-
+Webuildandverifythekey-value(KV)storeCAPYBARAKV value store achieves performance competitive with similar
+usingVerusandthenotaryserverCAPYBARANSusingDafny. unverifiedsystems.
+Bothsystemsarebuiltforpersistentmemory(PM),whichwe Verifyingcrashconsistency.Akeychallengewhenverify-
+targetduetonewchallengesitpresentstobuildingresilient ingcrashconsistencyisreasoningaboutintermediatesystem
+storagesystems.Wedevelopnewtechniquestoaddressthese statesthatmayoccurwhenanoperationisinterruptedbya
+challenges,includingthecorruption-detectingBoolean,anew crash[9].ThisisdifficultbecauseHoarelogic[17,25],the
+primitiveforatomicchecksumupdates.Bothsystemsverify basisofmostverificationtools,tradestheabilitytodescribe
+inunderaminute,andCAPYBARAKVachievesperformance these intermediate states for efficient modular verification.
+competitivewithsimilarunverifiedPMKVstores. InHoarelogic,afunctionisspecifiedbypreconditionsthat
+mustholdwhen itis invokedandpostconditions thatmust
+1 Introduction hold when it completes. Its internal behavior is otherwise
+unconstrained.
+Storage systems must preserve the integrity of stored data Priorverifiedstoragesystemshaveintroducednewframe-
+evenifrareeventslikepowerlossesormediaerrorsoccur. worksandfeatures,beyondwhatstandardverifierssupport,
+However,ensuringthatsystemsarecrashconsistentandcan to facilitate reasoning aboutintermediate states. Forexam-
+detectcorruptionisdifficult.Therehasbeenextensiveprior ple,the FSCQ file system extends Hoare logic with crash
+workontestingstoragesystemsfortheseproperties,buttest- conditions,predicatesaboutintermediatediskstatesofafunc-
+ingcannotguaranteetheabsenceofbugs[14,18–20,35,36, tion [9],in the Rocq proofassistant [11]. The VeriBetrKV
+44,46–48,50,52,69].Programverificationoffersapromising key-valuestoreaddsTLA-style[41]reasoningtoDafny[45]
+alternative:usemachine-checkedproofstoensureresiliency tosupportstatemachinerefinementproofsaboutcrashbehav-
+andcorrectnessproperties[1,7,9,21,22,38,57]. iors[21].Theseapproaches,whilepowerful,allhaveasteep
+However, verifying that storage systems are crash- learningcurveandaretiedtocertainverificationtools.
+consistent and corruption-resistant is challenging for three WeintroducePoWER(PreconditionsonWritesEnforcing
+reasons. First,verifyingcrashconsistencyrequiresspecial- Recoverability),anewapproachtoreasoningaboutstorage
+izedtoolsthatexacerbatethelearningcurveforverification. systemcrashesthat,unlikepriorwork,reliesonlyonstandard
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 839
+
+<!-- PAGE 3 -->
+constructs providedby mostverification tools. The key in- (CDB),tosupportprovablycrash-atomicCRCupdates.We
+sightbehindPoWERisthatnewformsoflogicorTLA-style useCDBsinbothCAPYBARAKVandCAPYBARANSand
+reasoningarenotrequiredtoreasonaboutcrashes;wecan findthattheysimplifymanycrash-consistencyproofs.
+insteadaddapreconditiontomethodsthatperformdurable ToillustratethatPoWERiscompatiblewithcoarse-grained
+updates stating thatallresulting crashstates mustbe legal. concurrency(ifusedwithatoollikeVerusorPerennialthat
+This can be done with Hoare logic and quantifiers, which supportsconcurrency),weextendCAPYBARAKVtosupport
+aresupportedbymostverificationtools. InPoWER,when twoformsofconcurrency.Oneextensionusesareader-writer
+developerscallthewriteAPI,theyarerequiredtosupplya locktopermitconcurrentreadersorasinglewriteratatime,
+proofthatsatisfiesthepreconditionthatthewritewillalways and another extension uses sharding to permit concurrent
+leavethestoragesysteminacrash-consistentstate. writerstokeysfallingindifferentshards.
+Theneedtowritesuchproofsmayseemdaunting,butwe WefocusourevaluationonCAPYBARAKVandfindthatit
+show how it can be greatly simplified by turning common achievescompetitiveperformancewithstate-of-the-artunveri-
+intuitions usedby storage systems developers into a setof fiedPMKVstores,outperformingthemonmanybenchmarks.
+proofstrategiesbasedonsystemdomainknowledge.These CAPYBARAKVisdesignedforanAzureStoragesystemthat
+strategiesarebasedontheinsightthatmostcrash-consistency usesbattery-backedDRAM,andhasbeenintegratedwitha
+proofscanbedischargedonlybyreasoningabouttheloca-
+prototypeRustversionofthatsystem.
+tionofthewrite,notitscontentsorspecificcrashstates.For
+Our proposed approaches and systems have several lim-
+example,ifawriteonlymodifiesbytesthatarelogicallyun-
+itations. First, PoWER relies on features that are present
+reachable,itisclearthatthewritewillnotcauseinconsistency.
+in most, but not all, verifiers. Highly-automated tools like
+PoWER does not sacrifice soundness for flexibility. We
+Yggdrasil[57]andTPot[5]havelimitedsupportforquan-
+prove thatits guarantees correspondto crashconditions in
+tifiers,whichmakesthemincompatiblewithPoWER.Sec-
+CrashHoarelogic[9]andtocrashinvariantsinPerennial[6]
+ond,whilePoWERcanbeusedtoverifyconcurrentsystems
+usingmachine-checkedproofs.
+likethosediscussedabove,itdoesnotsupportarbitraryfine-
+Verifyingcorruptiondetection.Manystoragesystemsuse grainedconcurrencyinvolvingconcurrentwritestothesame
+cyclic redundancy checks (CRCs) to detect bit corruption storageregion.Finally,aswithallverifiedsystems,thecor-
+due to media errors [4,16,21,66,67]. As with crash con- rectnessofCAPYBARAKVandCAPYBARANSdependson
+sistency,developersofverifiedsystemsmustdeterminethe thecorrectnessoftheirspecificationsandoftheverifiersand
+expectedmodelofcorruptionandCRCpropertiesuponwhich compilersthemselves.
+tobasetheirproofs.Theonlyverifiedstoragesystemsupport- Insummary,thisworkmakesthefollowingcontributions:
+ingcorruptiondetection,VeriBetrKV[21],assumesthatthe
+checksumisembeddedwiththedata,andthatbothareup- 1. PoWER,atool-agnosticwaytoverifycrashconsistency
+datedatomically.Thisisnottrueofmanyreal-worldstorage (§3.1);
+systems[58](especiallyonbyte-addressablememories),thus
+limitingitsadoption. 2. Asetofproofstrategiesandlibraryfunctionstosimplify
+Wepresentanewmodelofdatacorruptionbasedonthe crash-consistencyproofsbasedondomainknowledge
+theoreticalpropertiesofCRCsandprovidelibrariesandfunc- andnaturalintuitionsaboutstoragesystems(§3.3);
+tionsfordeveloperswritingverifiedcorruption-detectingsys-
+3. Aflexibleandsoundmodelofdatacorruptionthatfacil-
+tems.Ourmodelimposesnorestrictionsonwheredataand
+itatesproofsabouttheabsenceofcorruption(§4.1);
+itschecksumarestoredanddoesnotrequirethemtobeatom-
+icallyupdatedtogether. 4. Thecorruption-detectingBoolean,ausefulnewprimitive
+Verifiedsystems. To demonstrate PoWER andourcorrup- forreasoningaboutCRCupdatesonpersistentmemory
+tion model,we buildtwo verifiedpersistentmemory (PM) (§4.2);and
+storagesystems:CAPYBARAKV,akey-valuestorewrittenin
+5. CAPYBARAKVandCAPYBARANS,twonewverified
+Verus[43],andCAPYBARANS,anotaryservicewrittenin
+storagesystemsindifferentlanguagesthatdemonstrate
+Dafny[45].PoWERandourCRCmodelarenotrestrictedto
+ournewmethods(§5).
+PM;wetargetPMbecauseitpresentsnovelcrash-consistency
+andcorruption-detectionchallengesnotencounteredwithtra-
+ditionalstorage.
+2 Backgroundandrelatedwork
+OnesuchchallengeisthatPM’sfine-grainedatomicwrite
+size(8bytes)[64]makesitimpossibletoatomicallyupdate
+CRCswithdatausingstandardtechniques,whichweredevel- Inthissection,wediscusshowexistingapproachesestablish
+opedforstoragedeviceswithmuchlargeraccessgranularity. crash consistency and corruption detection to motivate the
+Wedevelopanewprimitive,thecorruption-detectingBoolean needforourimprovedapproaches.
+840 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 4 -->
+2.1 Identificationofstoragesystembugs itwouldrequiresignificanteffortandwouldonlybeusedby
+asmallsubsetofusers.
+Crash-consistencyandcorruption-detectionbugsimpacteven
+Incontrast,PoWERcanbeusedwithanyverifierthatsup-
+the most mature storage systems. Prior work on crash-
+portsstandardHoarelogic,ghostvariables,andquantifiers,
+consistencytestingtools[36,48,52,69]hasfoundmanypre-
+includingverifierslikeVerus[43]thatproducefastcode.Fur-
+viouslyundiscoveredbugsinthesesystems.
+thermore,webelievethatPoWERwouldremainavaluable
+Persistentmemory(PM). Persistentmemorydevicespro- contributionevenintheunlikelyeventthatCHLsupportwere
+videbyte-addressabledurablestorageatnear-DRAMlaten- addedtoVerus,becauseitcouldbeusedwithanyverification
+cies [31,68]. PM is generally mapped into an application tool.
+orstoragesystem’saddressspaceandaccessedviamemory
+Crashinvariants.GoJournal[7]andothersystemsbuilton
+loadandstoreinstructions[54,64].Unlikeblockdevices,PM
+topofPerennial[6]reason aboutcrashsafetyasaform of
+uses fine-grainedatomicwrites (8 alignedbytes [64]),and
+concurrency,where a crash causes existing threads to stop
+updatesmustbeexplicitlyflushedfromvolatileCPUcaches
+executing and a new recovery thread to start executing. In
+toensurepersistence.RecentresearchonPMstoragesystems
+particular,Perennialformalizescrashreasoningusingcrash
+has shown that they are prone to subtle crash-consistency
+invariants[6,§5.1],whicharebuiltontopofatomicinvari-
+bugs[14,18–20,35,44,46,47,50].Thesebugsarisedueto
+ants. Atomic invariants are properties that are verified to
+bothPM’scomplexlow-levelinterfaceandhigher-levelissues
+holdattheendofeveryatomicexecutionstep.Manyframe-
+innewPM-specificdesignpatterns.
+worksforverifyingconcurrentsoftware(includingIris[33]
+AlthoughPMisnotyetwidelydeployed,cloudservices
+andVerus)supportsuchatomicinvariants,buttoolsthatdo
+likeAzureStoragealreadyusePMinproduction[40].Avari-
+nothandleconcurrency(suchasDafny[45],Prusti[65],and
+etyofPM-relatedhardwareofferingsarecurrentlyindevelop-
+Creusot[13])lackthissupport.PoWERcanthusbeusedeven
+ment[15,24,37,63]andtheCXL.memprotocolisexpected
+withtoolsthatlacksupportforatomicinvariants.
+tosupportPM[2].
+PoWER is also usefulwithtools thatdo supportatomic
+invariants,butwhichmake itcumbersome to directlystate
+2.2 Formalverificationofcrashconsistency Perennial’s logically atomic crash specifications [7, §6.2],
+suchasVerus.Partsofthecoderequiringconcurrencyrea-
+Softwareverificationtoolsarebestsuitedforverifyingproper-
+soningmustuseatomicinvariants,butothercodeonlyneeds
+tiesencodablewithHoarelogic[17,25],andcrashconsistency
+toreasonaboutPoWERspecificationsandcanthusavoidthe
+doesnotseemtofitthismold.InHoarelogic,onewritesspec-
+complexityoflogicallyatomiccrashspecifications.(See§3.4
+ificationsforfunctionsintheformofpreconditions,which
+and§5.1.2.)
+must be true when the functions are invoked,and postcon-
+ditions, which must be true when the functions complete. State machine refinement. State machine refinementwas
+However,crashesmayoccurpartwaythroughfunctionexecu- originallydevelopedforverificationofdistributedsystemsin
+tion,andHoarelogicdoesnotletadeveloperdirectlyspecify theIronFleetproject[22].VeriBetrKV[21]appliesthetech-
+conditionsthatmustholdthroughoutthebodyofeachfunc- niquetoverifyakey-valuestorebasedontheintuitionthat
+tion.Forthisreason,therehasbeenmuchresearchproposing storagesoftwareinteractingwithadiskissimilartounreliable
+specializedmethodologiesforprovingcrashconsistency. nodesinteractinginadistributedsystem.Anvil[59]usesitto
+verifylivenesspropertiesofclustermanagementcontrollers.
+Crash Hoare logic. Crash Hoare logic (CHL) is used by
+Inthesesystems,eachcomponent(e.g.,asinglenode,ora
+FSCQ[9],anxv6-likefilesystemimplementedandverified
+storage system journal) is modeledas a state machine and
+inRocq[11].CHLextendstraditionalHoarereasoningwith
+provencorrectinisolationusingHoarelogicassumingasyn-
+crashconditionsthatdescribesystemstateintheeventofa
+chronousandcrash-freeenvironment.Componentsarethen
+crash.CHL’ssupportforcrashconditionsisbasedonsepara-
+provencorrectviaaseriesofstatemachinerefinementproofs
+tionlogic[53],whichenablesdescribingdisjointresources
+usingTLA-stylereasoning,whichcanalsoproveproperties
+(e.g.,differentpartsofadisk)withseparatepredicates.CHL
+relatedtoasynchrony,crashconsistency,andliveness.Iron-
+iscurrentlyonlysupportedbyRocq-basedverificationtools,
+FleetandVeriBetrKVareimplementedandverifiedinDafny
+whichhaveasteeplearningcurve. Furthermore,Rocqpro-
+withcustom-builtlibrariesforTLA-stylereasoning.
+gramscanonlyberunbyfirstextractingthemtoHaskellor
+Theseproofsrequireadditionalinfrastructureontopofa
+OCaml,whichlimitstheirrun-timeperformance.
+TLAlibrary.Theyarealsolaborintensive,sincedevelopers
+CHL requires built-in language support or the ability to
+needtoreasonaboutlow-levelsequencesofstepsandwrite
+performmeta-levelreasoningaboutthelanguage’sownse-
+refinementproofs.Incontrast,ourtechniquesdonotrequire
+mantics. Languages like Verus and Dafny would require a
+additionalinfrastructureorseparaterefinementproofs,and
+substantialoverhaul,includingchangestothecorelanguage,
+letdevelopersreasonabouttheirsystemsatahigherlevel.
+tosupportCHL.Indeed,someofusarepartoftheVerusde-
+velopmentteam,whichhasnoplanstosupportCHLbecause Push-button verification. Push-button verification [51]
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 841
+
+<!-- PAGE 5 -->
+tradesexpressivityfortheabilitytoverifycodewithoutwrit-
+pub exec fn write(&mut self, addr: u64,
+1
+inganyproofs.Crashrefinement[57]isatechniqueforpush-
+bytes: &[u8], perm: Tracked<&Perm>)
+2
+buttoncrash-consistencyverificationinwhichthedeveloper requires
+3
+specifies a (finite) set of all possible crash schedules and addr + bytes@.len() <= old(self)@.len(),
+4
+requiresthatallexecutionsobeythespecification.Thissig- forall |s| can_result_from_partial_write(
+5
+nificantlyreducesannotationandproofburdenbutislimited 6 s, old(self).durable_state,
+tosimple,boundedsystems.Otherhighly-automatedverifica- 7 addr as int, bytes@)
+tiontechniques,suchastheapproachtakeninTPot[5],have 8 ==> perm@.permits(s),
+ensures
+notbeenappliedtostorageverification. 9
+self@.can_result_from_write(old(self)@,
+10
+Summaryofcomparisons.Incontrasttotheabove,PoWER addr as int, bytes@)
+11
+reliesonlyonstandardverificationconstructs,lettingdevel-
+Listing1:Asimplifiedsignatureofanasynchronouswrite
+opersusewhateververificationtooltheyfeelisbestsuitedfor
+methodusedwithPoWERinVerus
+theirproject.Indeed,basedontherecentinfluxofRust-based
+verificationtools,weexpectthatfutureimprovementsinveri-
+APIthatensuresstorageisalwaysinaconsistent,recoverable
+ficationtoolingmaycomeintheformofnewlanguagesand
+state.Todothis,weaddasinglepreconditiontotheAPI’s
+verifiers.Techniquesthatrequiredeveloperstobuildcomplex
+writemethod,whichrequiresallnewcrashstatesintroduced
+frameworksorrelyonspecificlanguagefeatureswillbeless
+bythewritetobecrashconsistent.
+usefulthanapproacheslikePoWER.
+This is possible because one can describe all new crash
+statesintroducedbyawritebeforeitisinvoked,eventhough
+2.3 Formalverificationofcorruptiondetection
+asynchronous partialcompletion ofthose writes can occur
+VeriBetrKV[21]formallyreasonsabouttheuseofchecksums atany time. By adding a precondition to the write method
+forcorruption detection. However,its corruption-detection thatforces the developerto reason aboutallsuchresulting
+axiomstronglydictateshowdatamustbechecksummedand crashstates,we can ensure the developercannotintroduce
+where the checksum must be stored. VeriBetrKV does not crash-consistencybugs.
+allowchecksummingdataacrossblocks,andprecludesstor- ModifyingtheAPIthiswayensurescorrectnesswithno
+ingthechecksumseparatelyfromthedata.Aswediscussin performancecostbecauseallannotationsinvolvedinensur-
+§4.1,this is overlyrestrictive forthe systems we target. In ingpreconditionsonwritesareerasedatcompiletime.The
+contrast,ourproposedmodelimposesnolimitationsonwhat compilergeneratesanexecutableequivalenttowhatwould
+data is checksummed or on where the checksum and data existwiththestandard,non-PoWERAPI.
+arestored.Moreover,itisdifficulttodeterminewhatactual
+The PoWER API. A standard storage API includes three
+constraintsVeriBetrKV’saxiomimpliesfortheunderlying
+mainmethods:read,whichreturnsthemostrecentlywritten
+storagedevice,andwhetheritissound,incontrasttoourax-
+bytesatagivenaddress;write,whichstartsanasynchronous
+iomsthatreasonaboutthenumberofcorruptedbitsthatCRC
+writebutdoesnotnecessarilymakeitimmediatelydurable;
+algorithmsaredesignedtodetect.
+andflush,whichensurespriorwritesaredurable.Theirstan-
+dardpreconditionscheckpropertieslikein-boundsaddresses.
+3 VerifyingcrashconsistencyusingPoWER Listing 1 shows a simplified specification of a write
+methodinthePoWERAPIinVerus.Therequiresclause
+This section discusses our novel, tool-agnostic technique specifiespreconditionsandtheensuresclausespecifiespost-
+PoWERforverifyingcrashconsistencyinstoragesystems. conditions. old(x) is the contents of mutable reference x
+Unlike priorwork,itcan be usedto conciselyverifycrash uponmethodinvocation.x@isshorthandforx.view()and
+consistencywithonlybasicverifierfeatures. represents an abstraction of x (e.g., the current state of a
+storagedeviceincludingoutstandingwrites). Thenewpre-
+conditionintroducedbyPoWERisonlines5–8;itrequires
+3.1 PoWER
+that all newly introduced potential crash states are permit-
+OurmaincontributionisPreconditionsonWritesEnforcing ted.InVerus,weexpressthesetofpermittedstateswithan
+Recoverability(PoWER),awaytoverifycrashconsistency unforgeableghost(i.e.,erasedbythecompiler)permission
+basedonstandardHoarelogic.Thisischallengingbecause tokenperm.Thesetofnewlyintroducedpotentialcrashstates
+whilemostverificationtoolsletonespecifywhatamethod isdefinedbythestoragemodel,whichaccountsfordevice
+mustsatisfyuponcompletion(postconditions),onecannot properties like atomicwrite granularityandalignment; we
+generallyspecifywhatmustbetruethroughoutamethod’s nowdiscussthatmodel.
+execution,andcrashescanhappenatanypoint.
+Storagemodel. Thestoragemodelweuseisbasedonthe
+Overallidea.TheideabehindPoWERistogiveamethod prophecy-basedasynchronousdiskmodel[62]usedinPeren-
+thatperformsdurableupdatesastoragehandlewithaspecial nial[6,7].Thismodeleasesreasoningaboutcrashesbyletting
+842 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 6 -->
+pub struct PersistentMemoryRegionView { pub read_state: Seq<u8>, pub durable_state: Seq<u8> }
+1
+2
+pub open spec fn chunk_corresponds(s1: Seq<u8>, s2: Seq<u8>, chunk: int) -> bool {
+3
+forall |i: int| 0 <= i < s1.len() && i / chunk_size() == chunk ==> s1[i] == s2[i]
+4
+}
+5
+pub open spec fn can_result_from_partial_write(
+6
+post: Seq<u8>, pre: Seq<u8>, addr: int, bytes: Seq<u8>) -> bool
+7
+{
+8
+post.len() == pre.len() && forall |chunk| {
+9
+||| chunk_corresponds(post, pre, chunk)
+10
+||| chunk_corresponds(post, update_bytes(pre, addr, bytes), chunk)
+11
+}}
+12
+impl PersistentMemoryRegionView {
+13
+pub open spec fn can_result_from_write(self, pre: Self, addr: int, bytes: Seq<u8>) -> bool {
+14
+&&& self.read_state == update_bytes(pre.read_state, addr, bytes)
+15
+&&& can_result_from_partial_write(self.durable_state, pre.durable_state, addr, bytes)
+16
+}}
+17
+Listing2:Partofthespecificationusedbytheprophecy-basedasynchronousstoragemodelinVerus
+proofcodereasonaboutpossiblefuturesystemstates,akinto bytheflush.Thatis,thedurablestatedoesnotbecomethe
+prophecyvariablesusedinsomerefinementproofs[34,42]. readstateasaresultoftheflush;rather,theflushconfirmsthat
+ThePerennialauthorshaveproven,inRocq,thatanysystem theprophesizeddurablestatematchesthereadstate.Theintu-
+provencorrectusingtheprophecymodelisalsocorrectusing itionforwhythisisvalidisthatwhenreasoningaboutinstruc-
+anaturalmodelthatcannotseethefuture[61].Wehavealso tionspastaflush,oneneednotconsiderpossiblebranching
+formallyproventhesoundnessofourprophecy-basedmodel timelinesinwhichsomesubwriteswerelost.
+bybuildingitasalibraryatopasimilarnaturalnon-prophecy Weswitchedfromthenaturalmodeltotheprophecymodel
+model,leveragingsupportforprophecyvariablesinVerus. partwaythroughdevelopmentofCAPYBARAKVandfound
+Toexplaintheprophecymodel,wefirstdescribethenatural that it made proving crash consistency much simpler. One
+model.Storageisdividedintochunkswithsizeequaltothe muststillreason,whencallingaPoWERwrite,aboutallthe
+atomicpersistencegranularityofthedevice.Forinstance,per- possiblenewcrashstatesthewritecanintroduce.Butafter
+sistentmemoryusesagranularityof8bytes,whileharddrives thewrite,thankstotheprophecymodel,oneneedonlyreason
+generallyuse512Bor4KiBsectors.Areadreturnsthelast- aboutthesingleprophesizedresultingdurablestate.
+writtencontents,eveniftheasynchronouswritesthatwrote Specifyingprophecyvariablesinastoragemodelrequires
+them are still outstanding and may never become durable. theuseofghostvariables,whichareafeatureofmostver-
+A flushcompletes alloutstanding writes. On a crash,each ification tools including Dafny and Verus. Ghost variables
+outstandingwriteoperationisdividedintochunk-granularity cancontaininformationknownatverificationtimeevenifit
+subwritesandsomeofthesubwritesaredurablyperformed. cannotnecessarilybeknownduringexecution,whichiswhat
+Thismodelistrickytoreasonaboutbecausethestateincludes makesthemastandardtoolforprophecyvariables.
+bothacurrentreadablestateandasetofoutstandingwrites.
+Specifyingcrash-consistentstates.PoWER,likeallcrash-
+Theprophecymodel,giveninVerusinListing2,issimpler consistencyspecifications[7,9],requiresthatthespecification
+inthatthestateconsistsofonlytwobytesequences:theread writerformallyspecifythesetofcrash-consistentstates.In
+stateandthedurablestate(line1).Thereadstatereflectsall theory,thedevelopermaydefinethissethowevertheylike.
+writesperformedsofar,includingoutstandingupdatesthat Wesuggestthefollowingapproach,exemplifiedbyListing3
+maybelostinacrash.Thedurablestatereflectsallsubwrites whichshowsasimplifiedsignatureforasynchronous,crash-
+performedsofarthatwilleventuallybecomedurable,dueto atomic append operation in an append-only log. Have the
+eitherasubsequentflushoracrashthatwillnondeterministi- code define a recovery function rec that maps a sequence
+callychoosetorenderthemdurable. of bytes to an abstract state. Then, make the set of crash-
+Awriteoperationappliestheentirewritetothereadstate consistentstatesbetheunionoftwosets:(1)thesetofstates
+andanondeterministicallychosensubsetofchunk-granularity abstractlyequivalenttotheinitialstate,and(2)thesetofstates
+subwrites to the durable state. This is shown in Listing 2, permittedbythepostcondition.Inotherwords,whencrashing
+withcan_result_from_write(lines13–15)specifyingthe mid-operation,thecodemayeitheratomicallyexecutethat
+possibleprophesizedresultsofagivenwriteoperation. operationordonothing.
+Theflushoperation’spostconditionsaysthatthereadstate Specifying crash-consistent transitions. Another way to
+matchesthedurablestate,andthatneitheroftheseischanged specify crash-consistency properties is to specify a set of
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 843
+
+<!-- PAGE 7 -->
+pub exec fn log_append(&mut self, ps: &mut PoWERStorage, bytes: &[u8], perm: Tracked<&Perm>)
+1
+requires forall |s| Self::rec(s) == Self::rec(old(ps)@) || Self::rec(s) == Self::rec(old(ps)@) + bytes@
+2
+==> perm@.permits(s),
+3
+ensures Self::rec(ps@) == Self::rec(old(ps)@) + bytes@,
+4
+Listing3:Signatureforalog-appendmethodthatenforcescrashconsistencywithPoWER
+pub exec fn log_append(&mut self, ps: &mut PoWERStorage, bytes: &[u8], perm: Tracked<Perm>)
+1
+requires forall |s1, s2| Self::rec(s2) == Self::rec(s1) + bytes@ ==> perm@.permits_transition(s1, s2),
+2
+ensures Self::rec(ps@) == Self::rec(old(ps)@) + bytes@,
+3
+Listing4:Signatureforalog-appendmethodthatusesasingle-usePoWERpermissionpermittingatransition
+legaltransitionsbetweencrashstates.Thatis,apermission Correspondence to Crash Hoare logic. To validate the
+can express nota setoflegalcrashstates butasetoflegal soundnessofourPoWERspecificationapproach,weproduce
+pairsofstates(s ,s ).Ifthecurrentdurablestateiss thenit amechanically-checkedRocqproofofitscorrespondenceto
+1 2 1
+permitsintroducingnewcrashstates . CHL. WeprovethatanycodesatisfyingaPoWERspecifi-
+2
+Ausefulcaseofthisisapermissiontotransitionfromany cationsatisfiesacorrespondingCHLspecification,encoded
+s tos iftheybothrecovertothesameabstractstate.Another asacrashweakestprecondition(WPC)inPerennial,whose
+1 2
+caseisthatforamutatingoperation,onecangrantpermission crashconditionstatesthat,ifthesystemcrashes,thestorage
+totransitionfroms tos ifs recoverstoastatethatmatches willsatisfy the recoverability predicate. The details ofthis
+1 2 2
+s except that the operation has been performed. Listing 4 theoremstatement,alongwiththeproof,areavailableaspart
+1
+showsanexampleofthisuse. ofthispaper’sartifact,describedin§A.
+SincewehavenotimplementedPoWERinRocq,thisproof
+Blanketvs.single-usepermissions.Somescenarioscallfor
+ismetalogicalanddependsonatrustedtranslationofPoWER
+ablanketpermission,i.e.,apermissionthatcanbeusedrepeat-
+semanticsintoRocq.Thistranslationisfairlynatural,sowe
+edly.Akeycaseofthisispermissiontotransitionbetween
+feelconfidentinthecorrectnessofthisproof.
+recovery-equivalentstates.Suchpermissioncanbegranted
+tothesystemwhenitstarts,sothatitcanmakesuchtransi- Correspondencetocrashinvariants.Crashconsistencycan
+tionsthroughoutitslifetime.Thissimplifiesthespecification alsobespecifiedusingcrashinvariants,asinPerennial[6].
+byreducingthenumberofpermissionsthatmustbegranted. WeprovethatsatisfyingaPoWERspecificationimpliesthe
+Otherscenarioscallforsingle-usepermissions.Akeycaseof satisfactionofacrashinvariant,intwosteps.First,weimple-
+thisispermissiontoperformatransitioncorrespondingtoa mentthePoWERinterfaceinVerusasaverifiedlibraryontop
+state-mutatingoperationthatshouldonlyhappenonce. ofalower-levelinterfacethatreasonsaboutcrashconsistency
+Single-usepermissionsarestraightforwardtoimplement, usingcrashinvariants.Second,weprovethat,ifanapplica-
+byhavingawriteoperationconsumeorotherwiseinvalidate tionadherestothePoWERAPI,itimpliesthatthePoWER
+anysingle-usepermissionpassedtoit.Insuchanimplemen- librarymaintainsacorrespondingcrashinvariantonbehalf
+tation,ablanketpermissionisafactorythatcangeneratean oftheapplication. Wecandothisbecausecrashinvariants
+arbitrarynumberofsingle-usepermissions. can be built on top of atomic invariants, an advanced fea-
+tureofsomeverificationtoolsincludingVerusbutnotDafny,
+StaticallypartitioningintomultiplePoWERregions.For
+Prusti[65],orCreusot[13].SinceboththePoWERinterface
+somesystems,itisconvenienttostaticallypartitionstorage
+andtheinvariant-basedspecificationareinVerus,thisproofis
+into multiple parts,each with its own PoWER handle. We
+entirelymachine-checked(unliketheCHLproofmentioned
+calleachsuchpartaregion.Suchpartitioningcanbedoneby
+above). Thedetailsofthiscorrespondenceareavailableas
+usingmultiplephysicalorvirtualdevices,orbytreatingeach
+partofthispaper’sartifact,describedin§A.
+file in a file system as a separate region. This modularizes
+reasoning aboutstorage state since eachregion becomes a
+separateobjectwithitsowncrashconstraintsandpermissions.
+3.3 Strategiesforsatisfyingpreconditions
+3.2 Correspondencetootherapproaches Wenextdiscusshowadevelopercanprovetheircodematches
+aPoWERspecification.Thechallengeisproving,immedi-
+TodemonstratethesoundnessofthePoWERapproachfor ately before each write,that all new crash states that can
+specifyingcrashconsistency,weusemechanically-checked resultfrompartialapplicationofthewritearepermitted.In
+proofstoshowcorrespondencetotwootherapproaches:CHL thissubsection,wedescribefourdesignpatternsthatsimplify
+andcrashinvariants.Theseareamongthecurrentstateofthe thisreasoning,andlibrariesweprovidethatmakeiteasyto
+artforverifiedstoragesystems,butrequireadditionalverifier applythem.Weclassifydurableupdatesintofourcategories—
+featuresbeyondHoarelogicandarethusnottool-agnostic. tentative,committing,recovery,andin-place—andprovide
+844 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 8 -->
+strategiestoprovethecrashconsistencyofeachcategory. couldmoreeasilybeproventoproducestatesinthatset.
+Wehavenotyethadexperienceverifyingstoragesystems
+Tentativewrites.Wecallawritetentativeifithasnoeffect
+withweaklycrash-consistentsemantics,sowecurrentlyhave
+ontheabstractsystemstateuntilsomesubsequentwritehap-
+nosupportinourlibrariesforreasoningaboutin-placewrites.
+pens.Tentativewritesgenerallymodifydataataddressesthat
+Adeveloperofsuchasystemwouldhavetodirectlyprove
+are unreachable during recovery (e.g., inodes unreachable
+thePoWERpreconditions.
+from a file system’s root),and do not change system state
+regardlessofwhichsubwritesbecomedurable.Theircontents
+onlybecomerelevantafterasubsequent,non-tentativewrite 3.4 ExtendingPoWERtoconcurrentcontexts
+(e.g.,storingareachablepointertotheaddress).
+Thedeveloperneednotproveanythingaboutthespecific So far, we have described how PoWER can verify non-
+bytes in a tentative write to prove crash consistency. They concurrentstoragesystems,buildingonHoarelogic.Some
+must only prove that the addresses modified by the write verificationtoolshaveadditionalfeaturesforconcurrencyrea-
+areunreachableduringrecovery.Weprovidelemmasinour soning,andwhilePoWERdoesnotrequiresuchfeatures,it
+VerusandDafnylibraries(seeListing5fortheDafnyversion) canleveragethemtoreasonaboutsomeformsofconcurrency.
+thatthedevelopercancalltosatisfythepreconditionofthe PoWERcaneasilysupportsystemsthatissueconcurrent
+PoWERAPI. readstostorage,suchasanimplementationthatusesareader-
+writerlocktoprotectaccess. PoWERsupportsthispattern
+Committingwrites.Wecallawritecommittingifitchanges
+becauseitonlyaddsapreconditionforwriteoperationsand
+theabstractstateofthesystemusingasinglecrash-atomic
+doesnotchangehowreadsaredone.
+write.Forexample,suchawritemightupdateapointerthat
+PoWERcanalsosupportsystemsthatconcurrentlyissue
+causesatreeofobjectsonstoragetobecomereachableby
+reads and writes to multiple statically allocated storage re-
+therecoveryfunction.Acommittingwriteistypicallydone
+gions,aslongasthereisneverread-writeorwrite-writecon-
+afteraflushtoensurethatacrashdoesnotcausethestateto
+currencyonasinglesuchregion.AnexampleofthisisaKV
+beinvalidduetolosttentativewrites.
+storeshardedovermultiplestorageregions.Toenableproving
+Forcommittingwrites,thedeveloperonlyneedstoreason
+alinearizablespecificationforsuchasystem,weintroduce
+abouttwopossiblecrashstates:thestatesthatresultfromthe
+mechanismstoformallyreasonaboutthelinearizationorder
+committingwritebeingdroppedorapplied.Weprovide,in
+ofoperationsacrossmultiplestorageregions.Todothis,we
+ourlibrary,alemmathatensuresthatforacommittingwrite
+extendPoWER to supportPerennial-style reasoning about
+thereareonlythesetwopossiblecrashstates.
+crashsafetyusingatomicinvariants,whicharealsosupported
+Recoverywrites.Recoverywritesarewritesdoneaspartofa
+inVerus.Specifically,wemakethefollowingtwoextensions
+recoveryprocedure(e.g.,replayingajournal).Suchwritesare toPoWER,whichtogetherwecallatomicPoWER.
+nottentative,astheycanchangetheabstractview,andthey
+First, we introduce ghost state representing the durable
+arenotcommitting,astheymaynotmatchtheatomicwrite
+state of persistent storage, based on Perennial’s notion of
+granularity.Toprovethatsuchwritesarecrashconsistent,a
+durableresources.Thesedurableresourcescanbeownedby
+developermustprovethattheyonlymodifybytesthatwill
+an atomic invariant,which enforces that some application-
+be written to by a completed recovery procedure,and that
+level recovery predicate always holds on the durable state
+recoveryisidempotent.Ifthesystemcrasheswhilerecovering
+(andinparticular,thisinvariantcanrefertothedurablestate
+fromanearliercrash,allmodificationsmadeduringthefirst
+ofmultiplestorageregions),andthereforethisinvariantwill
+recoverywillbeoverwrittenbythesecondrecovery,ensuring
+betruewhenthesystemcrashesandinitiatesrecovery.
+thatanytornwritesarefixedwhenrecoverycompletes.
+Second,we introduce the notion of a completion object
+WehavewrittenagenericredojournalcomponentinVerus.
+returned when a write consumes a single-use permission.
+Internally,thisjournalmustreasonaboutintermediatecrash
+Logically, this captures the fact that a write matching the
+states, but the user of the journal component (e.g., CAPY-
+permission’s permits_transition() was issued,and lets
+BARAKV)doesnothaveto.Theuserjustlogsupdatesand
+anapplicationprovethatitsoperationwasappliedtodurable
+eventuallyatomicallycommits(oraborts)theupdatesgath-
+storage.Forexample,whenanapplicationinvokesaKVstore
+eredinthelog.Thejournaltakescareofinstallingjournaled
+withapermissiontocreateanewkey,theKVstorecanreturn
+operationsoncommitorwhenreplayingitslogafteracrash.
+acompletionprovingthatitwrotethekeytostorage,evenif
+In-placewrites.In-placewritesnon-atomicallymodifyuser- someconcurrentthreadhassincedeletedthatkey.
+visiblestateandcanchangetheabstractstateofthesystem. InatomicPoWER,permissionsarenolongeratrustedob-
+Theythusleavethesysteminanondeterministicabstractstate. ject but rather a verified wrapper around a Perennial-style
+Thismaybereasonableforsystemsthatprovideweakcrash- proof(inVerus,aproof-modecallback)thatopenstheatomic
+consistencyguarantees,e.g.,afilesystemthatletsareadsee invariantholdingthedurableresourceandupdatesitwhen
+awritethatisthenlostbyacrash.Suchaspecificationwould thewriteisapplied.Withthischange,PoWER’sAPItakes
+permitalargesetofpossiblecrashstates,soin-placewrites on the form of a logically atomic crash specification from
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 845
+
+<!-- PAGE 9 -->
+ghost predicate AddressesUnused<T>(s: seq<byte>, addrs: set<int>, rec: seq<byte> -> T) {
+1
+forall s2: seq<byte> :: |s2| == |s| &&
+2
+(forall i: int :: 0 <= i < |s| && i !in addrs ==> s[i] == s2[i]) ==> rec(s2) == rec(s)
+3
+}
+4
+lemma Lemma_TentativeWritePermitted<T>(ps: PoWERStorage, addrs: set<int>, rec: seq<byte> -> T,
+5
+bytes: seq<byte>, start: int)
+6
+requires forall s :: rec(s) == rec(ps.View().durableState) ==> s in ps.StatesPermitted()
+7
+requires AddressesUnused(ps.View().durableState, addrs, rec)
+8
+requires forall addr: int :: start <= addr < start + |bytes| ==> addr in addrs
+9
+ensures forall s :: CanResultFromPartialWrite(s, ps.View().durableState, start, bytes) ==>
+10
+s in ps.StatesPermitted()
+11
+Listing5:DafnylibrarylemmaforprovingthatatentativewritesatisfiesthePoWERwriteAPI
+Perennial[7,§6.2].Asaresult,theapplicationdeveloper’s Ourmodelofdevicecorruptionisasfollows.Thedevice
+jobbecomestofirststateanatomicinvariantaboutthedurable hasacorruptionbitmaskwithonebitperstoragebit.Where
+ghoststate,thentoimplement(perhapsusingthelibrarydis- thebitmaskis0,readsreturncorrectdata.Whereitis1,reads
+cussed in §3.2) permissions for any write operations they returnarbitrarybits,notnecessarilythesameoneachread.
+wanttoissueviaaPoWERAPI.Intermediatelayersbetween Thepopulationcountofthebitmask,i.e.,thenumberof1s,
+thetop-levelapplicationatomicinvariantandthelow-level isboundedbyaconstantcthatisopaquetothecodetobe
+storagedeviceareunaffectedbythesechanges.Forinstance, verified.However,thatcodehasaccesstoatrustedfastCRC
+wecanreusenearlyallofCAPYBARAKV’ssingle-threaded library[12]andanaxiomstatingthatanytwobytesequences
+codeforitsconcurrentvariantsbecausethatreusablecodesat- withHamming distance in [1,c] have differentCRCs. (For
+isfiesaPoWERAPIandthusdoesnotcarehowpermissions theECMAvariantofCRC-64thatweuse,c=1forarbitrary-
+itreceivesareimplemented(see§5.1.2). lengthdata,i.e.,itguaranteestocatchanysingle-biterrors,
+butccanbehigherforshorterlengths,suchasc=3fordata
+shorterthan∼1GiB[39].Ourimplementationcurrentlydoes
+Limitations. The key limitation of PoWER’s design, in
+nottakeadvantageofthehighercvaluesforshorterlengths.)
+terms of concurrency,is that it cannot reason about writes
+Thismeansthat,assumingcorfewerdevicebitsarecorrupted,
+executingconcurrentlywithotherreadsorwritestothesame
+theresultofaCRCcheckonagivenbufferdefinitivelyproves
+storageregion.Theconstraintcomesfromthefactthatthe
+whetherornotthebufferhasbeencorrupted.
+PoWERAPIrequiresthecallertologicallyknowthecurrent
+ThismodeldiffersfromVeriBetrKV’s“corruptioncannot
+state ofthe region (old(self)@ in Listing 1) atthe time a
+produceablockwithavalidchecksum”[21].Ourmodelis
+readorwriteoperationisissued.However,duetoconcur-
+morefundamental,describingthebehaviorofthemediaat
+rentwrites,thecallermaynotfullyknowthatstate.
+alowerlevel.Itisalsomoreflexible,allowingthecontents
+protected by a checksum to be noncontiguous and to not
+4 Provablydetectingcorruption be in the same block as the checksum. This flexibility is
+requiredwhenbuildingPMsystemslikeCAPYBARAKVand
+Stored data may become corrupted over time due to me- CAPYBARANS,aswediscussnext.
+diaerrors,socheckingtheintegrityofdatausingcyclicre-
+dundancy checks (CRCs) is standard in many storage sys-
+4.2 CheckingforPMcorruption
+tems[4,16,66,67].Averifiedstoragesystemshouldrequire
+thatdatareadfromthestoragedeviceischeckedforcorrup- Persistentmemorypresentsnewchallengesformaintaining
+tionbeforeitisusedorreturnedtotheuser.Inthissection, CRCsforcorruptiondetection.Traditionalstoragesystems
+we introduce a new modelofmedia corruption,anda new oftenstoreaCRCofeachblock’scontentswithintheblock
+corruption-resistantatomicprimitiveforpersistentmemory. itself[58].However,PM’sfinerwritegranularity(8aligned
+bytes[64])makesthistechniquecrash-unsafe,asthehardware
+doesnotguaranteethattheCRCwillbewrittenatomically
+4.1 Modelingmediacorruption
+withanynon-trivialamountofdata.
+Tomodelpossibledatacorruption,thepostconditionofour Priorwork[44]ontestingNOVA-Fortis[67],acorruption-
+readmethodspecifiesthatthereturnedbytesmaynotmatch resistantPMfilesystem,showsthatCRCmanagementonPM
+the last-written bytes, but rather are related to them via a ispronetocrashconsistencybugs.Furthermore,whentrying
+maybe_corruptedpredicateshowninListing6.Thedevel- touseandverifyNOVA-Fortis’sTick-Tockalgorithmforup-
+opermustperformaCRCchecktoprovethatthereturned datingCRCs,wefinditisnotcorrectineitherourmodelof
+bytesareuncorruptedbeforeusingthem. corruptionorVeriBetrKV’s[21]. Tick-Tockmaintainstwo
+846 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 10 -->
+pub open spec fn maybe_corrupted(self, bytes: Seq<u8>, true_bytes: Seq<u8>, addrs: Seq<int>) -> bool {
+1
+&&& bytes.len() == true_bytes.len() == addrs.len()
+2
+&&& forall |i: int| 0 <= i < bytes.len()
+3
+==> exists |mask: u8| bytes[i] == (true_bytes[i] ^ (mask & self.corruption[addrs[i]]))
+4
+}
+5
+pub exec fn read(&self, addr: u64, num_bytes: u64) -> (bytes: Vec<u8>)
+6
+requires self.inv(), addr + num_bytes <= self@.len(),
+7
+ensures ({
+8
+let true_bytes = self@.read_state.subrange(addr as int, addr + num_bytes);
+9
+let addrs = Seq::<int>::new(true_bytes.len(), |i: int| i+addr);
+10
+self.constants().maybe_corrupted(bytes@, true_bytes, addrs) })
+11
+Listing6:Readmethodspecificationdescribingpossiblecorruptionofreturnedbytes
+mutabledatastructureD.Reservespaceforan8-byteCDB
+1 2 3
+CDB CDB CDB
+andtwoversionsofDplustheirCRCs.TheCDBindicates
+CRC(0) CRC(0) CRC(1) whichversionisconsideredvalidatrecoverytime.Toupdate,
+tentatively write a new version and its CRC to the invalid
+CRC(D) ??? CRC(D) CRC(D) CRC(D) CRC(D) location,thenflush,thenuseacommittingwritetoflipthe
+0 0 1 0 1
+D ??? D D D D CDB,thenflush.Figure1illustratesthisforthecasewhere
+0 0 1 0 1
+westartinstep 1 withD asthevalidversion. Instep 2
+0
+Figure1:OnewaytouseaCDBtoatomicallyupdateadata
+we write the new version to D and its CRC to CRC(D ),
+1 1
+structureanditsCRC
+then flush. In step 3 we update the CDB to CRC(1) then
+flush.Forthenextupdate(notshowninthefigure),wewill
+gotheotherway:storethenewversionandCRCinD and
+copies(aprimaryandareplica)ofeachpersistentdatastruc- 0
+CRC(D ),thenflush,thenupdatetheCDBtoCRC(0).
+ture,eachwithitsownCRC.Toupdatethedatastructure,it 0
+updatestheprimary,thenflushes,thenupdatesthereplica.On WefindtheCDBtobeausefulprimitive,anduseitinsev-
+recovery,ituseswhichevercopyhasamatchingCRC,prefer- eralplacesinCAPYBARAKVandCAPYBARANStofacilitate
+ringtheprimary.However,CRCalgorithmsaredesignedto atomicupdates.Forinstance,weuseitinCAPYBARANSto
+defendagainstmediacorruptionintheformofapositiveand atomicallyupdatethecounterandlasthash,usingthestepsin
+boundednumberofbitflips,nottodistinguishbetweendif- Figure1.Toourknowledge,oursisthefirstproven-correctal-
+ferentuser-levelvalues.CRCcollisionsbetweensuchvalues, gorithmforatomicupdatesonPMwithcorruptiondetection.
+whichcandifferarbitrarily,areplausible(andindeedlikely
+inscenarioswhereadversariescanmanipulatevalues).
+5 Verifiedsystems
+Forexample,supposewebeginupdatingadatastructure
+withvalueD toD .Tick-TockwritesD andCRC(D )to
+0 1 1 1
+Todemonstrateoursupportformultipleverificationtools,we
+theprimary;supposeacrashoccursafterD becomesdurable
+1
+butbeforeCRC(D )becomesdurable,sotheprimaryCRC
+implementCAPYBARAKV,thefirstverifiedPMkey-value
+1
+remains CRC(D ). Also suppose thatthe storedversion of
+(KV) store,in Verus and CAPYBARANS,the first verified
+0
+D is corrupted into D′ and that, by chance, CRC(D ) = persistentnotaryservice,inDafny.
+1 1 0
+CRC(D′).Tick-Tock’sprimaryCRCcheckwillpassandit
+1
+willnotdetectthecorruption.Thisisplausibleinbothourand
+5.1 CAPYBARAKV
+VeriBetrKV’smodels,sinceD′ andD mayhaveanarbitrary
+1 0
+numberofbitdifferences. CAPYBARAKVisanembeddedPMkey-valuestorewithver-
+Toaddressthischallenge,weproposethefollowingnew ifiedfunctionalcorrectness,crashconsistency,andcorruption
+primitivethatenablesatomicupdatesonPM.Thecorruption- detection.Itmapskeystovalues,whereeachvalueconsists
+detectingBoolean(CDB)isan8-byteintegerthatcanonly ofanitemandalistofelements.Itisparameterizedbykey,
+takeontwospecificvalues,onerepresentingfalseandone item,andlist-elementtypes,witheachofthesetypeshavinga
+representingtrue.Thesetwovaluesshouldbechosencare- fixedsize.Itsupportsstandardcreate,read,update,anddelete
+fullysuchthatneitherislikelytobecorruptedintotheother; operationsonkey-itempairs,aswellasoperationsthatup-
+weuseCRC(0)andCRC(1).SinceaCDBis8bytes,itcan datethelistassociatedwithakey.Theselistoperationscan
+bewrittentoPMatomicallywithrespecttocrashes. Since appendanelement,trimagivennumberofelementsfromthe
+its valid values are statically known,it can be checked for front,orupdatetheelementatagivenindex.CAPYBARAKV
+corruptionwithoutneedingtomaintainaseparateCRC. supportscrash-atomictransactionsinwhichoperationsare
+HereisonewaytouseaCDBtoimplementanatomically visibleimmediatelybutnotdurableuntilcommitted.
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 847
+
+<!-- PAGE 11 -->
+Trait Description Generatedcode
+PmSafe Ensuressafetyofcopyingtostorage Nomethods;trivialPmSafetraitboundsonfieldtypes
+PmSized Ensuressizeknownatverificationtime Specandexecsize_ofandalign_ofmethods,andstaticasser-
+tionsthattheiroutputmatchescompiler-generatedtypelayout
+Clone Implementsexplicitcopymethod Specificationthatcopyequalsoriginal
+PartialEq Implementsequalityoperator SpecificationthatoperatorisconsistentwithVerusequality
+Table1:Traitsimplementedbythe#[derive(PmCopy)]macrointhepmcopycrate
+Specification.Itsabstractstateistwomapsfromkeystoval- Thesevolatilestructuresarerebuiltatstartupafterlogreplay.
+ues:theon-abortmapandtheon-commitmap.Theon-abort
+map represents what should result if an abort is requested
+5.1.1 Safereadsandwrites
+orthesystemcrashes.Theon-commitmaprepresentswhat
+shouldresultifacommitcompletes.Theabstractstate’sop- In PM systems like CAPYBARAKV, PM’s low access la-
+erationsincludeabort,commit,create,read,update,delete, tency makes minimizing overhead essential. In particular,
+andvariouslist-updatingoperations.Theabortoperationsets I/Olatencycaneasilybeeclipsedbysoftwareoverheads,so
+theon-commitstatetotheon-abortstate,representingboth manysystemsmemcpydatastructuresbetweenDRAMand
+theexpectedbehaviorifatransactionabortsorifthesystem PMwithnoserialization.However,suchlow-leveloperations
+crashes.Thecommitoperationsetstheon-abortstatetothe riskcrashsafetyandcanleadtoundefinedbehavior.Forex-
+on-commitstate,andeveryotheroperationaffectsonlythe ample,structuresthatcontainreferences(e.g.,filehandlesor
+on-commitstate.Intheeventofacrash,thecommitoperation virtualaddresses)cannotsafelybestoredonPM,asarefer-
+mayeitherabortorcommitthecurrenttransaction;allother encemaybeinvalidafteracrash.And,whenreadingstored
+pendingoperationsmustabort. data,wemustensurethatdataisplacedinaproperlylaid-out
+bufferandcheckedforcorruptionbeforecastingtoamore
+Implementation.CAPYBARAKVhasfourmaindurablecom-
+usefuldatastructuretoavoidundefinedbehavior.
+ponents:amaintable,anitemtable,alist-elementtable,anda
+Unfortunately,these properties are difficult to verify be-
+journal.Eachrowinthemaintablecontainsakey,theaddress
+causecompiler-generatedtypeandlayoutinformationisnot
+ofthecorrespondingrowintheitemtable,theaddressofthe
+availabletoverifiers.Wetacklethisissuebyusingthepower-
+rowinthelist-elementtablecontainingthefirstlistelement,
+fulRustcompilertocheckpropertiesthatVeruscannot.We
+aCRCofthekey,aCRCoftheaddressfields,andaCDB
+areinspiredbyCorundum[26],aRustcratethatusesvarious
+(§4.2)indicatingiftherowisvalid.Eachrowintheitemtable
+Rust language features to enforce safety properties in PM
+containsanitemanditsCRC.Eachrowinthelist-element
+storagesystems,andSquirrelFS[44],aPMfilesystemwith
+tablecontainsalistelement,theaddressofthenextitemin
+crash-consistencypropertiescheckedbytheRustcompiler.
+thelistifany,andaCRCofeachofthesefields.Anitemrow
+Wehavedevelopedpmcopy,atrustedRustcratethatpro-
+isconsideredvalidifitispointedtobyavalidmaintablerow.
+videsamacrotohelpdeveloperscheckthesecrucialsafety
+Alist-elementrowisconsideredvalidifitispointedtobya
+properties.ItgeneratesVerusghostcodetofacilitateproofs
+validmaintableroworlist-elementrow.
+thatrelyontypelayoutinformationandprovidesexecutable
+CAPYBARAKVusesaphysicalredojournal.Whenatrans-
+functionsspecifiedbythisghostcode.Italsoaddscompile-
+actioniscommitted,wetentativelyappendasingleCRCfor
+time assertions that are checked by the Rust compiler,not
+allpendingentries,thencommitbyupdatingaCDB.Logen-
+Verus,to checkthataxioms itsynthesizes matchcompiler-
+triesarereplayedusingrecoverywrites.Onceallentrieshave
+generatedinformation. CAPYBARAKV uses pmcopy to en-
+beeninstalled,weclearthejournal.Thejournalisdesigned
+forcesafetypropertiesaboutalldurabledatastructures.We
+tobeofgeneralusebeyondCAPYBARAKV.
+expectpmcopy willalso be valuable in the developmentof
+NewrecordsarecreatedinCAPYBARAKVbytentatively otherPMstoragesystemsinVerus.
+writing new main and item table entries to free rows,then Tousepmcopy,adeveloperneedonlyincludetwoannota-
+journalinganupdatetothemaintableentry’sCDB.Deletions tionsonthedefinitionsofdurabledatastructures.Thefirstis
+onlyrequirejournalingtheinvalidationofthetarget’sCDB. thedirectivetousetheCrepresentation(#[repr(C)]),asthe
+CAPYBARAKVusescopy-on-writetoupdateanexistingitem defaultRustrepresentation is intentionally under-specified
+orlistelement,i.e.,itallocatesanewrowintheappropriate andisnotsafeforoperationsthatrelyonaknowntypelay-
+tableandjournalsanupdatetotherowthatpointstoit. out[56].Thesecondis#[derive(PmCopy)],whichcauses
+CAPYBARAKValsohasavolatileindex,implementedasa pmcopy to generate an implementation of the PmCopy trait
+RustHashMap,thatmapsallkeystotheirmaintableaddresses. andseveralsupertraits.RoutinesthatcopytoandfromPM
+Eachtablealsomaintainsavolatilefreelistusedforallocation. requirethattheirparametersimplementthistrait.Table1de-
+848 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 12 -->
+scribesfoursupertraitsofPmCopyimplementedbypmcopy. 5.1.3 Discussion
+WeassumethatallRustnumerictypes,bool,andcharare
+CAPYBARAKVisdesignedforaparticularusecase,storing
+safetostoreonPMandmarkthemPmSafe.PmCopycanonly
+smallkeys,items,andlistelementsonasmallamount(tensof
+bederivedonstructsandenumsmadeupofPmSafetypes.
+GiB)ofdedicatedPM,inaproductioncloudstorageservice.
+PartwaythroughdevelopmentofCAPYBARAKV,anup-
+Intargetingthisusecase,wemakeseveralsimplifyingdesign
+date to the Rust compiler changed the layout of u128 and
+decisionsthatstreamlinebothimplementationandverification
+i128,whichcausedaninconsistencybetweencompiler-and
+butimposelimitationsonfunctionality.
+pmcopy-generated layouts. Thanks to the static assertions
+CAPYBARAKVrequiresuserstostaticallyallocatestorage
+pmcopygenerated,thisdiscrepancywasimmediatelyflagged.
+spaceandspecifyatinitializationthemaximumnumberand
+size of keys,items,and list elements. It does not currently
+supportdynamicresizingandwillwastespaceifthenumber
+5.1.2 Concurrentvariants ofrecordsissmallerthaninitiallyspecified.CAPYBARAKV
+uses a volatile index thatkeeps allkeys in memory,which
+Inadditiontothesingle-threadedCAPYBARAKV,webuild growsitsmemoryfootprint(especiallyiflargekeysareused)
+twoconcurrentvariants,onethatusesareader-writerlockto andmustberebuilteachtimethesystemisstarted.
+enable concurrentreads andone thatuses sharding to also
+enableconcurrentwrites,representingthetwoformsofcon- 5.2 CAPYBARANS
+currencydescribedin§3.4.TheAPIsharedbythetwovari-
+ants is a linearizable specification that is formalized using CAPYBARANS is a notary service similar to the verified
+logicalatomicity[32,60]andencodedusingproofcallbacks notaryinIroncladApps[23].Itsecurelyassignslogicaltime-
+inVerus.ThissharedAPIisnon-transactional,consistingof stamps to hashes so they can be conclusively ordered,and
+singleatomicoperationsthatcreate,read,update,etc. storesitsstateonpersistentstorage.Webuildandverifyit
+in Dafny,witha trustedC# wrapperthatprovides external
+All three implementations use a single component,
+methodsforCRCs,cryptography,andserialization.
+UntrustedKvStoreImpl, to implement the main KV-store
+Itsabstractstateconsistsofacurrentlogicaltimestamp(a
+functionality. This includes nearly all of the code, includ-
+64-bitunsignedinteger)andalasthash.Itsinterfacehastwo
+ingsetup,recovery,transactions,andindividualoperations.
+mainoperations:(1)Advanceincrementsthetimestampand
+ThatcomponentexportsatransactionalAPIthatusesatomic
+updatesthelasthash.(2)Signusestheservice’sprivatekey
+PoWER. That is, it only stores and recovers state via a
+to sign a binding between the lasthashandthe timestamp.
+PoWERStorage objectsuppliedby its wrapper,so itcannot
+CAPYBARANSusestheCDBalgorithmfrom§4.2toatomi-
+performwritesunlessgrantedpermissionforallpossiblere-
+callyupdateitsstoragestateduringanAdvanceoperation.
+sultingcrashstates.Thatwrapper,eitherthesingle-threaded
+CAPYBARAKVoroneofitstwoconcurrentvariants,creates
+permissionsandpassesthemtotheUntrustedKvStoreImpl 5.3 Persistentmemorymodel
+as needed. The sharded variant uses multiple instances of
+WehavewrittenamodelofPMinVerusandDafnyanduse
+UntrustedKvStoreImpl,one pershard,eachusing a sepa-
+it to reason about potential crash states in CAPYBARAKV
+ratePMfileasastorageregion.
+andCAPYBARANS.Thismodelusestheprophecyapproach
+Atstartuptime,eachwrapperprovidesablanketpermis- described in §3.1 and represents a PM resource using two
+sionallowinganynumberofwritesthatdonotchangetheab- sequencesofbytes,areadstateandadurablestate.Ourmodel
+stractpost-recoverystate.TheUntrustedKvStoreImplsaves
+isconsistentwithastorageAPIimplementationthatprovides
+thisforrepeatedusethroughoutitslifetime,forrecoveryand writeandflushmethodssuchthat8-bytechunksofabuffer
+foralloperationsexceptcommit.Forcommitoperations,the writtenwithwritemaybereordereduntilthenextflushcall.
+wrappersuppliesaone-shotpermissionpermittingtransition- In ourimplementation,writecallsaPMDK[30]function
+ingfromtheon-abortstatetotheon-commitstate. thatusesnon-temporalstoresormovfollowedbyclflushopt
+ThereuseofUntrustedKvStoreImpldemonstratesade- orclwb,andflushperformsansfence.
+velopment advantage of using PoWER for systems with Therearetwosituationsinwhichthismodelmayoverap-
+coarse-grained concurrency like the two we describe here. proximatecrashstates.First,ourmodelconsidersreorderings
+Nearlyallthecode,includingallthecomplexmechanismsfor thatareimpossibleiftheimplementationusesthestrongly-
+recoveryandtransactions,canbewrittenwithincomponents ordered clflush instruction to flush cache lines. clflush
+implementingaPoWERspecification.Asaresult,mostofthe islessperformantthantheweakly-orderedinstructionsde-
+time,developersonlyneedtothinkabouthowtosatisfythat scribed above,so typically PMDK will not use it. Even if
+simplespecification.Theyonlyhavetodeviseatomicinvari- itdoes,the instructions PMDK uses foreachwrite are not
+antsandreasonaboutcrash-consistentconcurrencyoutside knownatverificationtime,soourmodelconsidersthesere-
+ofthecomponent,intherelativelysmallwrappers. orderingstoensureitdoesnotunderapproximatecrashstates.
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 849
+
+<!-- PAGE 13 -->
+Trusted Spec+Proof Impl ofbothverificationexpertsandnewcomers.WebuiltCAPY-
+BARANSwhenCAPYBARAKVwasmostlycomplete,soits
+CAPYBARAKV
+developmentbenefittedfromlessonslearnedwhenbuilding
+PoWERframework 1698 1079 138
+CAPYBARAKV.Ittooklessthanoneperson-hourtoportthe
+pmcopycrate 964 0 0
+PMspecificationtoDafny,aboutonehourtoportthelibrary
+Journal 0 2234 611
+supportingreasoningabouttentativeandcommittingwrites,
+Concurrencylayer 1142 473 620
+andaboutninehourstoimplementandverifyCAPYBARANS
+Shardinglayer 395 265 332
+inDafnyafterwritingitsspecificationandC#wrapper.
+KVstore 1045 10204 3830
+Verification time. On one of our development machines
+Total 5244 14255 5531
+(Linuxv6.9.3,IntelCorei7-11850HCPU,8physicalcores,
+CAPYBARANS
+32GBmemory),ittakes54secondstoverifyCAPYBARAKV
+PoWERframework 266 118 4
+with1threadand23secondswith8threads.Ittakes12sec-
+Notaryserver 148 555 274
+ondstoverifyCAPYBARANSwith1thread;Dafnydoesnot
+Total 414 673 278
+supportmulti-threadedverification.
+Table2:Linesofcodeineachverifiedsystem
+6.2 CAPYBARAKV performance
+Second,our model considers states including those that
+WeevaluateCAPYBARAKVagainstthreeunverifiedPMkey-
+value stores: pmem-Redis [28],pmem-RocksDB [29],and
+areonlyreachablebyreordering8-bytechunksonthesame
+cacheline.CurrentIntelsystemsguaranteethatsuchupdates
+Viper[3].CAPYBARAKVisthefirstverifiedPMKVstore,so
+wecannotcomparetopriorverifiedsystems.VeriBetrKV[21],
+will not be reordered by hardware, making some of these
+themostsimilarverifiedsystem,isdesignedforblockdevices.
+crashstatesimpossibleinpractice[55].Wechoosethecur-
+rent model because it is simpler and more portable than a Experimentalsetup.Werunexperimentsonatwo-socket
+modelthatistiedtospecificinstructionsorlow-levelhard- machinewith32physicalcores,128GBmemory,andone
+wareguarantees.Italsoaccountsforthepossibilitythatthe 128GBIntelOptaneDCPMM.Theevaluationmachineruns
+compilermayreorderindependentmovinstructions. DebianTrixieandLinux6.12.10.Werunthepmem-Redis
+WenotethatPoWERisnottiedtoanyparticularstorage server and client on the same machine, enable its pointer-
+model,sotheseoverapproximationsarenotfundamentalto basedappend-onlyfile,andconfigureittostoretheAOFand
+thetechnique. Adevelopercoulduseadifferentmodelfor allvaluesonPM.Weconfigurepmem-RocksDBtomemory-
+asystemthatalwaysusesclflushand/orthatnevercauses map files for reading and writing and to use non-temporal
+reorderingsonthesamecacheline. storeswhenappendingtoitslog.WesetVipertopreallocate
+enoughspaceforeachexperimentthatdynamicresizingdoes
+not impact its performance. We use the sharded variant of
+
+## 6 Evaluation
+CAPYBARAKVforallexperiments,withoneshardperthread.
+Microbenchmarks.Figure2(a)givestheaveragelatencyof
+Thissectionaddressesthefollowingquestions:Howmuchef-
+variousoperationsonitemsinthefourevaluatedKVstores
+fortdoesittaketobuildandverifyanewsystemwithPoWER
+withbothsequentialandrandomaccesspatterns.Figure2(b)
+(§6.1)? How does CAPYBARAKV compare to similar,but
+givestheaveragelatencyofoperationsonlistsinpmem-Redis
+unverified,PMkey-valuestores(§6.2)?
+andCAPYBARAKV;theothersystemsdonotsupportlists.
+Each experiment uses 25M records with 64-byte keys,
+6.1 Verificationeffort 1KiBvalues,and8-bytelistelements.Thelist“append”ex-
+periment appends a total of 16 list elements to all records,
+Table2givesthenumberoflinesofcodeinmajorcomponents accessingtherecordsinarandomorder.The“readlist”op-
+ofCAPYBARAKVandCAPYBARANS,organizedintotrusted erationreturnstheentirecontentsofthelistasavector,and
+(i.e.,unverified),specification/proof,andexecutablecode.We “trim”removesallelementsfromthelist.Alloperationsex-
+counttheunverifiedpmcopycratetowardsCAPYBARAKV’s ceptforlistappendarerunonceoneachrecord.
+trustedcode,butwedonotcountthelinesofcodeitgenerates. Pmem-Redishasthehighestlatencyonalloperationsdue
+TheCAPYBARAKVPoWERtrustedlinecountalsoincludes to communication overhead between its client and server.
+amockPMregionusingabytevectorandPMbackendsfor CAPYBARAKVachievessimilarorbetterlatencytopmem-
+WindowsandLinux.Bothsystemshavealowproof-to-code RocksDB on all measured operations primarily due to its
+ratio(2.6forCAPYBARAKVand2.4forCAPYBARANS). tiny (<64 B) journal entries and its fast hash-map index.
+Designing,implementing,andverifyingCAPYBARAKV Pmem-RocksDBspendsmoretimeappendinglargerentries
+tookapproximately1.5yearsofworkbyateamconsisting to its write-ahead log and managing its smaller but more
+850 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 14 -->
+pmem-Redis pmem-RocksDB Viper CapybaraKV
+102
+101
+101
+10−1
+100
+Seq Seq Seq Seq Rand Rand Rand Rand Append Len Read list Trim
+put get update delete put get update delete (b) List operations
+(a) Item operations
+Figure2:Averageoperationlatencyinmicroseconds.Notethelogscale.Errorbarsshow95%confidenceintervals.
+pmem-Redis pmem-RocksDB Viper CapybaraKV
+35 35
+30 30
+25 25
+20 20
+15 15
+10 10
+5 5
+1 1
+LoadARunA RunB RunC RunDLoadE RunF LoadXRunX LoadARunA RunB RunC RunDLoadE RunF LoadXRunX
+(a) 1 thread (b) 16 threads
+Figure3:YCSBthroughputrelativetopmem-Redis.Numbersabovepmem-Redisbarsshowabsolutethroughputinkops/s.
+complicatedin-memoryMemTableandcachestructures.Key
+LoadA RunB RunD LoadX RunY
+lookupsinpmem-RocksDBinvolvesearchingtheMemTable RunA RunC RunF RunX RunZ
+andpotentiallymultipledurablefiles.
+CAPYBARAKV’srandomgetlatencyisapproximately2× 3
+its sequential get latency in this microbenchmark because
+2 sequential loads are faster than random loads on Optane
+PM[31].Thesequentialgetworkloadrunsonrecordsthat 1
+wereinsertedsequentially,whereasrandomgetaccesseskeys
+thatwereinsertedinadifferentrandomorder. 1 2 4 8 16
+Thread count
+Battery-backedDRAM.WealsoevaluateCAPYBARAKV
+inatestingenvironmentinAzureStoragerunningWindows Figure 4: Sharded CAPYBARAKV YCSB throughputwith
+with20GiBbattery-backedDRAM.Werunthemicrobench- differentthreadcounts
+marks shown in Figure 2(a) on CAPYBARAKV in this en-
+erage throughput of each system using one thread relative
+vironment and find that operations are up to 2× faster on
+to pmem-Redis. CAPYBARAKV significantly outperforms
+battery-backedDRAMandfollowsimilarperformancepat-
+pmem-Redisandpmem-RocksDBandachievessimilarper-
+terns. We are unable to evaluate the other systems in this
+formance to Viperon these workloads. Pmem-Redis is un-
+environmentastheydonotsupportWindows.
+abletoachievehighthroughputontheseoperationsdueto
+Macrobenchmark:YCSB.Wealsomeasureeachsystem’s itshighper-operationlatency.Multiplefactorscontributeto
+performance on several workloads from the widely-used pmem-RocksDB’slowerperformance:backgroundthreads
+YCSBbenchmarksuite[10].CAPYBARAKVandViperdo performingLSMtreecompactionslowdownclientthreads;
+not currently support range queries,so we skip the YCSB lookupsandupdatesinitsin-memoryMemTableindextake
+workload that includes them (RunE). Several workloads longerthaninViperandCAPYBARAKV’shashmaps;pmem-
+(RunAandRunB)involvepartialvalueupdates,whichthese RocksDBusesper-blockCRCsthattakelongertocompute
+systems also do not support,so we modify the workloads thanCAPYBARAKV’ssmallerper-structureCRCs;and,un-
+toalwaysupdatefullvalues.WealsointroduceworkloadX, likeViperandCAPYBARAKV,itlogsallkeysandvalues.
+whichisbasedonatraceoftraffictoaproductionservicesim- ViperandCAPYBARAKVachievesimilarperformanceon
+ilartoCAPYBARAKVatAzureStorageandconsistsof75% theseworkloadsbecausetheyhavesimilararchitectures.Both
+updates,5% read-modify-write operations,and 20% reads use in-memory hash map indexes and use simple durable
+withauniformaccessdistribution.AllYCSBworkloadsuse datastructures.Viperalsoincludesoptimizationsforrunning
+15M keys and are executed 5 times on each system. The concurrentworkloadsoninterleavedPM,butourexperiments
+CAPYBARAKVinstancesintheseexperimentsuse24-byte useasinglenon-interleavedNVDIMM.
+keysand1140-bytevalues,bothstructuredasbytearrays.
+Shardedperformance.Figure3(b)givesaveragethrough-
+Single-threaded performance. Figure 3(a) gives the av- putusing16threads(thenumberofphysicalcoresineach
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 851
+)su(
+ycnetaL
+evitaler
+tuphguorht
+sideR-memp
+ot 21 31 81 91 91 21 01 51 41
+)s/spoM(
+tupguorhT
+95 26 99
+801 311
+95 05 58 57
+
+<!-- PAGE 15 -->
+Startuptime Utilization(GiB) andPMutilizationinYCSB’sLoadAworkload.Weusethe
+Empty Full Memory Storage sameconfigurationsasbeforeforallsystemsbutViper,which
+startswitha1GiBpoolandgrowsaskeysareadded.CAPY-
+pmem-Redis 142ms - 12.3 22
+BARAKVusesmorememorythanpmem-RocksDBbecause
+pmem-RocksDB 9ms 7ms 2.0 17
+itmaintainsallkeysinDRAM.Viperonlykeepshashesof
+Viper 9s 75s 1.1 23
+keysinDRAM,whichreducesitsmemoryfootprint.Pmem-
+CAPYBARAKV 7s 53s 2.8 18
+Redis also keeps all keys in DRAM,but has high per-key
+overhead(almost700bytesasreportedbytheserver).
+Table3:Startuptimesandmemoryandstorageutilizationon 18GiBistheminimumspacerequiredbyCAPYBARAKV
+YCSBLoadAon128GiBOptanePM to store these records; note that unlike the other systems,
+thisCAPYBARAKVinstancecannotgrowanyfurther.Inan
+NUMA node on ourtestmachine) and16 CAPYBARAKV
+optimally-provisionedinstance,CAPYBARAKVhaslowstor-
+shards.Eachrecordisplacedinashardbasedonahashofits
+age space overheads due to its simple durable layout and
+key,whichresultsinaroughlyuniformdistribution.Wedo
+doesnotusemuchmorestoragethanpmem-RocksDB.Viper
+notshardtheotherthreesystemsinthisexperiment,astheyal-
+usesmorestoragespacebecauseitcheckpointssomesystem
+readysupportmultipleconcurrentclients.Figure3(b)shows
+metadataforuseincrashrecovery.Toachievedurabilityguar-
+thatwithoursimpleshardingprotocol,CAPYBARAKVout-
+anteessimilartotheothersystems,weconfigurepmem-Redis
+performstheothersystemsonconcurrentworkloadsinclud-
+tostoremappingsfromkeystodurablevaluesaswellasthe
+ing,suprisingly,Viper.CAPYBARAKVusescoarser-grained
+valuesthemselves,whichaddsadditionalstorageoverhead.
+concurrencycontrolwithloweroverheadthanViper.Wealso
+findthatViper’sperformanceintheseworkloadsisimpacted
+bytheuseofsemaphoresinitsin-memoryhashmapimple-
+
+## 7 Conclusion
+mentation,CCEH[49].CCEHprotectshashbucketsusing
+per-bucketsemaphores,andweobserveviatracescollected
+This paper presents new techniques for proving crash con-
+usingmagic-trace[27]thatusingthesesemaphoresbecomes
+sistency and corruption detection in storage systems. We
+slowerwithmoreworkloadthreads(nearlydoublingwhen
+introducePoWER,awaytoprovethatasystemiscrashcon-
+going from 1 to 16 threads). CAPYBARAKV uses Rust’s
+sistent using only basic verifier features like Hoare logic,
+standardlibraryRwLock,whichdoesnothavethisissue.
+and a new model of storage corruption that forces devel-
+Figure4givesaveragethroughputofCAPYBARAKVon
+opers to properly perform corruption detection while giv-
+eachYCSBworkloadwithdifferentthreadcounts.Weomit
+ing them flexibility in how to do so. We develop a new
+LoadE for readability and because it has the same perfor-
+primitive,thecorruption-detectingBoolean,andshowhow
+manceasLoadA.Weintroducetwonewworkloads,Y(50%
+to use it to implement a novel algorithm for atomic up-
+reads,50%updates)andZ(5%reads,95%updates),which
+dates to PM data structures. To demonstrate that our ap-
+bothuseahotspotaccessdistributionwhere90%oftheop-
+proach is useful and tool-agnostic, we build two verified
+erationsaccess10%oftherecords.Read-heavyworkloads
+PM storage systems, CAPYBARAKV in Verus and CAPY-
+(Runs B,C,andD) scale wellbecause the per-shardlocks
+BARANS in Dafny. We evaluate CAPYBARAKV and find
+allowconcurrentreads.Themorewrite-heavyworkloadsex-
+thatitsperformanceiscompetitivewithunverifiedPMKV
+periencemorelockcontentionanddonotscaleaswell.Since
+stores.CAPYBARAKVandCAPYBARANSareavailableat
+ourshardingpolicyevenlydistributeskeysacrossshards,Y
+https://github.com/microsoft/verified-storage.
+andZperformsimilarlytothenon-hotspotworkloads.
+Startuptimes.Table3compareshowlongittakesforeach
+key-valuestoretostartuponbothanemptyinstanceanda Acknowledgments
+completelyfullinstanceona128GiBPMdevice.Tomeasure
+fullstartup times,we insertrecords with64-byte keys and
+Wewouldliketoexpressourgreatappreciationtoouranony-
+1KiBvaluesintoeachsystemuntilitreturnsanout-of-space
+mousshepherdandreviewersfortheirhelpfulfeedbackon
+error,thenrepeatedlystarteachsystemonthoserecords.At-
+thepaper.Theirdisappointmentwithalackofconcurrency
+temptingtostartthepmem-Redisserveronafullinstancefails
+supportmovedustodevise,implement,andverifyconcur-
+withamemoryallocationerror. CAPYBARAKV andViper
+rencymechanisms,whichwefeelhavesubstantiallyimproved
+takemuchlongertostartonbothemptyandfullsystemsthan
+thework.WearealsogratefultoTejChajed,TravisHance,
+pmem-Redisorpmem-RocksDBbecausetheyneedtoinitial-
+JonHowell,JialinLi,BryanParno,UpamanyuSharma,and
+izeorreconstructtheirin-memorydatastructures.Vipertakes
+JosephTassarotti,withwhom we hadusefulconversations
+longerthanCAPYBARAKVbecauseitmemory-mapsmore
+abouttheworkanditsrelationtoPerennialandVeriBetrKV.
+filesandhasheseachkeybeforeinsertingitintotheindex.
+Hayley LeBlanc and Vijay Chidambaram were partially
+Memoryandstorageutilization.Table3alsoreportsDRAM fundedbydonationsfromToyota.
+852 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 16 -->
+A ArtifactAppendix artifact and the osdi25 directory in the osdi25-artifact
+branch on GitHub have the same contents and contain the
+Abstract version of the artifact used during the artifact-evaluation
+process.
+TheartifactforthispaperincludesthesourcecodeforCAPY-
+BARAKVandCAPYBARANSandproofsofcorrespondence
+between PoWER and other crash-consistency verification
+Requirements
+techniques.Italsoincludesinstructionsandcodetorunthe
+experimentsdescribedin§6andgeneratethecorresponding
+tablesandgraphs. Verifying and compiling CAPYBARAKV, CAPYBARANS,
+andthesoundnessproofsrequiresnospecialhardwareand
+shouldworkonmostplatforms.TheCAPYBARAKVperfor-
+Scope
+manceexperimentsareonlycompatiblewithLinuxplatforms,
+Theartifactcanbeusedtovalidateallofthemainclaimsof astheunverifiedsystemswecompareagainstonlysupport
+thepaper.Specifically,itvalidatesthefollowingclaims: Linux.TheexperimentsarecompatiblewithbothrealIntel
+Optane DC PMM hardware and emulated PM on DRAM;
+1. CAPYBARAKVandCAPYBARANSarecorrect,crash however,atleast128GBofIntelOptaneDCpersistentmem-
+consistent,andcorruptionresistant,andcanbeverified oryisrequiredtoreproducetheresultspresentedinthepaper.
+usingVerusandDafny,respectively; Toreproducetheresultsinthepaper,wealsorecommendat
+least128GBofDRAMandatleast32cores.TheREADME
+2. CAPYBARAKVandCAPYBARANShavelowproof-to-
+files included in each part of the artifact describe specific
+coderatiosandcanbeverifiedquickly;
+requirementsandrecommendationsinmoredetail.
+3. CAPYBARAKVachievescompetitiveperformancecom-
+paredtostate-of-the-artunverifiedPMkey-valuestores.
+A.1 Installation
+Contents
+Toinstalltheartifact,eitherclonetheGitHubrepositoryand
+Theartifacthasthreemainparts:
+check out the osdi25-artifact branch,or download and
+unzip the Zenodo artifact. Follow the setup instructions in
+1. ThesourcecodeforCAPYBARANSandinstructionson
+osdi25/capybaraNS/README.mdtoinstalldependenciesfor
+howtobuild,verify,andrunit.Thispartalsoincludes
+informationonhowtomanuallyauditCAPYBARANS’s
+CAPYBARANS. Follow the setup instructions in osdi25/
+capybaraKV/README.mdtorunascriptthatwillinstalldepen-
+specification.
+denciesforCAPYBARAKVandbuildthesystemsusedinper-
+2. Thesourcecodefor CAPYBARAKV andforthethree formanceexperiments.Checkingtheproofofcorrespondence
+unverifiedsystemswecompareagainst,andscriptsto betweenPoWERandcrashinvariantsisdoneautomatically
+compilethesesystemsandtoverifyCAPYBARAKV.It when verifying CAPYBARAKV (see below). The proof of
+alsoincludesinstructionsandscriptstoruntheexperi- correspondencebetweenPoWERandCrashHoareLogicis
+mentsandproducethefiguresandtablesin§6,aswell partofPerennial’ssourcecodeandcanbecheckedbybuild-
+asinformationonhowmanuallyauditCAPYBARAKV’s ing Perennial; see osdi25/soundness_proofs/README.md
+specification. forinstructions.
+Weincludeseveral“mini”versionsofthefullperformance
+3. SoundnessproofsinVerusandPerennialthatestablish
+experiments described in §6 that take about 15 minutes to
+the correspondence between PoWER and CHL/crash
+run.Wesuggestrunningtheseexperimentsaftersettingup
+invariants,and information on how to understand the
+CAPYBARAKVtocheckforissuesbeforestartingthelonger-
+proofsandverifythattheyhold.Itdoesnotincludethe
+runningexperiments.
+formalizationofthesoundnessproofinPerennial,but
+describeshowtofindthatformalizationinthePerennial
+repositoryandhowtocheckit.
+A.2 Experimentworkflow
+Hosting
+The files osdi25/capybaraNS/README.md and osdi25/
+The artifact is hosted publicly on GitHub at capybaraKV/README.md describe the workflow to compile
+https://github.com/microsoft/verified-storage/ and verify each system,obtain line counts,manually audit
+tree/osdi25-artifact/osdi25 and on Zenodo at theirspecifications,runperformanceexperiments,andvali-
+https://doi.org/10.5281/zenodo.15306499.TheZenodo datetheclaimsmadeinthepaper.
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 853
+
+<!-- PAGE 17 -->
+A.3 Expectedresults SystemsPrinciples(SOSP),pages455–472,November
+2024.
+CAPYBARAKV,CAPYBARANS,andthesoundnessproofs
+areexpectedtoverifysuccessfullyusingtheirrespectivever- [6] TejChajed,JosephTassarotti,M.FransKaashoek,and
+ification tools. The time ittakes to verify eachsystem can Nickolai Zeldovich. Verifying concurrent,crash-safe
+varysignificantlydependingonthehardwarebeingused;see systems with Perennial. In Proceedings of the ACM
+each system’s README file for more information on ex- Symposium on OperatingSystemsPrinciples(SOSP),
+pectedverificationtimes.Ingeneral,weexpectthatverifying pages243–258,2019.
+CAPYBARANSwilltakeunderaminute,andverifyingCAPY-
+[7] TejChajed,JosephTassarotti,MarkTheng,RalfJung,
+BARAKVwilltakeonetotwominuteswithonethreadand
+M.FransKaashoek,andNickolaiZeldovich.GoJournal:
+between 15 and 40 seconds with 8 threads. We expect the
+Averified,concurrent,crash-safejournalingsystem. In
+linesofcodeoutputtedbytheprovidedline-countingtoolsto
+ProceedingsoftheUSENIXSymposiumonOperating
+exactlymatchthoseinTable2.
+SystemsDesignandImplementation(OSDI),pages423–
+Whenruninanenvironmentsimilartotheexperimental
+439,July2021.
+setupdescribedin§6,weexpectthePDFsandtablesgener-
+atedbyscriptsdescribedinosdi25/capybaraKV/README.md [8] Tej Chajed,JosephTassarotti,MarkTheng,M. Frans
+tolooksimilartothosepresentedinthepaper.Thedefault Kaashoek, and Nickolai Zeldovich. Verifying the
+experimentsprovidedbytheartifactaresmallerthanthose DaisyNFSconcurrentandcrash-safefilesystemwith
+usedin the paper,so we expectsome variation in data col- sequentialreasoning. In Proceedings ofthe USENIX
+lectedfromtheartifact.Usingdifferenthardware(e.g.,em- Symposium on Operating Systems Design and Imple-
+ulated PM or a smaller PM device) may result in notice- mentation(OSDI),pages447–463,Carlsbad,CA,July
+ably different results. We describe expected differences in 2022.USENIXAssociation.
+osdi25/capybaraKV/README.md.
+[9] HaogangChen,DanielZiegler,TejChajed,AdamChli-
+pala,M.FransKaashoek,andNickolaiZeldovich.Using
+References CrashHoarelogicforcertifyingtheFSCQfilesystem.
+InProceedingsoftheACMSymposiumonOperating
+[1] Sidney Amani, Alex Hixon, Zilin Chen, Christine SystemsPrinciples(SOSP),pages18–37,October2015.
+Rizkallah,PeterChubb,LiamO’Connor,JoelBeeren,
+[10] BrianF.Cooper,AdamSilberstein,ErwinTam,Raghu
+Yutaka Nagashima, Japheth Lim, Thomas Sewell,
+Ramakrishnan,andRussellSears. Benchmarkingcloud
+JosephTuong,GabrieleKeller,TobyMurray,Gerwin
+serving systems with YCSB. In Proceedings of the
+Klein, and Gernot Heiser. Cogent: Verifying high-
+ACMSymposiumonCloudComputing(SOCC),pages
+assurancefilesystemimplementations. InProceedings
+143–154,June2010.
+oftheACMInternationalConferenceonArchitectural
+Support for Programming Languages and Operating [11] Coq Development Team. The Coq Proof Assis-
+Systems(ASPLOS),pages175–188,April2016. tant. https://doi.org/10.5281/zenodo.8161141,
+June2023.
+[2] Piotr Balcer. Exploring the Software Ecosys-
+tem for Compute Express Link (CXL) Memory. [12] crc64fastDevelopers. crc64fast. https://crates.io/
+https://pmem.io/blog/2023/05/exploring-the- crates/crc64fast,2024.
+software-ecosystem-for-compute-express-
+[13] Xavier Denis, Jacques-Henri Jourdan, and Claude
+link-cxl-memory/,May2023.
+Marché. Creusot: A foundry for the deductive veri-
+ficationofRustprograms. InProceedingsoftheInter-
+[3] LawrenceBenson,HendrikMakait,andTilmannRabl.
+nationalConferenceonFormalEngineeringMethods
+Viper: An efficient hybrid PMem-DRAM key-value
+(ICFEM),pages90–105,October2022.
+store. Proceedings of the VLDB Endowment,
+14(9):1544–1556,May2021. [14] Bang Di,Jiawen Liu,Hao Chen,and Dong Li. Fast,
+flexible,andcomprehensivebugdetectionforpersistent
+[4] BetrFS Developers. Checksumming. memoryprograms. InProceedingsoftheACMInterna-
+https://btrfs.readthedocs.io/en/latest/
+tionalConferenceonArchitecturalSupportforProgram-
+Checksumming.html,2024.
+ming Languages and Operating Systems (ASPLOS),
+pages503–516,April2021.
+[5] Can Cebeci, Yonghao Zou, Diyu Zhou, George Can-
+dea, and Clément Pit-Claudel. Practical verification [15] Everspin Technologies, Inc. Spin-transfer Torque
+ofsystem-softwarecomponentswritteninstandardC. MRAM Technology. https://www.everspin.com/
+InProceedingsoftheACMSymposiumonOperating spin-transfer-torque-mram-technology.
+854 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 18 -->
+[16] ext4 Developers. ext4 Data Structures and Algo- [26] Morteza Hoseinzadeh and Steven Swanson. Corun-
+rithms. https://docs.kernel.org/filesystems/ dum:Statically-enforcedpersistentmemorysafety. In
+ext4/,2024. ProceedingsoftheACMInternationalConferenceon
+ArchitecturalSupportforProgrammingLanguagesand
+[17] RobertW.Floyd. Assigningmeaningstoprograms. In Operating Systems (ASPLOS), pages 429–442, April
+ProceedingsoftheSymposiumonAppliedMathematics, 2021.
+pages19–32,1967.
+[27] Tristan Hume. magic-trace. https://github.com/
+[18] XinweiFu,Wook-HeeKim,AjayPaddayuruShreepathi, janestreet/magic-trace,2024.
+MohannadIsmail,SunnyWadkar,DongyoonLee,and
+ChangwooMin. Witcher:Systematiccrashconsistency [28] Intel.Pmem-Redis.https://github.com/pmem/pmem-
+testingfornon-volatilememorykey-valuestores.InPro- redis.
+ceedingsoftheACMSymposiumonOperatingSystems
+Principles(SOSP),pages100–115,October2021. [29] Intel. Pmem-RocksDB. https://github.com/pmem/
+pmem-rocksdb.
+[19] JoãoGonçalves,MiguelMatos,andRodrigoRodrigues.
+Mumak:Efficientandblack-boxbugdetectionforper- [30] IntelCorporation. PersistentMemoryDevelopmentKit.
+sistentmemory. InProceedingsoftheEuropeanConfer- https://pmem.io/pmdk/.
+enceonComputerSystems(EuroSys),pages734–750,
+[31] JosephIzraelevitz,JianYang,LuZhang,JunoKim,Xiao
+May2023.
+Liu,AmirSamanMemaripour,YunJoonSoh,Zixuan
+[20] HamedGorjiara,GuoqingHarryXu,andBrianDemsky. Wang,YiXu,SubramanyaR.Dulloor,JishenZhao,and
+Jaaru: Efficiently model checking persistent memory StevenSwanson. Basicperformancemeasurementsof
+programs. In Proceedings of the ACM International theIntelOptaneDCpersistentmemorymodule. arXiv,
+ConferenceonArchitecturalSupportforProgramming abs/1903.05714,August2019.
+Languages and Operating Systems (ASPLOS), pages
+[32] BartJacobs andFrankPiessens. Expressive modular
+415–428,April2021.
+fine-grainedconcurrencyspecification. InProceedings
+[21] TravisHance,AndreaLattuada,ChrisHawblitzel,Jon ofthe38thACMSymposiumonPrinciplesofProgram-
+Howell,RobJohnson,andBryanParno.Storagesystems mingLanguages(POPL),pages271–282,January2011.
+aredistributedsystems(soverifythemthatway!). In
+ProceedingsoftheUSENIXConferenceonOperating [33] Ralf Jung,Robbert Krebbers,Jacques-Henri Jourdan,
+SystemsDesignandImplementation(OSDI),pages99– Ales˘Bizjak,LarsBirkedal,andDerekDreyer. Irisfrom
+115,November2020. thegroundup:Amodularfoundationforhigher-order
+concurrentseparationlogic. JournalofFunctionalPro-
+[22] Chris Hawblitzel, Jon Howell, Manos Kapritsos, Ja- gramming,28(20):1–73,November2018.
+cobR.Lorch,BryanParno,MichaelL.Roberts,Srinath
+Setty,andBrianZill. IronFleet:Provingpracticaldis- [34] Ralf Jung, Rodolphe Lepigre, Gaurav Parthasarathy,
+tributedsystems correct. In Proceedings ofthe ACM MariannaRapoport,AminTimany,DerekDreyer,and
+Symposium on OperatingSystemsPrinciples(SOSP), BartJacobs. Thefutureisours:prophecyvariablesin
+pages1–17,October2015. separationlogic. InProceedingsoftheACMSIGPLAN
+SymposiumonPrinciplesofProgrammingLanguages
+[23] ChrisHawblitzel,JonHowell,JacobR. Lorch,Arjun (POPL),pages45:1–32,January2020.
+Narayan,BryanParno,DanfengZhang,andBrianZill.
+IroncladApps:End-to-endsecurityviaautomatedfull- [35] SamuelKalbfleisch,LukasWerling,andFrankBellosa.
+system verification. In Proceedings of the USENIX Vinter: Automatic non-volatile memory crash consis-
+Symposium on Operating Systems Design and Imple- tency testing for full systems. In Proceedings of the
+mentation(OSDI),pages165–181,October2014. USENIX Annual Technical Conference (ATC), pages
+933–950,July2022.
+[24] HewlettPackardEnterprise. HPEPersistentMemory.
+https://www.hpe.com/us/en/servers/persistent- [36] SeulbaeKim,MengXu,SanidhyaKashyap,Jungyeon
+memory.html. Yoon,WenXu,andTaesooKim. Findingsemanticbugs
+in file systems withan extensible fuzzing framework.
+[25] C.A.R.Hoare. Anaxiomaticbasisforcomputerpro- InProceedingsoftheACMSymposiumonOperating
+gramming. CommunicationsoftheACM,12(10):576– Systems Principles (SOSP), pages 147–161, October
+580,October1969. 2019.
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 855
+
+<!-- PAGE 19 -->
+[37] KIOXIA America, Inc. XL-Flash. https: [47] SihangLiu,YizhouWei,JishenZhao,AasheeshKolli,
+//americas.kioxia.com/en-us/business/memory/ andSamiraKhan. PMTest:Afastandflexibletesting
+xlflash.html,2024. framework for persistent memory programs. In Pro-
+ceedingsoftheACMInternationalConferenceonAr-
+[38] GerwinKlein,JuneAndronick,KevinElphinstone,Toby chitecturalSupportforProgramming Languages and
+Murray, Thomas Sewell, Rafal Kolanski, and Gernot Operating Systems (ASPLOS), pages 411–425, April
+Heiser. Comprehensive formal verification of an OS 2019.
+microkernel. ACMTransactionsonComputerSystems
+(TOCS),32(1):1–70,February2014. [48] Jayashree Mohan, Ashlie Martinez, Soujanya Ponna-
+palli,Pandian Raju,and Vijay Chidambaram. Crash-
+[39] Philip Koopman. CRC Polynomial Zoo. https: Monkey and ACE: Systematically testing file-system
+//users.ece.cmu.edu/~koopman/crc/crc64.html, crash consistency. ACM Transactions on Storage,
+November2019. 15(2):1–34,April2019.
+[40] Greg Kramer. Direct Drive - Azure’s [49] MoohyeonNam,HokeunCha,Young-riChoi,SamH.
+Next-generation Block Storage Architecture. Noh,andBeomseokNam. Write-optimizeddynamic
+https://www.sniadeveloper.org/events/agenda/ hashingforpersistentmemory. InProceedingsofthe
+session/347,2022. SNIADeveloperConference. USENIXConferenceonFileandStorageTechnologies
+(FAST),pages31–44,February2019.
+[41] LeslieLamport. Thetemporallogicofactions. ACM
+TransactionsonProgrammingLanguagesandSystems [50] Ian Neal, Ben Reeves, Ben Stoler, Andrew Quinn,
+(TOPLAS),16(3):872–923,May1994. YoungjinKwon,SimonPeter,andBarisKasikci. AG-
+AMOTTO:Howpersistentisyourpersistentmemory
+[42] Leslie Lamport and Stephan Merz. Prophecy made application? In Proceedings of the USENIX Confer-
+simple. ACMTransactionsonProgrammingLanguages enceonOperatingSystemsDesignandImplementation
+andSystems(TOPLAS),44(2):1–27,April2022. (OSDI),pages1047–1064,November2020.
+[43] AndreaLattuada,TravisHance,JayBosamiya,Matthias [51] Luke Nelson,Helgi Sigurbjarnarson,Kaiyuan Zhang,
+Brun,ChanheeCho,HayleyLeBlanc,PranavSrinivasan, Dylan Johnson, James Bornholt, Emina Torlak, and
+Reto Achermann, Tej Chajed, Chris Hawblitzel, Jon XiWang. Hyperkernel:Push-buttonverificationofan
+Howell,JacobR.Lorch,OdedPadon,andBryanParno. OSkernel. InProceedingsoftheACMSymposiumon
+Verus:Apracticalfoundationforsystemsverification. OperatingSystemsPrinciples(SOSP),pages252–269,
+InProceedingsoftheACMSymposiumonOperating October2017.
+SystemsPrinciples(SOSP),pages438–454,November
+[52] Thanumalayan Sankaranarayana Pillai, Vijay Chi-
+2024.
+dambaram,RamnatthanAlagappan,SamerAl-Kiswany,
+[44] HayleyLeBlanc,ShankaraPailoor,OmSaranKRE, Andrea C. Arpaci-Dusseau, and Remzi H. Arpaci-
+Isil Dillig, James Bornholt, and Vijay Chidambaram. Dusseau. All file systems are not created equal: On
+Chipmunk:Investigatingcrash-consistencyinpersistent- thecomplexityofcraftingcrash-consistentapplications.
+memoryfilesystems. InProceedingsoftheEuropean InProceedingsoftheUSENIXSymposiumonOperat-
+ConferenceonComputerSystems(EuroSys),pages718– ingSystemsDesignandImplementation(OSDI),pages
+733,May2023. 433–448,October2014.
+[53] JohnC.Reynolds. Separationlogic:Alogicforshared
+[45] K. Rustan M. Leino. Dafny: An automatic program
+mutable data structures. In Proceedings of the IEEE
+verifierforfunctionalcorrectness. InProceedingsofthe
+SymposiumonLogicinComputerScience(LICS),pages
+InternationalConferenceonLogicforProgramming,Ar-
+55–74,July2002.
+tificialIntelligence,andReasoning(LPAR),pages348–
+370,April2010.
+[54] AndyRudoff. Persistentmemoryprogramming. ;login:,
+42(2):34–40,2017.
+[46] SihangLiu,KorakitSeemakhupt,YizhouWei,Thomas
+Wenisch, Aasheesh Kolli, and Samira Khan. Cross-
+[55] AndyRudoff. Re:8byteatomicity&largerstoreoper-
+failure bug detection in persistent memory programs.
+ations. https://groups.google.com/u/1/g/pmem/c/
+In Proceedings ofthe ACM InternationalConference
+6_5daOuEI00/m/nY_mtKd0CAAJ,October2020.
+onArchitecturalSupportforProgrammingLanguages
+andOperatingSystems(ASPLOS),pages1187–1202, [56] Rust Developers. Type Layout. https://doc.rust-
+March2020. lang.org/reference/type-layout.html,2024.
+856 19th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 20 -->
+[57] HelgiSigurbjarnarson,JamesBornholt,EminaTorlak, Documentation/filesystems/xfs-self-
+andXiWang. Push-buttonverificationoffilesystems describing-metadata.txt,2024.
+via crash refinement. In Proceedings of the USENIX
+[67] JianXu,LuZhang,AmirsamanMemaripour,Akshatha
+Conference on Operating Systems Design and Imple-
+Gangadharaiah,AmitBorase,TamiresBritoDaSilva,
+mentation(OSDI),pages1–16,November2016.
+StevenSwanson,andAndyRudoff. NOVA-Fortis: A
+[58] GopalanSivathanu,CharlesP.Wright,andErezZadok. fault-tolerantnon-volatilemainmemoryfilesystem. In
+Ensuringdataintegrityinstorage:techniquesandappli- ProceedingsoftheACMSymposiumonOperatingSys-
+cations. InProceedingsoftheACMWorkshoponStor- temsPrinciples(SOSP),pages478–496,October2017.
+ageSecurityandSurvivability,pages26–36,November
+[68] Jian Yang, Juno Kim, Morteza Hoseinzadeh, Joseph
+2005.
+Izraelevitz,andStevenSwanson. Anempiricalguide
+[59] XudongSun,WenjieMa,JiaweiTylerGu,ZichengMa, tothebehavioranduseofscalablepersistentmemory.
+TejChajed,JonHowell,AndreaLattuada,OdedPadon, InProceedingsoftheUSENIXConferenceonFileand
+LalithSuresh,AdrianaSzekeres,andTianyinXu. Anvil: StorageTechnologies(FAST),pages169–182,February
+verifyinglivenessofclustermanagementcontrollers. In 2020.
+ProceedingsoftheUSENIXConferenceonOperating
+[69] JunfengYang,PaulTwohey,DawsonEngler,andMadan-
+SystemsDesignandImplementation(OSDI),pages649–
+lalMusuvathi. Usingmodelcheckingtofindseriousfile
+666,July2024.
+systemerrors. InProceedingsoftheUSENIXSympo-
+[60] KasperSvendsen,LarsBirkedal,andMatthewJ.Parkin- siumonOperatingSystemsDesignandImplementation
+son. Modularreasoningaboutseparationofconcurrent (OSDI),pages273–287,December2004.
+datastructures. InProceedingsofthe22ndEuropean
+SymposiumonProgramming(ESOP),pages169–188,
+Rome,Italy,March2013.
+[61] Joseph Tassarotti et al. Perennial asyn-
+chronous disk prophecy equivalence proof.
+https://github.com/mit-pdos/perennial/blob/
+master/src/goose_lang/ffi/async_disk_equiv.v,
+November2021.
+[62] Joseph Tassarotti et al. Perennial asynchronous disk
+prophecy model. https://github.com/mit-pdos/
+perennial/blob/master/src/goose_lang/ffi/
+async_disk_proph.v,November2021.
+[63] Tom’s Hardware. Samsung’s Memory-Semantic
+CXL SSD Brings a 20X Performance Up-
+lift. https://www.tomshardware.com/news/
+samsung-memory-semantic-cxl-ssd-brings-
+20x-performance-uplift,August2022.
+[64] Doug Voigt. Persistent memory atomics and trans-
+actions. https://www.snia.org/educational-
+library/persistent-memory-atomics-and-
+transactions-2017,October2017.
+[65] Fabian Wolff, Aurel Bílý, Christoph Matheja, Peter
+Müller,andAlexanderJ.Summers. Modularspecifica-
+tionandverificationofclosuresinRust. InProceedings
+oftheACMConferenceonObjectOrientedProgram-
+mingSystemsLanguagesandApplications(OOPSLA),
+pages1–29,October2021.
+[66] XFS Developers. XFS Self Describing
+Metadata. https://www.kernel.org/doc/
+USENIX Association 19th USENIX Symposium on Operating Systems Design and Implementation 857

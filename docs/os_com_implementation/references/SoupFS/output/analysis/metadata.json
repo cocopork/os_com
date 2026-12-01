@@ -1,0 +1,12 @@
+{
+  "title": "Soft Updates Made Simple and Fast on Non-volatile Memory",
+  "authors": [
+    "Mingkai Dong",
+    "Haibo Chen"
+  ],
+  "venue": "2017 USENIX Annual Technical Conference (USENIX ATC '17)",
+  "year": 2017,
+  "pages": "719-731",
+  "url": "https://www.usenix.org/conference/atc17/technical-sessions/presentation/dong",
+  "abstract": "SoupFS uses non-volatile memory's byte addressability and low latency to simplify soft updates. It maintains pointer-based latest and consistent views so system calls can update the latest view without synchronously flushing critical metadata, while background persisters asynchronously advance the consistent view. The Linux implementation provides POSIX file-system semantics and reports lower system-call latency and higher application throughput than PMFS and NOVA."
+}

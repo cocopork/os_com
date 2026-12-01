@@ -1,0 +1,18 @@
+{
+  "title": "Barrier-Enabled IO Stack for Flash Storage",
+  "authors": [
+    "Youjip Won",
+    "Jaemin Jung",
+    "Gyeongyeol Choi",
+    "Joontaek Oh",
+    "Seongbae Son",
+    "Jooyoung Hwang",
+    "Sangyeun Cho"
+  ],
+  "venue": "16th USENIX Conference on File and Storage Technologies (FAST '18)",
+  "year": 2018,
+  "pages": "211-226",
+  "source_pdf_pages": 17,
+  "source_url": "https://www.usenix.org/conference/fast18/presentation/won",
+  "abstract": "This work eliminates the overhead required to guarantee storage order in the modern IO stack. Existing block devices enforce storage order by interleaving writes with Transfer-and-Flush. Using the cache barrier command for Flash storage, the authors redesign the IO scheduler, dispatch module, and filesystem so that they preserve application ordering constraints while making associated data durable. The key mechanisms are epoch-based IO scheduling, order-preserving dispatch, and dual-mode journaling. The implementation targets server and mobile platforms and reports substantial gains for SQLite, MySQL, and filesystem journaling workloads."
+}
