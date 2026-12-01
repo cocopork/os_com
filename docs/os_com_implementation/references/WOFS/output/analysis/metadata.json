@@ -1,5 +1,0 @@
-{
-  "title": "Fast and Synchronous Crash Consistency",
-  "authors": [],
-  "abstract": "ionsthroughapackagetrans- they unfortunately incurmany small,random,and ordered\nlationlayerwithoutextrawrites.Usinganarrayoftechniques metadataI/OsthathinderPMperformance[10,11].\ntogenerate,organize,andrecoverfrompackages,WOFScan OurmotivationalexperimentsonthreerepresentativePM\nprovidepractical,efficient,andreliablefilesystemservices. filesystemswithdifferentcrashconsistencytechniquesshow\nWeimplementWOLVESasaWOFSprototypeinLinuxker- that these metadata I/Os (for crash consistency) dominate\nnel.Experimentsusingbenchmarksandapplicationssuggest more than 70% of the total I/O time,causing a severe PM\nthatWOLVEScanrecoverfromcrashes,improveoperation bandwidthwaste.Wethusproposeanewfilesystemmodel,\nthroughput,andpotentiallyreachPMI/Obandwidthlimits. metadatawrite-oncefilesystem(WOFS),whichaimstomin-\nimize metadata I/Os and ordering points for fast and syn-"
-}

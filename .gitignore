@@ -49,3 +49,6 @@ docs/experiments/**/*.lock
 
 # Paper draft is maintained in a separate repository and linked into docs locally.
 /docs/paper_draft
+
+# Research papers and extracted reference material are maintained locally.
+/docs/os_com_implementation/references/
