@@ -11,6 +11,11 @@ results/
 plots/
 _aborted/
 
+# Paper-analysis summaries under references/ are source material, not
+# experiment output, and remain versioned with the corresponding papers.
+!references/**/results/
+!references/**/results/**
+
 # ---- 散落在脚本目录里的数据文件（汇总 / 回填留痕 / 诊断输出）----
 **/summary*.csv
 **/*_patch.csv

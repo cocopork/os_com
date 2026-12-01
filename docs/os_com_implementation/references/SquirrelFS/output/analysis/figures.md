@@ -1,0 +1,1051 @@
+# Figures & Tables
+
+### Figure 1 (Page 3) ![fig-01](figures/fig-01.png)
+
+**Caption:** Forasoftupdatesfilesystemtobecrash-consistent,directoryentriesshouldonlypointtofully-initialized,durable
+inodes.Inexistingfilesystems,allpersistentinodeshavethesametype,regardlessofwhethertheyaredurableorhavebeen
+initialized.Withtypestate,durabilityandtheinode’scontentsarereflectedinitstype.
+pilercanensuretheinvariantsholdatcompiletime. correctly.SQUIRRELFSprovidescrash-atomicmetadatasys-
+However,todoso,crashconsistencymustbederivedpurely temcalls,includingrename;ontheoriginalsoftupdates,a
+from ordering-basedinvariants; some mechanisms suchas crashduringrenamecouldresultinboththesourceanddes-
+journalingusewritestoalogtoobtainatomicity,whichis tinationexisting.SQUIRRELFScompilesandtypechecksin
+hardertoencodeinthetypesystem. Softupdatesachieves seconds,whereasrunningverificationonexistingstoragesys-
+crashconsistencypurelyviaordering[43],butthetraditional temstakesminutesorhours.BuildingSQUIRRELFSrequired
+softupdatesschemeiscomplexandhardtoimplement[13, nomodificationstotheRustlanguage.
+25]. WeevaluateSQUIRRELFSbycomparingtoanumberof
+Weobservethatthelowlatencyofpersistentmemory[56, filesystemsmeantforpersistentmemory,suchasNOVA[57]
+59]allowsfile-systemoperationstobesynchronous;allup- andWineFS[34](§5).WeuseIntel’sOptaneDCPersistent
+datestostoragemediaaredurablebythetimeeachoperation MemoryModuleforourcomparison,andfindthat SQUIR-
+returns[24,34,35,39,57].Wetakeadvantageofpersistent RELFSofferscomparableorbetterperformancetootherPM
+memory’s synchronous updates and byte addressability to filesystemsacrossabroadrangeofworkloads. Thecurrent
+develop a new mechanism for crash consistency we term SQUIRRELFSprototypeprioritizessimplicityofupdateorder-
+SynchronousSoftUpdates. ingrulesoverperformanceinsomeareas,leadingtorelatively
+SynchronousSoftUpdatesbuildsontheclassicalsoftup- highmounttimesandmemoryutilization;however,theseare
+datesmechanism[43],butavoidsmostofthecomplexitythat notfundamentallimitations ofthe design. We also model
+preventedthewidespreadadoptionofsoftupdates[13].Two thedesignofSQUIRRELFSusingtheAlloymodel-checking
+ofthemostcomplicatedaspectsofsoftupdates,dependency language [33] to gain confidence in the correctness of its
+structuresandcyclicdependencymanagement,arisedueto SynchronousSoftUpdatesmechanism.
+theneedtotrackorderingrequirementsbetweenblock-sized WenotethatSQUIRRELFSisnotfullyverified,andthus
+updatesacrossasynchronousoperations.SynchronousSoft doesnotobtainthestrongcorrectnessguaranteesofverified
+Updates eliminates these challenges entirely by using fast, storagesystemslikeFSCQ[19].Crash-consistencybugsmay
+fine-grainedstoragetobacksynchronousoperations. stilloccurinSQUIRRELFSiftheirrootcausesareunrelated
+WeensurethattheorderinginvariantsofSynchronousSoft toordering,iftheorderingrulesenforcedbythecompilerare
+UpdatesholdbyusingtheRustcompiler.Wetakeadvantage incorrect,oriftrustedcodeinSQUIRRELFS’simplementation
+ofRust’ssupportforthetypestatepattern,anAPIdesignpat- ortheRustcompilerarebuggy.Forexample,SQUIRRELFS’s
+ternwhereanobject’stypereflectstheoperationsthathave ordering rules guarantee that inodes are always initialized
+beenperformedonit[54]. Thelegalorderofoperationsis beforetheyarelinkedintothefilesystemtree,buttheydonot
+encodedinfunctionsignaturesandenforcedbyRust’stype- guaranteethatthecontentsoftheinodearecorrect.SQUIR-
+checker.Forexample,anuninitializedinodehasadifferent RELFS’sstaticchecksarealsolimitedbythecapabilitiesof
+typethananinitializedone;attemptingtouseonewherethe the Rust compiler. For instance, the Rust compiler cannot
+otherisexpectedwillresultinacompile-timeerror.Figure1 checkpropertiesaboutvariable-sizedsetsofdatastructures,
+illustratestheapproach. ascheckingsuchpropertiesisundecidableingeneral.
+We implement Synchronous Soft Updates in a new file SQUIRRELFS offers a useful new point in the spectrum
+systemforPMcalledSQUIRRELFSandusethetypestatepat- ofapproachestobuildingrobuststoragesystems;itprovides
+terninRusttocheckthatupdateorderingsareimplemented weakerguaranteesthanverifiedsystems,butcomesatalower
+388 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 4 -->
+cost.Assuch,wehopethatitprovesusefulfordevelopersof code.Forexample,BilbyFS[12]required13klinesofproof
+storagesystemsthatrequirestrongguarantees,goodperfor- for1klinesofimplementationcode;VeriBetrKV[29]used
+mance,andrapiddevelopment. 45Klinesofprooffor6klinesofimplementation.Another
+Insummary,thisworkmakesthefollowingcontributions: verified file system,FSCQ [19],has interleaved proof and
+implementationcodethatis10×thesizeofthemostsimilar
+• Statically-checkedcrashconsistency,anapproachwhere
+unverifiedsystem.
+high-levelpropertiesareencodedintothetypesystem
+Thisheavyproofburdenconstrainsdevelopmentinanum-
+andcheckedatcompiletime(§3)
+berofways.First,buildingaverifiedsystemrequiresproof-
+• TheSynchronousSoftUpdatescrash-consistencymech- writingexpertise,whichrestrictsthesetofdeveloperswho
+anismforpersistent-memoryfilesystems(§3.1) can work on it. Second,proofs must be written in tandem
+• TheSQUIRRELFSprototype,alongwithadiscussionof with the code that they verify,which extends development
+lessonslearnedduringitsdevelopment(§4). time.Finally,makingchangestothesystemrequirescorre-
+sponding changes to the proofs,making maintenance slow
+SQUIRRELFSanditsAlloymodelarepubliclyavailableat
+andpreventingrapidupdates.
+https://github.com/utsaslab/squirrelfs.
+Corundum[32]isaRustcrateforPMsystemsthat,like
+SQUIRRELFS,usestheRusttypesystemtoenforcecertain
+2 BackgroundandMotivation low-levelPMsafetypropertiesatcompiletime.Forexample,
+CorundumensuresthateveryupdatetoPMoccursinalogged
+2.1 CrashConsistency transaction,andpreventsthestorageofpointerstovolatile
+memoryindurablestructures.SQUIRRELFSwasinspiredby
+Afilesystemiscrashconsistentifitcanrecovertoaconsis-
+Corundumandaimstoenforcehigher-levelpropertieslike
+tentstateafterapowerlossoracrash[16,20,51].Aconsistent
+file-systemcrashconsistencywithRust.
+filesystemisonewhereallthemetadataisinsync;forexam-
+ple,twofilescannot(mistakenly)claimthesamedatablock.
+2.2 Theopportunity:RustandPM
+Filespresentbeforethecrashmustexistpost-crash,andthe
+datainfilesmustremainvalid.
+Weobserveanopportunitytoensurefile-systemcrashconsis-
+Crash-consistencymechanisms.Crashconsistencyisgener- tencyinacheapmanner.
+allyachievedusingmechanismssuchasjournaling[28,48], First, we note that the Rust programming language can
+copy-on-write [1,31,42],orsoft updates [43]. The root of statically enforce a specific order on operations via its
+crashconsistencyiscorrectlyorderingwritestostorage[20]; supportforthetypestatepattern[9,27].Briefly,thetypestate
+for example, a data block must be initialized before a file pattern enables an object’s runtime state to be encoded in
+pointstoit.Softupdatesachievescrashconsistencybycare- itstype[54].Thisstatecanbecheckedatcompiletimevia
+fullyorderingin-placeupdatestostoragesuchthatallpossible typechecking,ensuringthatagivenoperationcanonlyoccur
+crashstatesareconsistent[43].Toenforceordering,softup- on a specific type. Typestate information is stored in zero-
+datesmusttrackupdatesacrossasynchronousoperationsand sizedtypesthatincurnoruntimeoverhead.
+resolvecyclicdependencieswhentheyarise.Thoughsoftup-
+Forexample,oneconsistencyruleenforcedbysoftupdates
+datesisusedinFreeBSD[44],ithasnotbeenwidelyadopted
+is that a directory entry should never point to an uninitial-
+duetoitshighcomplexity.
+izedinode.Listing1showshowtypestateisusedtoenforce
+Ensuringcrashconsistency.Ensuringthatagivenfilesys- thisrule.Tocreateanewfile,wefirstobtainafreedirectory
+temachievescrashconsistencyischallenging.Therearetwo entryandinode.Initially,bothobjectshavetypestateFree.
+mainapproaches.Thefirstapproachistesting,inwhichpos- Then,weinitializethedirectoryentry,transitioningitstypeto
+siblecrashstatesofafilesystemareexploredandchecked Dentry<Init>.Thelistingthenhasabuginwhichthedirec-
+forconsistency.Obtainingthesecrashstatesrequiressupport toryentry’sinodenumberissetbycommit_dentry()before
+fromtoolslikeeXplode[59],CrashMonkey[46],Hydra[37], the inode is initialized,breaking the consistency rule. The
+Chipmunk[41],orVinter[36].Whilesuchtestingtoolscan Rustcompilercatchesthisbugbecausetheinode’scurrent
+findmanybugs,theycannotproveoverallcorrectnessorthe typestateFreedoesnotmatchthetypestateInitexpected
+absenceofcrash-consistencybugs. bythefunction.
+The second approach is to build verified file systems. A Sincesoftupdatesisentirelybuiltonorderingupdatesto
+developerwritesahigh-levelspecificationofcorrectnessand file-systemobjects,wecantranslatetherequiredpartialorder
+alower-levelimplementation,andprovesthattheimplementa- intoasetoftypesanduseRust’stypecheckingtoenforcethe
+tionsatisfiesthespecification.Thisapproachisstrongerthan order.Thus,theinvariantswewanttomaintainaretranslated
+testinginthatitcanprovestrongcorrectnesspropertiesand into something the type system and compiler can enforce.
+verifythattherearenobugs.However,itcomesatahighcost: WenotethatweareabletodothiswithanunmodifiedRust
+thedeveloperhastowrite7–13linesofproofforeverylineof compiler; the new types introduced are no different to the
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 389
+
+<!-- PAGE 5 -->
+ItisimportanttonotethatwearenotmodifyingtheRust
+fn new_file() {
+1
+compilerinanyway.TotheRustcompiler,itisnodifferent
+// Dentry<Free>
+2
+fromtype-checkinganyothercodebase;wearemerelyusing
+let d = Dentry::get_free_dentry();
+3
+thetypecheckingtoensurethatcrashconsistencyholdsin
+// Inode<Free>
+4
+thefilesystem.
+let i = Inode::get_free_inode();
+5
+// Dentry<Init> Wenowdescribethekeyideasinmoredetail.
+6
+let d = d.set_name("foo");
+7
+let d = d.commit_dentry(i);
+8 3.1 SynchronousSoftUpdates
+^ expected ‘Inode<Init>‘,
+9
+10 found ‘Inode<Free>‘ WedevelopSynchronousSoftUpdates(SSU),anovelcrash-
+11 } consistencymechanism.SSUisbasedonthetraditionalsoft
+Listing1:Thelistingshowsthetypecheckprocessthrowing updatesapproach,butdiffersintwokeyaspects.First,soft
+anerrorwhenanuninitializedinodeispassedtoafunction updateswasdesignedforasynchronoussettings,butallop-
+thatexpectsaninitializedinode. erationsaresynchronousinSSU.Second,softupdatesdoes
+notprovideatomicrename;acrashduringarenameofsrcto
+dstcanresultinbothbeingpresentafteracrash.SSUfixes
+thisflaw;renamesareatomic,andacrashduringrenamewill
+compilerfromexistingtypesinthecodebase.
+resultineithersrcordstafterrecovery.
+However, implementing soft updates correctly remains
+WenowdiscusswhywedevelopedSSU,itskeyaspects,
+challengingevenwithtypestatesupport.Withsoftupdates,
+andhowrenamesareatomicinSSU.
+file-systemupdatesareappliedtothepagecacheinDRAM,
+andthenlaterwrittentostorageintherightorder.Determin- Whyanewmechanism?Togowithouroverallapproach
+ingtherightorderrequirestrackingcomplexdependencies ofencodingordering-basedinvariantsintotheRusttypesys-
+acrossasynchronousoperations.Whenasinglefile-system tem,weneededamechanismthatachievescrashconsistency
+metadata object (such as an inode or a bitmap) is updated purelyviaorderingfile-systemupdates.Thisrulesoutmecha-
+multipletimes,itcanleadtocyclicdependencies. nismssuchasjournalingandcopy-on-writethatusewritesto
+Thisleadstooursecondobservation:persistentmemory alogoranextracopytoobtainatomicity.Softupdates[43]
+(PM)filesystemssupportsynchronousoperationsthanksto obtainscrashconsistencybyenforcingorderingonin-place
+thelowlatencyofthestoragemedia[56,58].Thesefilesys- persistentupdatestofile-systemobjects;thus,itwasagood
+temswriteupdatesdirectlytostoragewithoutfirstcaching match.However,traditionalsoftupdatessufferedfromtwo
+theminDRAM[24,34,35,39,57].Asynchronousimple- problemsthatweneededtotackle.Thefirstchallengewas
+mentationofsoftupdatesforpersistentmemoryeliminates thatsoftupdateshadsignificantcomplexityarisingfromneed-
+thecomplexitiesofasynchronousdependencymanagement, ingtotrackdependenciesbetweenasynchronousfile-system
+greatlysimplifyingthemechanismandallowingtherelevant operations;thepresenceofcyclicdependenciesalsorequires
+invariantstobeencodedinRust’stypesystem. complexroll-backandroll-forwardlogic.Thesecondchal-
+lengeisthatsoftupdatesdoesnotprovideatomicoperations,
+particularlyrename;atomicrenameisacrucialprimitivefora
+3 SquirrelFS
+numberofPOSIXapplications[50].Thus,weneedtomodify
+softupdates to tackle bothits highcomplexity andlackof
+We now present the design and implementation of SQUIR-
+atomicoperations.
+RELFS,a novel file system that uses the unmodified Rust
+compilerto checkits crashconsistency. Ifthe compilation Synchronousoperations.Weobservethattherootofcom-
+issuccessful,itindicatesthattheordering-basedinvariants plexity in soft updates (such as cyclic dependencies and
+holdthroughoutthefilesystem:inotherwords,thechecking structuresfortrackingdependencies)isasynchrony.Asyn-
+iscomplete.Ifcompilationfails,theerrorreportedbyRust chronousimplementationofsoftupdatesneatlyavoidsthese
+is useful in figuring out which operations are out of order. complexities.Allupdateswouldbemadedurablebytheend
+Compilationtakesonlyseconds,offeringquickfeedbackto ofeachsystemcall,whichwouldeliminatetheneedtotrack
+developers. cross-operationdependencies.Cyclicdependencieswouldno
+SQUIRRELFSisbuiltontwokeyideas: longerarisebecause there are nopending updates thatcan
+conflictwitheachother.TheSoupFS[23]softupdatesfile
+• A novel crash-consistency mechanism, Synchronous
+systemforpersistentmemoryeliminatedcyclicdependencies
+SoftUpdates,thatachievescrashconsistencypurelyvia
+using fine-grainedupdates,butstillrequiredasynchronous
+orderingfile-systemoperations(§3.1)
+dependencytracking.Asynchronousimplementationisnec-
+• UsingtheRusttypestatepatterntoencodeorderingin- essarytoovercomebothsourcesofcomplexity.
+variantsintotheRusttypesystem(§3.2) A synchronous version of soft updates was not feasible
+390 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 6 -->
+untilnow,as running this on magnetic harddrives oreven
+solidstatedriveswouldbeprohibitivelyslow.However,syn-
+chronoussoftupdatesisagoodmatchforpersistentmemory
+(PM) due to its lowlatency; system calls in manyexisting
+PMfilesystemsarealreadysynchronous[24,34,35,57].
+Similartotraditionalsoftupdates,SSUmaintainscrashcon-
+sistencybyenforcingorderingamongupdatestofile-system
+objects.SSUimplementstheoriginalsoftupdatesrules[26]:
+1. Neverpointtoastructurebeforeithasbeeninitialized;
+2. Neverre-use a resource before nullifying allprevious
+pointerstoit;
+
+<details>
+<summary>Surrounding context</summary>
+
+<!-- PAGE 2 -->
+SquirrelFS: using the Rust compiler to check file-system crash consistency
+HayleyLeBlanc NathanTaylor JamesBornholt
+UniversityofTexasatAustin UniversityofTexasatAustin UniversityofTexasatAustin
+VijayChidambaram
+UniversityofTexasatAustin
+Abstract
+Approach Complete Deveffort Timetocheck
+Thisworkintroducesanewapproachtobuildingcrash-safe
+Testing No Low Medium
+filesystemsforpersistentmemory.Weexploitthefactthat
+Verification Yes High High
+Rust’stypestatepatternallowscompile-timeenforcementof
+Thiswork Yes Medium Low
+a specific orderof operations. We introduce a novel crash-
+consistencymechanism,SynchronousSoftUpdates,thatboils
+Table1:Comparisonofdifferentapproachestoensuringcrash
+downcrashsafetytoenforcingorderingamongupdatestofile-
+consistencyinfilesystems.
+systemmetadata.WeemploythisapproachtobuildSQUIR-
+RELFS,anewfilesystemwithcrash-consistencyguarantees
+thatare checkedatcompile time. SQUIRRELFS avoids the
+need forseparate proofs,instead incorporating correctness approachcan prove thatthe implementation does nothave
+guaranteesintothetypestateitself.CompilingSQUIRRELFS certainclassesofbugs;however,itcomesatahighcost.For
+onlytakestensofseconds;successfulcompilationindicates eachlineofcodeintheimplementation,wemayneedtowrite
+crashconsistency,whileanerrorprovidesastartingpointfor 7–13linesofproof.Writingandmaintainingproofsistime-
+fixing the bug. We evaluate SQUIRRELFS against state of consumingandrequiresspecializedexpertise,constraining
+theartfilesystemssuchasNOVAa
+
+</details>
+
+---
+
+### Figure 2 (Page 6) ![fig-02](figures/fig-02.png)
+
+**Caption:** Thefigureshowsthestepsinatomicsoftupdates
+3. Neverresettheoldpointertoaliveresourcebeforethe rename.Thedottedlinesrepresentrenamepointersandthe
+newpointerhasbeenset. solidlinesrepresentinodepointers.srcanddstaredirectory
+entries. Thelabels"v"and"i"indicatewhetheradirectory
+Theserulesaresignificantlyeasiertoenforceinasynchronous
+entryisvalidorinvalid.
+setting,asthereisnoneedtotrackdependenciesacrossasyn-
+chronousoperations.Likesoftupdates,SSUfocusesonthe
+integrityoffilesystemmetadataandcannotguaranteethat atomicallymodifiesasingle8-bytevalue.Allmodifications
+operationsonfiledataareatomic.SSUcouldbecombined mustbedurablebeforeproceedingtothenextstep.
+withjournalingorcopy-on-writetoobtainstrongerdataguar- Aquestionthatarisesishowthefilesystemfindssrcand
+antees. dst.ThisisanexampleofhowSSUistailoredforPMfile
+AtomicrenameinSSU. SSUensuresrenamesareatomic systems.InPMfilesystems,itiscommonforthefilesystem
+bycleaningupfile-systemstateafteracrash.Intraditional to scan persistent objects to construct indexes in DRAM;
+softupdates,ifthereisarenamefrom srctodst,itisim- weaddtherename-recoveryprocedureintothisscan.Thus,
+possible to tellaftera crashwhethersrc ordst shouldbe whenbuildingvolatileindexesafteracrash,thefilesystem
+removed.Toresolvethis,SSUaddsanextrafield,calledthe alsolooksforandcompletesanypartiallycompletedrename
+renamepointer,todirectoryentriesinordertopersistently operations.
+saveenoughinformationtocompletetherenameoperation
+afteracrash.Therenamepointerinthedestinationdirectory 3.2 UsingRusttoenforceordering
+entrypointstothephysicallocationofthesourcedirectory
+entry. Therenamepointerallowsthefilesystemtofollow Rust’stypestatepatterncanbeusedtoensurethatasetof
+softupdatesrule3(neverresettheoldpointerbeforethenew functionsarealwayscalledincertainpartialorder.Atotalor-
+onehasbeenset)whilealsoretainingtheabilitytodistinguish derisnotnecessary,asmanyoperationsinvolveindependent
+betweensrcanddstafteracrash. updatesthatcanbesafelyreordered.Aswediscussedprevi-
+Notethatthisissimilartowhatjournaling-basedfilesys- ously(§2),anobject’stypestateisencodedingenerictype
+tems do; they write a log entry specifying src and dst so parametersinitsdefinition,andthepartialorderisencoded
+thattherightclean-upactioncanbeperformed.InSSU,the inthefunctionsignaturesofitsassociatedfunctions.
+information in this log entry is distributed over the source Weencodetwostates(asdifferenttypeparameters)inthe
+anddestinationinodes;takentogether,theyprovideenough typesofpersistentobjects:
+informationtothefilesystem.
+• Persistencetypestateisarepresentationofwhetheran
+
+<details>
+<summary>Surrounding context</summary>
+
+<!-- PAGE 6 -->
+untilnow,as running this on magnetic harddrives oreven
+solidstatedriveswouldbeprohibitivelyslow.However,syn-
+chronoussoftupdatesisagoodmatchforpersistentmemory
+(PM) due to its lowlatency; system calls in manyexisting
+PMfilesystemsarealreadysynchronous[24,34,35,57].
+Similartotraditionalsoftupdates,SSUmaintainscrashcon-
+sistencybyenforcingorderingamongupdatestofile-system
+objects.SSUimplementstheoriginalsoftupdatesrules[26]:
+1. Neverpointtoastructurebeforeithasbeeninitialized;
+2. Neverre-use a resource before nullifying allprevious
+pointerstoit;
+Figure2:Thefigureshowsthestepsinatomicsoftupdates
+3. Neverresettheoldpointertoaliveresourcebeforethe rename.Thedottedlinesrepresentrenamepointersandthe
+newpointerhasbeenset. solidlinesrepresentinodepointers.srcanddstaredirectory
+entries. Thelabels"v"and"i"indicatewhetheradirectory
+Theserulesaresignificantlyeasiertoenforceinasynchronous
+entryisvalidorinvalid.
+setting,asthereisnoneedtotrackdependenciesacrossasyn-
+chronousoperations.Likesoftupdates,SSUfocusesonthe
+integrityoffilesystemmetadataandcannotguaranteethat atomicallymodifiesasingle8-bytevalue.Allmodifications
+operationsonfiledataareatomic.SSUcouldbecombined mustbedurablebeforeproceedingtothenextstep.
+withjournalingorcopy-on-writetoobtainstrongerdataguar- Aquestionthatarisesishowthefilesystemfindssrcand
+antees. dst.ThisisanexampleofhowSSUistailoredforPMfile
+AtomicrenameinSSU. SSUensuresrenamesareatomic systems.InPMfilesystems,itiscommonforthefilesystem
+bycleaningupf
+
+</details>
+
+---
+
+### Figure 2 (Page 6) ![fig-02](figures/fig-02.png)
+
+**Caption:** illustratestheprocess. Step 1 showsanexam-
+object’smostrecentupdate(s)havebeenmadedurable.
+plesystemstatepriortotherenameoperation.In 2,dst’s
+Weusethreepersistencetypestates:Dirty,InFlight,
+renamepointer(dottedline)issettosrc.dstisinvalid,and
+andClean.
+srcisstillvalid.In 3,wemakedstvalid;thisalsologically
+invalidatessrc.Thisisanatomicpoint;afterthisstep,thefile
+• Operationaltypestaterepresentstheoperationsthathave
+systemwillalwayscompletetherenameoperation.Ifthefile
+beenperformedonanobjectandisusedtodetermine
+systemcrashespriortothisstep,therenamepointeriscleared
+whatoperationscanhappennext.
+onrecovery.In 4,wephysicallymarksrcasinvalid.In 5,
+therenamepointeriscleared,andin 6 srcisfullydeallo- Persistenceandoperationaltypestateareseparatetocapture
+cated.Eachstepeithermodifiesmetadatathatisinvisibleto thefactthatmoststoragedevicesdonotsynchronouslyflush
+the user(e.g.,deallocating an orphaneddirectoryentry) or updates. Forexample,in persistentmemory,updates go to
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 391
+
+<!-- PAGE 7 -->
+impl Inode<Clean, Free> {
+1
+fn init_inode(self, ino: u64, ...)
+2
+-> Inode<Dirty, Init> {...}
+3
+}
+4
+impl Dentry<Clean, Alloc> {
+5
+fn commit_dentry(
+6
+self,
+7
+inode: Inode<Clean, Init>
+8
+) -> Dentry<Dirty, Committed> {...}
+9
+}
+10
+impl<S> Inode<Dirty, S> {
+11
+fn flush(self) ->
+12
+Inode<InFlight, S> {...}
+13
+}
+14 Figure3:Thefigureshowsthepersistentupdatesandcorre-
+impl<S> Inode<InFlight, S> {
+15 spondingdependenciesmadeduringmkdir.Inodesaredark
+fn fence(self) ->
+16 grayanddirectoryentriesarewhite.Eachobjectislabeled
+Inode<Clean, S> {...}
+17 withitsoperationaltypestateanditsoutlineindicateswhether
+}
+18 itisclean(solid)ordirty(dotted).
+Listing 2: Pseudocode implementations of file system ob-
+jects with persistence and operational typestate. Typestate
+argumentsareshowninbold. 3.3 Example:mkdir
+Weusemkdirtoillustratethetypestatesanddependencyrules
+usedinSSU.Tobecrashconsistent,anSSUimplementation
+ofmkdirmustensure(1)thatastructureneverpointstoan
+the CPU caches first,and mustbe explicitly flushedto the
+uninitializedresource,and(2)thateachinode’slinkcountis
+persistentmedia.
+greaterthanorequaltoitsactualnumberoflinks.Bothrules
+Listing 2 shows implementations of several methods of preventdanglinglinksintheeventofacrash.
+persistentInodeandDentrytypeswithpersistenceandop- Figure 3 illustrates the dependencies in a mkdir opera-
+erationaltypestateasgenerictypeparameters.Themethods tion. During mkdir,three file-system objects are modified:
+flush andfence invoke a cache line write backandstore aninodeforthenewdirectory,adirectoryentryforthenew
+fencerespectivelyandaregenericwithrespecttooperational directory,andtheinodeoftheparentdirectory.Notethatall
+typestate.Thesemethodsmustbeusedtoensureupdatesare threecanbemodifiedatthesametimeinaconcurrentfash-
+persistentbeforecontinuing;forexample,commit_dentry() ion,andcanshareasinglestorefenceattheend(notshown).
+requiresanInode<Clean, Init>toensuretheinode’sini- SQUIRRELFSusesvolatileallocationstructures,sotheyare
+tializationcannotbetransparentlyreorderedwiththedirectory notpersistedduringmkdir.
+entryupdates. Thesystemfirstfindstheparentinodeandobtainsafree
+directoryentryinoneoftheparent’spagesaswellasafree
+Thisformulationofpersistencetypestatehasseveralperfor-
+inode. The inode is then initialized (i.e., setting its inode
+mancebenefits.First,becausetheflushandfencemethods
+number,linkcount,timestamps),thedirectoryentry’sname
+canonlybecalledonanobjectwhosetypestateindicatesitis
+isset,andtheparentinode’slinkcountisincremented.
+notyetpersistent,typecheckingwillpreventredundantpersis-
+Next,wecommitthedirectoryentrybysettingitsinode
+tenceoperations(therebyimprovingperformance).Second,
+number.Thismakesthedirectoryentryvalidandconnects
+developerscanwaittoflushupdatesuntilitisstrictlyneces-
+the inode to the file system tree. Directory entry commit
+saryandcanwriteadditionaltransitionstoenablemultiple
+isdependentoninodeanddirectoryentryinitializationand
+updatestoshareasinglefence.
+parentlinkincrement.Committingthedirectoryentrybefore
+WhyRust?Inordertoobtainusefulcompiler-checkedguar- initializingtheinodecanresultinadirectoryentrypointingto
+anteesfromthetypestatepattern,eachobjectmusthaveex- agarbageinode;committingbeforeincrementingtheparent’s
+actlyonetypestate[54]. Thus,languageswithunrestricted linkcountcanleadtodanglinglinks.
+aliasing(e.g.,C)cannotsupportthetypestatepattern,asdif-
+ferentaliasesforthesamevaluecanhavedifferenttypes.Rust
+3.4 Implementation
+supportsthepatternviaitsownershiptypesystem,whichen-
+suresthateachvaluehasexactlyoneowner(andthusexactly Weimplemented SQUIRRELFS inRustwith7500LOC. It
+onetype). uses bindings from the Rust for Linux project [8] to con-
+392 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 8 -->
+Persistentlayout.SQUIRRELFSusesasimplelayouttore-
+ducethecomplexityofupdatedependencies.SQUIRRELFS
+splits the storage device into foursections: the superblock,
+theinodetable,thepagedescriptortable,andthedatapages.
+Theinodetableisanarrayofalloftheinodesinthesystem.
+SQUIRRELFSreservesenoughspaceforapproximatelyone
+inode for every 16KB of data (four pages),the same ratio
+usedbytheLinuxExt4filesystem.
+Thepagedescriptorarraycontainspagemetadata.Rather
+thanhavinginodespointtothepagestheyown,eachpage
+descriptor contains a backpointer to its owner (similar to
+NoFS[21])andstoresitsownmetadata(e.g.,itsoffsetinthe
+file).Thisapproachsimplifiesdependencyrulesforupdates
+
+<details>
+<summary>Surrounding context</summary>
+
+<!-- PAGE 6 -->
+untilnow,as running this on magnetic harddrives oreven
+solidstatedriveswouldbeprohibitivelyslow.However,syn-
+chronoussoftupdatesisagoodmatchforpersistentmemory
+(PM) due to its lowlatency; system calls in manyexisting
+PMfilesystemsarealreadysynchronous[24,34,35,57].
+Similartotraditionalsoftupdates,SSUmaintainscrashcon-
+sistencybyenforcingorderingamongupdatestofile-system
+objects.SSUimplementstheoriginalsoftupdatesrules[26]:
+1. Neverpointtoastructurebeforeithasbeeninitialized;
+2. Neverre-use a resource before nullifying allprevious
+pointerstoit;
+Figure2:Thefigureshowsthestepsinatomicsoftupdates
+3. Neverresettheoldpointertoaliveresourcebeforethe rename.Thedottedlinesrepresentrenamepointersandthe
+newpointerhasbeenset. solidlinesrepresentinodepointers.srcanddstaredirectory
+entries. Thelabels"v"and"i"indicatewhetheradirectory
+Theserulesaresignificantlyeasiertoenforceinasynchronous
+entryisvalidorinvalid.
+setting,asthereisnoneedtotrackdependenciesacrossasyn-
+chronousoperations.Likesoftupdates,SSUfocusesonthe
+integrityoffilesystemmetadataandcannotguaranteethat atomicallymodifiesasingle8-bytevalue.Allmodifications
+operationsonfiledataareatomic.SSUcouldbecombined mustbedurablebeforeproceedingtothenextstep.
+withjournalingorcopy-on-writetoobtainstrongerdataguar- Aquestionthatarisesishowthefilesystemfindssrcand
+antees. dst.ThisisanexampleofhowSSUistailoredforPMfile
+AtomicrenameinSSU. SSUensuresrenamesareatomic systems.InPMfilesystems,itiscommonforthefilesystem
+bycleaningupf
+
+</details>
+
+---
+
+### Figure 4 (Page 8) ![fig-04](figures/fig-04.png)
+
+**Caption:** ThefigureshowsthemaincomponentsofSQUIR- involving page allocation and deallocation. All remaining
+RELFS.EachCPUhasitsownpoolofpagesandprivatepage spaceafterthepagedescriptortableisusedfordataand/or
+allocator. The inode allocator is shared between all CPUs. directorypages.
+VolatileindexesarestoredinVFSdatastructures.
+Volatile structures. SQUIRRELFS’s persistent layout sim-
+plifies typestate and update dependency rules,but it is not
+necttotheLinuxVirtualFileSystem(VFS)layer.Figure4
+amenabletofastlookups.Therefore,SQUIRRELFSusesin-
+dexesinDRAMtospeeduplookupandreadoperations.Each
+showsSQUIRRELFS’sarchitecture.Wealsobuiltamodelof
+inodeintheVFSinodecachehasaprivateindexforthere-
+SQUIRRELFSinthemodel-checkinglanguageAlloy[33]to
+sourcesitowns;indexdataforuncachednodesisstoredin
+checkitsdesignforcrashconsistencyissues.Wedescribeour
+theVFSsuperblock.
+experiencedevelopingSQUIRRELFSin§4.
+Like many other PM file systems, SQUIRRELFS uses
+Overview.ThedesignofSQUIRRELFScombinesaspectsof
+volatileallocators:allocationinformationisnotstoredina
+FreeBSD’sFFS[44]andPMfilesystemssuchasNOVA[57]
+persistentmanner,butratherrebuilteachtimethefilesystem
+andWineFS[35].LikeFFS,ithasasimpleon-storagelayout,
+is mounted. It uses a per-CPU page allocator and a single
+anduses softupdates. Like otherPM file systems, SQUIR-
+shared inode allocator (which could be converted to a per-
+RELFSusesvolatileindexstructuresthatarebuiltwhenthe
+CPUallocatortoimprovescalability).Theallocatorsusefree
+filesystemismounted.
+listsbackedbykernelRB-trees.
+SQUIRRELFS’s design was primarily influencedby two
+SQUIRRELFS’sindexesandallocatorsarerebuiltbyscan-
+factors.First,wewantedtokeepdependenciesassimpleas
+ning the file system when SQUIRRELFS is mounted. An
+possibleandavoidnestedpersistentstructuresthatarediffi-
+inode,directoryentry,orpagedescriptorisconsideredallo-
+culttorepresentintypestate. Second,weassumethex86PM
+catedifanyofitsbytesarenon-zero.Directoryentriesand
+persistencemodelinwhichonlyalignedupdatesof8bytes(or
+page descriptors are only valid if their inode numbers are
+smaller)arecrashatomic[24].Underthex86model,persis-
+set;inodesarevalidonlyiftheyarereachablefromtheroot.
+tentaddressescanbeaccessedviaregularmemorystores,but
+Thus,updatesthatallocatenewstructuresandsetnon-inode
+thecorrespondingcachelinemustbeflushedbeforeupdates
+metadatafieldsneednotbecrash-atomic.
+becomepersistent;amemorybarrierlikeastorefencemust
+alsobeinvokedtocorrectlyorderstores[52].Durablestruc-
+Synchronous Soft Updates. SQUIRRELFS uses an imple-
+mentation of SSU for crash consistency. As shown in Fig-
+turesmayalsobeupdatedviacache-bypassingnon-temporal
+ure3,operationsthatinvolvecreationofnewobjectsmust
+store instructions,which still require a store fence for per-
+firstdurablyallocateandinitializeresourcesbeforelinking
+sistence ordering. This programming modelinfluences the
+themintothefilesystem(settingthedirectoryentry’sinode
+structure of persistent objects and restricts the set of legal
+intheexample)toenforcerule1(neverpointtoastructurebe-
+orderings.
+foreithasbeeninitialized).Deallocationproceedsinreverse;
+AllsystemcallsinSQUIRRELFSaresynchronous,mean-
+linksarefirstcleared,thentheobjectitselfisdeallocatedby
+ingthatupdatestodurablestructuresmadebyeachsystem
+callaredurablebythetimethesystemcallreturns.Assuch,
+zeroingallofitsbytes.SQUIRRELFSenforcesrule2ofsoft
+updates(neverre-usearesourcebeforenullifyingallprevious
+fsyncisano-opinSQUIRRELFS.Metadata-relatedopera-
+pointers to it) bytreating durable objects thatare notcom-
+tionsarealsocrash-atomic.Data-relatedoperationsarenot
+pletelyzeroedoutasallocatedandbyensuringviatypestate
+atomicinthecurrentSQUIRRELFSprototype,whichmatches
+thatpointerstotheobjectareclearedbeforetheobjectcanbe
+thedefaultbehaviorofotherPMfilesystemslikeNOVA[57].
+zeroed.
+These operations could be made atomic by using copy-on-
+writetoupdatefilecontents. Typestatetransitionfunctions.SQUIRRELFSupdatesthe
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 393
+
+<!-- PAGE 9 -->
+typestateofobjectsviatypestatetransitionfunctions.These 3.5 Limitationsoftheapproach
+functionstakeownershipoftheoriginalobject,modifyit,and
+Itisimportanttonotethatthetypestate-basedapproachused
+returnittothecallerwiththenewtypestate.Thesefunctions
+aredefinedonlyoncertaintypestatestoensuretheyarecalled
+inSQUIRRELFSisnotaspowerfulasfullverification.Fully-
+verifiedsystems,suchastheFSCQfilesystem[19],usetheo-
+inasafeorder.Forexample,thetypestatetransitionfunction
+remproversthatcanproveawidevarietyofcomplexproper-
+commit_dentry(),showninListing2,isonlydefinedfordi-
+ties.Forexample,adevelopercouldprove,ifrequired,that
+rectoryentrieswithtypeDentry<Clean, Alloc>,andalso
+thesystemonlyuseseven-numberedinodesforfiles.
+takesownershipofaninodeoftypeInode<Clean, Init>.
+Incontrast,ourtypestate-basedapproachcanonlycheck
+Callingcommit_dentry()outoforder–e.g.,onadirectory
+ordering-based invariants. Our approach could be used to
+entrythathasnotyetbeenpersistentlyallocated–isapoten-
+verifythatfunctionsarecalledinaspecificorder;forexample,
+tialcrash-consistencybugandresultsinacompilererror.
+ourapproachcanensurethatafileisnotlinkedintothefile-
+Concurrency.SQUIRRELFSsupportsconcurrentfile-system systemtreebeforeitisallocated.However,itdoesnotverify
+operations.ItreliesonVFS-levellockingondurableresources theimplementationofeachfunctionthatiscalled.
+likeinodes.Thislocking,togetherwithRust’stypesystem, Thus,fullverificationissignificantlymorepowerfuland
+ensuresthateachresourcehasonlyoneowner–andonlyone general,butitpaysacostintermsofcomplexityanddevelop-
+type–atanytime,enablingstrongtypestate-basedcompile- menttime.Ourapproachismoretargetedandordering-based,
+timechecking.SQUIRRELFSusesinternallockstoprotectits butallowsquickfeedbackandincrementaldevelopment.
+allocatorsandindexes. Webelievethisapproachisavaluableadditiontothereper-
+toireoftoolswehaveforbuildingcorrectfilesystems.This
+Building a modelwithAlloy. While the typestate pattern approachshouldbeusedalongsideruntimetestingandmodel-
+can enforce a given operation order, it cannot verify that checkingapproaches.
+thisorderiscrashconsistent.Togainmoreconfidencethat
+SQUIRRELFS’sdesigniscrashconsistent,webuiltamodel
+3.6 RelevancebeyondPM
+ofSQUIRRELFSintheAlloymodelcheckinglanguage[33].
+WhilewehavedesignedSQUIRRELFSforpersistentmemory,
+Alloyprovidesalanguageforspecifyingtransitionsystems
+SQUIRRELFSwouldberelevantforanystoragetechnology
+andamodelcheckertoexplorepossiblesequencesofstates
+withbyte-addressabilityandlowlatency.TheComputeEx-
+(traces) of these systems. Alloy’s implementation is based
+pressLink[2]standardwillsupportattachedmemorydevices,
+onalogicofrelations;eachsystemiscomposedofasetof
+includingPM,via theType 3(CXL.mem)protocol. These
+constraints that define a set of structures and the relations
+CXL-attachedPMdeviceswillhavethesameinterfaceand
+betweenthem,andthemodelcheckerusesconstraintsolving
+persistencesemanticsascurrentNVDIMMs,thoughperfor-
+tofindtraces.
+mancewillbelower[14].
+In SQUIRRELFS,thereisroughlyaone-to-onemapping SQUIRRELFS,andSSUfilesystemsingeneral,couldbe
+betweentypestatetransitionsintheRustimplementationand usedonCXL-attachedmemory.As SQUIRRELFS’smount
+thenext-statepredicatesintheAlloymodel.Eachnext-state performanceandmemoryfootprintaretiedtothesizeofthe
+predicatespecifiesthestatesinwhichthetransitionmayoccur device,they may worsen with significantly larger-capacity
+andthechangesitmakestothemodel’sstate. devices.Furtherworkwillberequiredtooptimizefilesystems
+basedonourapproachforsuchdevices.
+Themodelincludesnext-statepredicatesfortypestatetran-
+sitions and persistent updates. It also includes transitions
+thatmodelcrashesandrecovery,whichletuscheckSQUIR- 4 Experiencedeveloping SQUIRRELFS
+RELFS’sdesignforcrash-consistencybugs.
+Wenowdescribeourexperiencewithdesigning,developing,
+Eachpersistentstructurein SQUIRRELFS isrepresented
+andtestingSQUIRRELFS.Wealsodiscussthechallengeswe
+byacorrespondingstructure,alsocalledasignature,inAlloy.
+facedduringthisprocess.
+ThemodelalsoincludesaVolatilesignaturethatisusedto
+modelvolatileaspectsofthefilesystemlikeitsindexes.Each
+typestateisrepresentedbyasignature,andinstancesofper- 4.1 Developmentprocess
+sistentstructuresaremappedtotheircurrenttypestate.Each
+filesystemoperationisalsorepresentedbyasignature,and DesigningSQUIRRELFS.Ourinitialdesigncloselyfollowed
+relationsmapsystemcallstoinstancesofpersistentobjects thatofBSDFFS[43],butmostaspectseventuallydiverged
+theyareoperatingonaswellasothervolatilestate(e.g.,the due todifferences between storagehardware andtypestate
+locksheldbythatoperation).Weusethistomodelconcurrent considerations.Wefoundthatsomedatastructuresandcrash-
+file-systemoperations. consistency properties were better suited for use with the
+394 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 10 -->
+typestatepatternthanothers.Forexample,wechoseSQUIR- tionwassuccessfulatquicklycatchingbothmissingpersis-
+RELFS’sbackpointer-basedpagemanagementapproachbe- tenceprimitivesandhigher-levelorderingbugs;weprovide
+causeitsimplifiesupdatedependencyruleswhenallocating anexampleofeach.
+ordeallocating pages. With backpointers,these operations
+involveaconstantnumberofpersistentupdatesandinvolve • Missingpersistenceprimitives.Ourinitialimplementa-
+noadditionaldurablestructures.Incontrast,treeorlog-based tion of write was missing flush and fence calls after
+approachesneedextrapersistentmetadataandmayrequire settingthebackpointerofanewly-allocatedpage.This
+additionalupdatestobalancethetreeorfreelogspace,bothof bugwasimmediatelyhighlightedasanerrorbythecom-
+whichcomplicatedependenciesandtypestatemanagement. piler. Hadthisbugmadeitintotheimplementation,a
+An important design decision we had to make was how crash could cause a file to have a size larger than the
+granulartypestatewouldbe.Oneoptionwastousespecific numberofpagesassociatedwithit,causingerrorswhen
+typestatestorepresenteachfine-grainedoperation;e.g.,have tryingtoreadthefile.
+onetypestateforinitializinganinode’slinkcount,anotherfor • Incorrectordering.Ourinitialrenameimplementation
+settingitsflags,etc.Anotherwastomakeeachtypestatemore mistakenly decremented an inode’s link count before
+general,withtransitionfunctionspotentiallyperformingmul- clearingthecorrespondingdirectoryentry.Acrashcould
+tiplepersistentupdates.Moregeneraltypestatesmaysacrifice resultinalinkcountthatislowerthanthetruenumber
+somebug-findingpower,buttheymakethesystemeasierto oflinks,leadingtoadanglinglinkiftheinodeissubse-
+understandanddevelop. InSQUIRRELFS,weaimedtostrike quentlydeleted.
+abalancebyrepresentingonlyoperationsthatrequireaspe-
+cificorderingwithtypestate.Forexample,wheninitializing Although we did not specifically check execution paths
+aninodein SQUIRRELFS,theorderinwhichthevaluesof withoutcrashes,thecrash-consistencyinvariantsencodedin
+mostfieldsaresetisnotrelevanttocrashconsistency,asthe typestate were general enough to detect some bugs in this
+contentsoftheinodearenotvisibleuntilitislinkedintothe code.Forexample,thecompilercaughtabugwherepages
+filesystemtree.Therefore,SQUIRRELFSusesonlyasingle werenotfullydeallocatedduringunlink,whichdidnotre-
+typestate(Init)torepresentinodeinitialization,andanother quireacrashtomanifest.Typestate-relatedcompilererrors
+(Committed)toindicatewhenithasbeenaddedtothetree. wererelativelyuncommonoverall,sinceusingthemodelasa
+guideforimplementationhelpedusgetorderingrightearly.
+Parallelmodelandsystemimplementation.Wedeveloped
+However,it provided a crucial safety net to prevent subtle
+theAlloymodelalongsideSQUIRRELFS.Thiscreatedause-
+bugswhenwedidmakemistakes.
+fulfeedbackloopinwhichthemodelsupportedtheRustim-
+plementation,andquestionsorchangestotheimplementation ModelcheckingwithAlloy.TheAlloymodelfoundseveral
+couldbequicklyreflectedandcheckedinthemodel.Weused high-levelissuesinSQUIRRELFS’sdesignthatwouldhave
+anincrementaldevelopmentprocess,incorporatingfeedback otherwisebeendifficulttodetectandtime-consumingtofix,
+from the Rust compiler and the model immediately as we includingthefollowingexamples.
+implementedthesystem.Manytransitionsinthemodelcould
+• Weinitiallybelievedthatcrashrecoverywouldnotbe
+betranslateddirectlyintoRusttypestatetransitions,making
+needed other than to fix space leaks. Alloy found an
+themodelavaluableguideforimplementingfilesystemop-
+instanceofthemodelwhereacrashduringrenamefol-
+erations.Whenwemademistakestranslatingthemodelinto
+lowedbydeallocationofthedestinationdirectoryentry
+Rust,typestatecheckingquicklycaughttheseissues.
+couldcauseaninvaliddirectoryentrytoreappear.Fixing
+Alloy also includes a graphicaluserinterface forvisual-
+thisrequiredtheadditionofrecoverytransitions.
+izingtracesofoperationsonthemodel.Thiswasusefulfor
+bothinvestigatinginvariantviolationsandseeingthesetof • Early designs for SQUIRRELFS stored . and .. direc-
+transitionsthatoccurinagivenfilesystemoperation,which toryentriesdurably.Wediscoveredviamodelchecking
+couldbetranslateddirectlyintosystemcallhandlerimple- that our original dependency rules for handling these
+mentations. It also demonstrated locations where multiple directory entries during more complicated operations
+updatescouldsafelyshareasinglestorefence,whichhelped likerenamewerenotcorrect.Ultimately,wedecidedto
+usavoidredundantfences. notstoretheseentries,sincetheycanbeconstructedat
+runtimeusingindexedinformation.
+4.2 Findingbugs Testing. Neitherthe typestate pattern northe Alloy model
+eliminatedtheneedtotestSQUIRRELFS.Ourprimarygoal
+WhiledevelopingSQUIRRELFS,weusedacombinationof
+was to check crash-consistency,and we did not check any
+typestatechecking,modelcheckinginAlloy,anddynamic
+invariantsthatonlyimpactregular,non-crashexecution.We
+testingtofindbugs.
+usedhandwrittentestsandthexfstestssuite[10]totestthese
+Typestatechecking.Typestatecheckingintheimplementa- uncheckedpartsofthecode.
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 395
+
+<!-- PAGE 11 -->
+All bugs found through testing were in parts of SQUIR- cantakedaysorweekstosolve.Wecheckedthattraceswith
+RELFSthatwerenotcheckedbytypestateordirectlymodeled multipleconcurrentoperationswerecrashconsistent,which
+inAlloy.Mostbugswererelatedtoupdatingvolatileindexes increasedthesizeoftheproblemfurther.Togetfasterfeed-
+orVFS inodes,e.g.,failing to remove a deallocatedobject back,webuiltacustomutilitytorunmultipleindependent
+fromanindexorsettingthewrongvalueintheVFSinode. instances of the model checker in parallel and split larger
+Therewerealsobugsintheimplementationsoftypestatetran- predicatesintosmaller,moreconcretesub-checks.
+sitions,whicharenotthemselvesverified;forexample,the Itcouldalsobedifficulttodeterminewhetherareported
+transitionthatwrotenewfiledatatoapagedidnotalways failurewasafalsepositive.Aparticularchallengewasdealing
+calculatetheoffsetfornon-alignedwritescorrectly.Imple- with frame conditions,predicates that specify what should
+mentingbugfixeswasquicksincewedidnotneedtomodify notchangeinagiventransition.Alloyisfreetoarbitrarily
+thetypestate-restrictedinterfacetoobjectsandtherewereno changeanystatethatthecurrenttransitiondoesnotexplic-
+proofstoupdate. itlymention,soframeconditionsarecrucialtoconstrainthe
+modeltorealtraces.ThisbehaviorhelpsAlloyfindcorner-
+case bugs,butitalso leads to false positives. To overcome
+4.3 Challengesencountered
+this challenge,we builta syntax-basedcheckerthatparses
+themodelusingAlloy’sAPIandchecksthateachtransition
+Challengeswithtypestate. Itiseasiertowritetypestate- explicitlymentionsallmutablestructuresinthemodel.The
+checkedcodethanitistowriteverifiedcode,butthiscomesat currentversionofthecheckercannotdetectallissues,butit
+thecostoflesspowerfulcompile-timechecking.Forexample, detectedmanymissingconditionsthatwouldhaveotherwise
+checkinguniversally-quantifiedformulas(e.g.,allpagesin takenhourstocatchviamodelchecking.
+a file are allocated) is undecidable,andunlike verification-
+awarelanguages,theRustcompilerhasnoheuristicstoat-
+tempttosolvethem.Asaresult,wecannotensureinvariants 4.4 Typestatebeyond SQUIRRELFS
+suchas“allobjectsinasetareinacertaintypestate”;specifi-
+cally,wecan’tencodethisintypestatebecausethenumber
+Costsandbenefitsoftypestate.Wedonothaveequivalent
+ofobjectsinthesetisnotknownatcompiletime.
+verifiedorunverifiedsystemstocomparewithSQUIRRELFS
+This became a problem when implementing file-system
+intermsofdevelopmentanddebuggingeffort;however,in
+operationslikeunlink,wherewewouldliketoe.g.,check
+theauthors’experience,designingandimplementingSQUIR-
+that the backpointers of all pages belonging to the file are
+RELFSrequiredmoreeffortthanatypicalunverifiedsystem,
+clearedbeforedeallocatingtheinode.Suchacheckensures butfarlesseffortthanaverifiedstoragesystem.1Webelieve
+thatthesystemalwaysfollowssoftupdatesrule2(neverre-
+thatdebuggingSQUIRRELFSwasfasterandeasierthande-
+usearesourcebeforenullifyingallpreviouspointerstoit);
+bugging an equivalent unverified system, as following the
+byclearingallofthepagebackpointersbeforedeletingthe
+typestate-enforcedorderingrulesmadeiteasiertoimplement
+inode,weensurethatnoneremainwhentheinodeiseventu-
+thesystemcorrectlyinthefirstplaceandreducedthenumber
+allyreused.However,itisimpossibletocheckthisproperty
+ofbugsoverall.
+onarbitrarysetsofpagesifeachpagehasitsowntypestate.
+Usingthetypestatepatternforcrashconsistencyrepresents
+Weexperimentedwithseveralworkarounds,includingforc-
+a useful new point in the tradeoff space between runtime
+ing write operations to update no more than one page at
+testing and full verification. While it comes at the cost of
+atime(whichwasprohibitivelyslowanddidnotsolvethe
+additionaldevelopmenteffortcomparedtounverifiedsystems
+problemforunlink),andstoringtypestateinpagestructures
+todeterminecorrectorderingrulesanddoesnotgainthesame
+atruntime andmanuallyadding assertions (whichalso im-
+correctnessguaranteesasverifiedsystems,itdoeseliminate
+pactedperformanceandlostthebenefitofstaticchecking).
+anentireclassofcrashconsistencybugsthatareotherwise
+Ultimately,wedecidedtouseasinglepieceoftypestateto
+difficulttofindandfix[37,41,46].Furthermore,asthepattern
+representrangesofpages(e.g.,allofthepagesinafileora
+buildsorderingrulesdirectlyintoasystem’simplementation,
+contiguoussubsection).Eachtypestateoperationonsucha
+theruleswillstayuptodateandcontinuetopreventcrash-
+rangeperformstheoperationonallpagesintherange.This
+consistencybugsasthesystemisdevelopedfurther[30,49].
+movedsomelogicintothetypestatetransitions,makingthe
+transitionfunctionsthemselvesmorecomplicatedbutmak- Broaderapplicablity.Asthetypestatepatternisageneral
+ing page-managementlogicmore centralizedandeasierto approachforstaticallycheckingtheorderofupdatestodata
+manuallyaudit. structures,itisusefulinabroadvarietyofcontexts,several
+ofwhicharedescribedbelow.
+ChallengeswithAlloy.AsSQUIRRELFSgrewincomplex-
+ity,it became harder to maintain the model and get useful
+1Forexample,authorLeBlancrecentlyworkedonadurablelogimple-
+feedbackquickly.ThemodelcheckerusesaSATsolverto
+mentedinaverification-awareprogramminglanguage,whichtookabout3
+checkinvariants,andtheformulasrepresentingalargemodel monthsoffull-timework.
+396 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+
+<!-- PAGE 12 -->
+• Volatiledatastructures:SQUIRRELFSdoesnotusetype- system,asitisnotopensource.Duetotimeconstraints,we
+statetomanageupdatestovolatiledatastructures,but wereunabletocompareagainsttherecentArckFS[60]file
+priorworkontypestateverificationhasfocusedentirely system.Wehopetodosointhefuture.Allreportedresultsare
+onsuchusecases[11,54]. theaverageofmultipletrials.TherederrorsbarsinFigure5
+indicatetheminimumandmaximumvaluesrecordedoverall
+• Other types of storage systems: The typestate pattern
+trials.
+couldbeusedtoenforceorderinginvariantsondurable
+updatesinothertypesofstoragesystems(e.g.,key-value
+5.2 Microbenchmarks
+stores)withdifferentcrash-consistencymechanisms.We
+notethatcrash-consistencymechanismslikejournaling
+We compare each system’s latency by testing several file
+andcopy-on-writedonotachieveconsistencyentirely
+systemoperations:appendingandreading1KBand16KBto
+throughorderingandwouldrequireauxiliarytechniques
+afile,filecreation,directorycreation,renamingadirectory,
+tocheckpropertieslikeatomicity.
+andunlinkinga16KBfile.Noneofthetestscallfsync.
+• Durablelayout:SQUIRRELFS’son-storagelayoutistai- Theaveragelatencyover10trialsofthetestedoperations
+loredtoreducethenumberofdurableupdatesperfile- areshowninFigure5(a).Thelowestlatencyfilesystemin
+systemoperationandtosimplifyorderingrules.Other eachtestiseitherWineFSorSQUIRRELFS.Ext4-DAXhas
+layoutscouldalsobeusedintypestate-checkedstorage thehighestlatencyonmanyoperationsbecauseitinteracts
+systems,althoughthecomplexityoftheorderingrules withtheLinuxkernelblocklayerfortaskslikeblockalloca-
+wouldincrease. tion,whichincursadditionalsoftwareoverhead.Itachieves
+similarperformancetotheothersystemsonoperationsthat
+• Asynchrony: Thetypestatepattern iscompatiblewith donotgothroughtheblocklayer(e.g.,unlink).NOVAhas
+asynchronous systems,although the ordering rules to higherlatencyonmkdirandrenamethanWineFSandSquir-
+enforcearemuchmorecomplicatedinsuchsystems,as relFSbecauseoperationsthatupdatemultipleinodesrequire
+updatesfromdifferentoperationsmaybeinterleaved. journalinginNOVA.
+5 Evaluation 5.3 Macrobenchmarks
+Weseektoanswerthefollowingquestionsinourevaluation WeevaluateSQUIRRELFSontheFilebench[4]storagebench-
+ofSQUIRRELFS: marksuite.Werunfourworkloadsfromthesuite–fileserver,
+varmail,webserver,andwebproxy–intheirdefaultconfigu-
+1. Whatisthelatencyofdifferentfile-systemoperations rations.Fileserverperformsmostlywriteswithsomewhole
+onSQUIRRELFS?(§5.2) filereads;varmailishalfappendsandhalfreads;webproxy
+2. HowdoesSQUIRRELFSperformonmacrobenchmarks? appends to each file and reads from it several times; and
+(§5.3) webserverreadsandoccasionallyappendstoalogfile.Fig-
+ure5(b)showstheaveragethroughputinkops/secforeach
+3. HowdoesSQUIRRELFSperformonrealapplications?
+filesystemoneachworkload.SQUIRRELFSachievesslightly
+(§5.4)
+betterthroughputthanthenextfastestsystemonfileserver
+4. HowlongdoesSQUIRRELFStaketomountandrecover and varmail (8% and 13% better,respectively) and within
+fromcrashes?(§5.5) 10%ofthefastestsystemonbothwebserverandwebproxy.
+5. Whatcompilation,memory,andCPU overheads does Fileserverandvarmailperformmanysmallappends,which
+SQUIRRELFSincur?(§5.6) SQUIRRELFS performs well on due to its lack of journal-
+ing.Webserverandwebproxyaremoreread-heavy,whichall
+6. IsSQUIRRELFScorrect?(§5.7)
+systemsperformroughlyequallyon.Ext4-DAXdoesnotgo
+throughtheblocklayeronreadsanditbenefitsfromdatacon-
+5.1 Experimentalsetup
+tiguityawareness,makingitsperformancesimilarorbetter
+thantheothersystemsontheseworkloads.
+WeevaluateSQUIRRELFSonatwo-socket,32coremachine
+with 128GB of memory and one 128GB Intel Optane DC
+Persistent Memory Module. The evaluation machine runs 5.4 Applications
+DebianBookwormandLinux6.3.
+WecompareSQUIRRELFSagainstext4-DAX[3],NOVA YCSB on RocksDB. We evaluate the four systems on
+[57],andWineFS[34].Weconfigureallthreesystemstopro- RocksDB[7]usingYCSBworkloads[22].Werunallwork-
+videmetadataconsistencybutnotdataconsistencytomatch loadsona25GBdatabasewith25Mrecords,25Moperations,
+SQUIRRELFS’s guarantees. We cannot compare SQUIR- and8threads.Allworkloadsarerunusingstandardworkload
+RELFStoSoupFS[23],theonlyothersoftupdatesPMfile configurationsandthedefaultsettingsofYCSB,whichuses
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 397
+
+<!-- PAGE 13 -->
+Ext4-DAX NOVA WineFS SquirrelFS
+2.0
+15
+1.5
+10
+1.0
+5 0.5
+0 0.0
+1K 16K 1K 16K creat mkdir rename unlink fileserver varmail webproxy webserver
+append append read read (b) Filebench
+(a) System call latency
+1.2
+3
+1.0
+2
+0.8
+1
+0.6
+0
+Load A Run A Run B Run C Run D Load E Run E Run F fillseqbatch fillrandbatch fillrandom
+(c) YCSB workloads on RocksDB (d) LMDB
+
+<details>
+<summary>Surrounding context</summary>
+
+<!-- PAGE 8 -->
+Persistentlayout.SQUIRRELFSusesasimplelayouttore-
+ducethecomplexityofupdatedependencies.SQUIRRELFS
+splits the storage device into foursections: the superblock,
+theinodetable,thepagedescriptortable,andthedatapages.
+Theinodetableisanarrayofalloftheinodesinthesystem.
+SQUIRRELFSreservesenoughspaceforapproximatelyone
+inode for every 16KB of data (four pages),the same ratio
+usedbytheLinuxExt4filesystem.
+Thepagedescriptorarraycontainspagemetadata.Rather
+thanhavinginodespointtothepagestheyown,eachpage
+descriptor contains a backpointer to its owner (similar to
+NoFS[21])andstoresitsownmetadata(e.g.,itsoffsetinthe
+file).Thisapproachsimplifiesdependencyrulesforupdates
+Figure4:ThefigureshowsthemaincomponentsofSQUIR- involving page allocation and deallocation. All remaining
+RELFS.EachCPUhasitsownpoolofpagesandprivatepage spaceafterthepagedescriptortableisusedfordataand/or
+allocator. The inode allocator is shared between all CPUs. directorypages.
+VolatileindexesarestoredinVFSdatastructures.
+Volatile structures. SQUIRRELFS’s persistent layout sim-
+plifies typestate and update dependency rules,but it is not
+necttotheLinuxVirtualFileSystem(VFS)layer.Figure4
+amenabletofastlookups.Therefore,SQUIRRELFSusesin-
+dexesinDRAMtospeeduplookupandreadoperations.Each
+showsSQUIRRELFS’sarchitecture.Wealsobuiltamodelof
+inodeintheVFSinodecachehasaprivateindexforthere-
+SQUIRRELFSinthemodel-checkinglanguageAlloy[33]to
+sourcesitowns;indexdataforuncachednodesisstoredin
+checkitsdesignforcrashconsist
+
+</details>
+
+---
+
+### Figure 5 (Page 13) ![fig-05](figures/fig-05.png)
+
+**Caption:** Thisfigureshowstheperformanceoftheevaluatedfilesystemsondifferentbenchmarksandapplications.(a)shows
+absolutelatencyofdifferentfilesystemoperations;(b),(c),and(d)showtherelativethroughputinkops/sofeachsystemrelative
+toExt4-DAXonfilebench,YCSBonRocksDB,andLMDBrespectively.
+systemcallsforalloperations.Figure5(c)showsthroughput awareofdatacontiguityonreads.
+inkops/secondrelativetoExt4-DAXoneachtestedworkload. Ext4-DAXachievesthebestperformanceonRunE,which
+SQUIRRELFS outperforms the other systems on Loads is95%rangescansand5%inserts.Ext4-DAX’scontiguity-
+A and E, which are 100% small inserts. As seen on the awarenessandbetterfragmentation-preventionmechanisms
+otherbenchmarks,SQUIRRELFSperformsparticularlywell helpitoutperformtheothersystemsonlargerreadoperations.
+on small appends due to its lack of journaling or logging. LMDB.WealsorunLMDB[6],amemory-mappeddatabase,
+Writesthatrequirepageallocationareparticularlyexpensive using db_bench’s fillseqbatch, fillrandbatch, and
+intheothersystems,asjournaling/loggingthenewmetadata fillrandworkloads.Eachexperimentuses100Mkeyson
+incursanadditional2-3usinNOVAandWineFSand3-4us an empty file system. Figure 5(d) shows the throughputin
+inExt4-DAX.Ext4-DAXandNOVAbothalsojournalorlog kops/sec for each file system on each workload. Each file
+metadata on every append,spending roughly 30% of each systemhasthroughputwith12%oftheothersystems.Most
+non-allocatingcall(approx1-1.5us)managingjournals/logs. updatesaredonetomemory-mappedfiles,sodifferencesin
+Allfilesystemsarewithin10%ofExt4-DAX’sthroughput theperformanceofsystemcallsandmetadatamanagement
+onRunsB,C,andD.Alloftheseworkloadsareatleast95% designshaveareducedimpact.
+small (4KB) reads,which all four systems achieve similar Git.WealsoevaluatetheperformanceofSQUIRRELFSby
+performanceon. performinggit checkoutofmajorLinuxkernelversions.
+SQUIRRELFS achieves the best throughput on Runs A Thetimetocheckoutagivenversionineachfilesystemis
+and F,which are 50% reads and 50% updates (Run A) or within8%oftheothersystems.
+read-modify-write operations (Run F). Ext4-DAX,NOVA,
+andWineFSallincurlogging/journalingontheseworkloads;
+5.5 Mounttime
+Ext4-DAXoutperformsNOVAandWineFSbecauseithas
+less journaling overhead for in-place updates and is more SQUIRRELFStakeslongertomountthanotherPMfilesys-
+398 18th USENIX Symposium on Operating Systems Design and Implementation USENIX Association
+)su(
+ycnetaL
+)evitaler(
+s/spok
+44 54
+141 191 882
+34 92 65
+)evitaler(
+s/spok
+)evitaler(
+s/spok
+52
+008
+802
+753
+174
+553
+719
+
+<!-- PAGE 14 -->
+Systemstate Mounttime(s) System LOC Compiletime(s)
+mkfs 5.80 Ext4 45K 38
+Normal
+Empty 5.51 NOVA 16K 20
+mount
+Full 30.50 WineFS 9K 13
+SQUIRRELFS 7.5K 10
+Recovery Empty 5.76
+mount Full 55.50
+
+<details>
+<summary>Surrounding context</summary>
+
+<!-- PAGE 13 -->
+Ext4-DAX NOVA WineFS SquirrelFS
+2.0
+15
+1.5
+10
+1.0
+5 0.5
+0 0.0
+1K 16K 1K 16K creat mkdir rename unlink fileserver varmail webproxy webserver
+append append read read (b) Filebench
+(a) System call latency
+1.2
+3
+1.0
+2
+0.8
+1
+0.6
+0
+Load A Run A Run B Run C Run D Load E Run E Run F fillseqbatch fillrandbatch fillrandom
+(c) YCSB workloads on RocksDB (d) LMDB
+Figure5:Thisfigureshowstheperformanceoftheevaluatedfilesystemsondifferentbenchmarksandapplications.(a)shows
+absolutelatencyofdifferentfilesystemoperations;(b),(c),and(d)showtherelativethroughputinkops/sofeachsystemrelative
+toExt4-DAXonfilebench,YCSBonRocksDB,andLMDBrespectively.
+systemcallsforalloperations.Figure5(c)showsthroughput awareofdatacontiguityonreads.
+inkops/secondrelativetoExt4-DAXoneachtestedworkload. Ext4-DAXachievesthebestperformanceonRunE,which
+SQUIRRELFS outperforms the other systems on Loads is95%rangescansand5%inserts.Ext4-DAX’scontiguity-
+A and E, which are 100% small inserts. As seen on the awarenessandbetterfragmentation-preventionmechanisms
+otherbenchmarks,SQUIRRELFSperformsparticularlywell helpitoutperformtheothersystemsonlargerreadoperations.
+on small appends due to its lack of journaling or logging. LMDB.WealsorunLMDB[6],amemory-mappeddatabase,
+Writesthatrequirepageallocationareparticularlyexpensive using db_bench’s fillseqbatch, fillrandbatch, and
+intheothersystems,asjournaling/loggingthenewmetadata fillrandworkloads.Eachexperimentuses100Mkeyson
+incursanadditional2-3usinNOVAandWineFSand3
+
+</details>
+
+---
+
+### Table 1 (Page 2)
+
+**Caption:** Comparisonofdifferentapproachestoensuringcrash
+downcrashsafetytoenforcingorderingamongupdatestofile-
+consistencyinfilesystems.
+systemmetadata.WeemploythisapproachtobuildSQUIR-
+RELFS,anewfilesystemwithcrash-consistencyguarantees
+thatare checkedatcompile time. SQUIRRELFS avoids the
+need forseparate proofs,instead incorporating correctness approachcan prove thatthe implementation does nothave
+guaranteesintothetypestateitself.CompilingSQUIRRELFS certainclassesofbugs;however,itcomesatahighcost.For
+onlytakestensofseconds;successfulcompilationindicates eachlineofcodeintheimplementation,wemayneedtowrite
+crashconsistency,whileanerrorprovidesastartingpointfor 7–13linesofproof.Writingandmaintainingproofsistime-
+fixing the bug. We evaluate SQUIRRELFS against state of consumingandrequiresspecializedexpertise,constraining
+theartfilesystemssuchasNOVAandWineFS,andfindthat rapiddevelopment.
+SQUIRRELFS achieves similar or better performance on a In this work, we seek to find a middle ground between
+widerangeofbenchmarksandapplications. thesetwoapproaches.Wewouldliketoverifysomeaspects
+offilesystems,butwithouttheburdenofhavingtowriteand
+1 Introduction maintainproofs.Inparticular,weareinterestedincrashcon-
+sistency,acorrectnesspropertythatisespeciallydifficultto
+One ofthe mostimportantproperties forfile systems is to testfor.Inordertobecrashconsistent,systemsmustensure
+preserve theirintegrityanduserdata in the face ofa crash thatupdatesbecomepersistentonstoragemediainthecor-
+or a power loss [16,20,28,31,42,43,51]. Unfortunately, rectorder;however,hardwareorcachinglayersmayreorder
+buildingcrash-consistentfilesystemsischallenging;checking updatestoimproveperformanceinunanticipatedways.Ex-
+orensuringcrashconsistencyisevenmoreso[17,40]. posingcrash-consistencybugsthusrequiresonetofindand
+There are two main approaches to building file systems reproducetheselow-levelorderings,whichrequiresspecial-
+today,assummarizedinTable1.First,webuildfilesystems izedtesting software [36,37,41,46,47,59]. Ourgoalis to
+using low-level languages like C,and we use runtime test- developlightweightapproachestostaticallycheckforcrash-
+ing to gain some confidence in the correctness of the sys- consistencybugswithouttheoverheadoffullverification.
+tems[36,37,41,46,47,59]. Notethatthisapproachisnec- Weexploittworecentdevelopmentstoachievethisgoal
+essarilyincomplete;testingcanonlyrevealbugs,notprove (§2). First,theRustprogramminglanguagehasastrongtype
+theirabsence.However,thisapproachallowsrapiddevelop- system that supports powerful compile-time safety checks.
+ment,andentiretestingecosystemshavesprunguparound OurworktakesinspirationfromCorundum[32],aRustcrate
+this basic approach,like the widely-used xfstests [10] and (library)thatusesRust’stypesystemtochecklow-levelPM
+LinuxTestProject[5]. safetyproperties.Inthiswork,weobservethatRust’stype
+Adifferentapproachtobuildingfilesystemsistoverify systemcanalsostaticallyenforcethatcertainoperationsare
+them:wewriteahigh-levelspecificationofcorrectbehavior carriedoutinagivenorder[27,38].Sincetherootofcrash
+(including crash behavior) and then prove that the imple- consistencyisorderingupdatestostorage,ifwecanencode
+mentation matches the specification [17–19,29,53]. This thoseordering-basedinvariantsinthetypesystem,thecom-
+USENIX Association 18th USENIX Symposium on Operating Systems Design and Implementation 387
+
+<!-- PAGE 3 -->
+
+---
+
+### Table 3 (Page 14)
+
+**Caption:** TimetocompiledifferentPMfilesystemsasloadable
+kernelmodules.Ext4’slinecountincludesinterleavedDAX
+
+---
+

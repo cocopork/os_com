@@ -1,0 +1,5 @@
+{
+  "title": "PoWER Never Corrupts: Tool-Agnostic Verification",
+  "authors": [],
+  "abstract": "version of the artifact used during the artifact-evaluation\nprocess.\nTheartifactforthispaperincludesthesourcecodeforCAPY-\nBARAKVandCAPYBARANSandproofsofcorrespondence\nbetween PoWER and other crash-consistency verification\nRequirements\ntechniques.Italsoincludesinstructionsandcodetorunthe\nexperimentsdescribedin\u00a76andgeneratethecorresponding\ntablesandgraphs. Verifying and compiling CAPYBARAKV, CAPYBARANS,\nandthesoundnessproofsrequiresnospecialhardwareand\nshouldworkonmostplatforms.TheCAPYBARAKVperfor-\nScope\nmanceexperimentsareonlycompatiblewithLinuxplatforms,\nTheartifactcanbeusedtovalidateallofthemainclaimsof astheunverifiedsystemswecompareagainstonlysupport\nthepaper.Specifically,itvalidatesthefollowingclaims: Linux.TheexperimentsarecompatiblewithbothrealIntel\nOptane DC PMM hardware and emulated PM on DRAM;"
+}
