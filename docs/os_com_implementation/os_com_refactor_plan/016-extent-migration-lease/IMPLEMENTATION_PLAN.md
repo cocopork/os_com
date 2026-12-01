@@ -16,7 +16,7 @@
 - No SSD I/O, NVDIMM persist or wait while holding a spinlock.
 - Completion must not acquire inode publication while retaining a leaf mutation guard.
 - Foreground capacity and migration waits release inode, publication, extent and reservation state first.
-- Crash recovery continues to choose authority from the durable extent target; the lease remains DRAM-only.
+- Crash recovery continues to choose the latest copy from the durable extent target; the lease remains DRAM-only.
 
 ## Review Focus
 
@@ -93,7 +93,7 @@
 - Produces: build, correctness, crash and real-device performance evidence.
 
 - [ ] Run formatting, production build and complete kernel ktest suite in the project Docker image.
-- [ ] Run claim/I/O/target/cleanup crash-point tests and confirm only complete NV or SSD authority is visible.
+- [ ] Run claim/I/O/target/cleanup crash-point tests and confirm only complete NV or SSD holds the latest copy is visible.
 - [x] Run the established 2 GiB, 64 MiB/32 MiB fio matrix for 4 KiB random and 128 KiB sequential writes.
 - [x] Record leaf validation count, candidate/completion time, publication wait and bandwidth in the report.
 - [x] Update README status and the refactor-plan index from measured evidence.

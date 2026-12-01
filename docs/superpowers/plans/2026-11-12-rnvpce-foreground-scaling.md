@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Preserve NVM-authoritative redirect publication and existing FAST/FAIR persistence ordering.
+- Preserve NVM-latest redirect publication and existing FAST/FAIR persistence ordering.
 - Preserve exact queued, in-flight, completion-pending and reclaim-pending page accounting.
 - Preserve one stable owner worker while an inode has active migration state.
 - No blocking, I/O or allocation while holding a spinlock.
@@ -68,7 +68,7 @@
 ### Task 3: Final Regression and Report
 
 **Files:**
-- Modify: `docs/experiments/validation/temporary/rnvpce-authority-hotpath-20261111/README.md`
+- Modify: `docs/experiments/validation/temporary/rnvpce-latest-copy state-hotpath-20261111/README.md`
 
 - [x] Run formatting, diff checks, focused ktests and the relevant real-device rNVPCe route.
 - [x] Run at least three release-mode repetitions for any point whose change is within normal run-to-run variance.

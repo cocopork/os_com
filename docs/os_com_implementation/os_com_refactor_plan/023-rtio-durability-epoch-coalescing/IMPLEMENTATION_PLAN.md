@@ -14,7 +14,7 @@
 
 - No fixed coalescing delay or polling loop.
 - No inode, entry-map or worker queue lock may be held over device FLUSH.
-- NVM remains authoritative until the shared device FLUSH succeeds.
+- NVM remains current until the shared device FLUSH succeeds.
 - rNVPC WAL behavior remains unchanged.
 
 ## Review Focus

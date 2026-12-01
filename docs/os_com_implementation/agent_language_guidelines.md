@@ -29,6 +29,8 @@ This guide applies to both English writing and Chinese conversations with Agents
 - Separate mechanism, policy, invariant, and evaluation claim.
 - State the failure model before discussing crash consistency or recovery.
 - State whether a claim is evidence, inference, design intent, or open hypothesis.
+- Describe data-location state as the "latest copy" (`latest copy`) or "latest-copy location". Do not use
+  `authority`, `authoritative`, or “权威” as a synonym for “the newest recoverable data”.
 
 ## Chinese Communication Rules
 
@@ -43,6 +45,8 @@ Chinese is the normal discussion language for this project, so the same rigor ap
 - For every recovery claim, state which state survives the crash and which state is reconstructed.
 - Prefer "该机制保证/不保证..." over slogan-like summaries.
 - Prefer "证据显示/可以推断/设计意图是/尚未验证" over "实锤/应该/感觉".
+- 使用“最新副本”“最新副本位置”“SSD 保存最新副本”或“NVM 保存最新副本”。不要用“权威副本”或
+  “切换权威”描述数据新旧关系。
 
 Good Chinese technical prose can still be concise.
 The requirement is not stiff wording; it is that every important noun and verb maps to a real filesystem, OS, Rust, or storage concept.

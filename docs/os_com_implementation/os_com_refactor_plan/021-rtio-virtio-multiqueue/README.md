@@ -17,8 +17,14 @@
 
 **2026-11-05 策略更新：**上述结论保留为 2026-11-02 版本的历史实验结果。
 后续 inode 归属 flusher 和 durability epoch 聚合已经改变多 worker 的调度路径；
-按当前测试策略，rNVPCe 默认 worker 数改为
-`min(4, submission_queue_count)`。显式 `rtio_workers=N` 仍可覆盖默认值，
+当时按测试策略将 rNVPCe 默认 worker 数改为
+`min(4, submission_queue_count)`。
+
+**2026-11-26 策略更新：**在8个virtqueue/8个IOThread的真实NVMe上，使用当前
+inode-owner、批量回收和稳定allocation-intent实现重新进行4/8 worker A/B。
+8 worker使4 KiB随机覆盖写在16/32 jobs分别提高26.0%和21.2%，append 32 jobs
+保持不变；18轮均通过卸载和`e2fsck -fn`。因此当前默认值改为
+`min(8, submission_queue_count)`。显式 `rtio_workers=N` 仍可覆盖默认值，
 rNVPC WAL 仍固定使用一个 worker。
 
 ## 目标
@@ -78,7 +84,7 @@ pub enum BioQueueAffinity {
 ### 3. rTIO 队列绑定
 
 - rNVPCe worker `i` 在整个挂载生命周期内固定使用 `Queue(i)`。
-- 当前默认 worker 数为 `min(4, submission_queue_count)`；单队列设备仍为一个 worker。
+- 当前默认 worker 数为 `min(8, submission_queue_count)`；单队列设备仍为一个 worker。
 - `rtio_workers=N` 大于设备提交队列数量时挂载返回 `EINVAL`。
 - rNVPC WAL 仍限制为一个 worker。
 - 所有队列的数据 BIO completion 仍汇聚到一个 durability coordinator。
@@ -99,8 +105,8 @@ pub enum BioQueueAffinity {
 ## 一致性约束
 
 - 不依赖跨 virtqueue 顺序；VirtIO 允许不同队列乱序完成。
-- FLUSH 前，持久化 redirect 仍以 NVM 为权威。
-- 数据 BIO 或 FLUSH 失败时不得清除 NVM 权威状态。
+- FLUSH 前，持久化 redirect 仍NVM 保存最新副本。
+- 数据 BIO 或 FLUSH 失败时不得清除 NVM 最新副本状态。
 - 多队列不改变持久化格式、恢复扫描和 soft-update 协议。
 - sync/unmount 先关闭 migration gate，等待全部 worker 离开提交阶段，再排空所有队列的 completion、回收和元数据导出。
 

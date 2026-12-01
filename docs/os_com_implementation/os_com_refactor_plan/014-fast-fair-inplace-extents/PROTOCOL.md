@@ -63,7 +63,7 @@ offset +16: target:       u64  // 0 means unpublished/free
 - p=b-1 且 length>1：插入并持久发布单页 SSD `[p,b)`；原子持久收缩原 entry 为 `[a,p)`；替换单页 target 为 NV。
 - a<p<b-1：依次插入并持久发布单页 SSD `[p,p+1)`、右片段 `[p+1,b)`；原子持久收缩原 entry 为 `[a,p)`；替换单页 target 为 NV。这个顺序使最终有效前缀保持按逻辑块排序。
 
-在收缩前的重叠必须映射同一逻辑块到同一 SSD 物理块，且 written/unwritten 相同。查询/恢复枚举所有匹配项：等价时返回该映射，冲突时返回 EUCLEAN。NV target 只在旧范围已经持久收缩后发布，因此合法状态没有 SSD/NV 权威冲突。
+在收缩前的重叠必须映射同一逻辑块到同一 SSD 物理块，且 written/unwritten 相同。查询/恢复枚举所有匹配项：等价时返回该映射，冲突时返回 EUCLEAN。NV target 只在旧范围已经持久收缩后发布，因此合法状态没有 SSD/NV 最新副本冲突。
 
 每个替换最多需要两个空槽。空间不足时先执行 FAIR split；ENOSPC 发生在发布 NV target 前时，原 SSD 范围继续可读，未引用 NVPage按对象协议回收。
 
@@ -86,7 +86,7 @@ offset +16: target:       u64  // 0 means unpublished/free
 entry 不保存 allocation sequence。复用顺序固定为：
 
 ```text
-持久撤销所有权威/临时引用
+持久撤销所有最新副本/临时引用
   → 恢复扫描确认不可达
   → 等待 DRAM cache、pin、dirty queue、迁移、BIO 和延迟任务退出
   → 持久清除对象 descriptor

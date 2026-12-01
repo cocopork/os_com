@@ -26,7 +26,7 @@ The final selector rollback and fail-stop hardening is commit `9d4b0dc21`.
 
 ## Global Constraints
 
-- `PageKey` is a lookup coordinate; `DirtyNvExtentEntry` is the Native data authority and lifecycle identity.
+- `PageKey` is a lookup coordinate; `DirtyNvExtentEntry` is the Native data latest-copy state and lifecycle identity.
 - A redirect entry contains equal-length contiguous logical, NV-slot, and SSD-block ranges and at most 128 pages.
 - Never hold a spinlock across NVDIMM persistence, SSD I/O, device flush, sleep, or wait.
 - New data and inactive records are durable before selectors; selectors are durable before inode reachability.
@@ -110,7 +110,7 @@ Extend `rnvpce_range_write_plan` with assertions that a contiguous 128 KiB overw
 
 - [ ] **Step 2: Add selector-boundary crash tests**
 
-Add `FaultSpec { point, occurrence }` to the test-only fault interface. Add scenarios before the data fence, after the data fence, after selector occurrence 1 through N, after the selector fence, and between selector and inode-generation publication. Recover each image and assert that every visible entry has initialized data, records newer than the authoritative inode generation are ignored, and unreachable staging ranges are reclaimable.
+Add `FaultSpec { point, occurrence }` to the test-only fault interface. Add scenarios before the data fence, after the data fence, after selector occurrence 1 through N, after the selector fence, and between selector and inode-generation publication. Recover each image and assert that every visible entry has initialized data, records newer than the current inode generation are ignored, and unreachable staging ranges are reclaimable.
 
 - [ ] **Step 3: Run tests and verify RED**
 
@@ -124,7 +124,7 @@ Change `publish_redirect_batch()` into `publish_redirect_entries()` over prepare
 
 - [ ] **Step 5: Route EXT4 foreground writes through the plan**
 
-Replace the three page-mapping passes in `write_rnvpce_at()` and `range_write_new_pages()` with one plan. Reserve capacity outside locks, acquire entry writer references in logical order, validate one inode generation and entry identities, and retry after migration outside locks. Bump the redirect image version, store `visibility_generation` in each record, split at old EOF, and publish inode state only for root/size/block-count changes. Recovery ignores records newer than the authoritative inode generation.
+Replace the three page-mapping passes in `write_rnvpce_at()` and `range_write_new_pages()` with one plan. Reserve capacity outside locks, acquire entry writer references in logical order, validate one inode generation and entry identities, and retry after migration outside locks. Bump the redirect image version, store `visibility_generation` in each record, split at old EOF, and publish inode state only for root/size/block-count changes. Recovery ignores records newer than the current inode generation.
 
 - [ ] **Step 6: Verify focused and rNVPCe regressions**
 

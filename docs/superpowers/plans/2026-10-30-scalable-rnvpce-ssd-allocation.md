@@ -4,7 +4,7 @@
 
 **Goal:** Make rNVPCe first-write SSD allocation scale across CPUs by using per-CPU group selection, existing group-local free-space indexes, group-local ownership, and incremental NVM bitmap persistence.
 
-**Architecture:** `AllocationGroupSelector` reads atomic group summaries and normally searches one CPU stripe. `BlockGroup::allocation_gate` owns migration/writeback exclusion per group, while `FreeSpaceIndex` remains the authoritative DRAM search structure. Resident NVM bitmap chunks keep stable identities and update only touched aligned words before SSD targets become visible.
+**Architecture:** `AllocationGroupSelector` reads atomic group summaries and normally searches one CPU stripe. `BlockGroup::allocation_gate` owns migration/writeback exclusion per group, while `FreeSpaceIndex` remains the current DRAM search structure. Resident NVM bitmap chunks keep stable identities and update only touched aligned words before SSD targets become visible.
 
 **Tech Stack:** Rust 2024, Asterinas kernel/OSTD synchronization, EXT4 group allocator, rNVPC persistent metadata, OSDK ktests, QEMU/KVM, fio, e2fsck.
 
@@ -15,7 +15,7 @@
 - Kernel code remains safe Rust; no `unsafe` is added under `kernel/`.
 - No SSD I/O, device flush, wait, or sleep occurs under a block-group allocation lock.
 - No operation holds two block-group allocation gates simultaneously.
-- Bitmap bits are authoritative; free counts, checksums, and selection summaries are derived.
+- Bitmap bits are current; free counts, checksums, and selection summaries are derived.
 - An SSD target is published only after its NVM allocation bits are durable.
 - inode/locality-group preallocation remains out of scope.
 - Native EXT4 and rNVPC WAL allocation behavior must not change.
@@ -26,7 +26,7 @@
 - Near-full filesystems: fallback selection must find remote free groups without normal-path full scans or false `ENOSPC`.
 - Thread migration: changing CPU between calls may change locality but cannot lose cursor state or allocation ownership.
 - Multiword allocation crash cuts: partial durable allocation is a leak, never a duplicate allocation or published dangling target.
-- Pager redirty race: an old writeback completion must retain newer NVM authority and resident chunks.
+- Pager redirty race: an old writeback completion must retain newer NVM latest-copy state and resident chunks.
 - Recovery with stale derived fields: free count, checksum, capacity, and group summary must be rebuilt from bitmap words.
 
 ---
@@ -180,7 +180,7 @@
 
 - [x] **Step 3: Implement immutable snapshot submission outside locks**
 
-  Copy bitmap/GDT after-images and arm the writeback generation under the group gate, release it, then perform SSD writes and flush. Completion reacquires only that group and transfers authority only when generation matches and `dirty` is clear.
+  Copy bitmap/GDT after-images and arm the writeback generation under the group gate, release it, then perform SSD writes and flush. Completion reacquires only that group and transfers latest-copy state only when generation matches and `dirty` is clear.
 
 - [x] **Step 4: Run pager and complete rNVPCe tests**
 

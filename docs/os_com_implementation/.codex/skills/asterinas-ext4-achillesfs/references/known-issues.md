@@ -16,4 +16,4 @@
 - Stale container/build harness state, missing guest completion markers, and
   enabled tracing invalidate a formal result. See the
   [test guide](../../../../test/README.md) and
-  [experiment authority](../../../../EXPERIMENTS.md).
+  [experiment latest-copy state](../../../../EXPERIMENTS.md).

@@ -58,7 +58,7 @@ layout.
                logical version, allocation generation,
                state, optional SSD migration target }
                   |
-                  +-----------------------------> NV override authority
+                  +-----------------------------> NV override latest-copy state
 
                          volatile
 
@@ -68,10 +68,10 @@ layout.
 
 For a logical page, an active selected NVPage descriptor always overrides the
 confirmed NVM baseline tree. When no active descriptor exists, lookup falls
-back to that baseline. The DRAM index is never authoritative and may be
+back to that baseline. The DRAM index is never current and may be
 discarded and rebuilt by scanning selected descriptors.
 
-The on-device EXT4 extent tree is not independently authoritative during an
+The on-device EXT4 extent tree is not independently current during an
 orderless migration. Its metadata may reach SSD before its data or before NVM
 records confirmation. Recovery trusts the confirmed NVM baseline plus active
 NVPage descriptors; an SSD extent visible only in prematurely persisted EXT4
@@ -83,7 +83,7 @@ the persistent redirect record, and its slot identifies the NVPage. This uses
 the existing self-describing layout rather than introducing a second persistent
 object whose publication and reclamation would need another protocol.
 
-## 4. Persistent Identity and Authority
+## 4. Persistent Identity and Latest-copy state
 
 Each data descriptor has two distinct generations:
 
@@ -121,18 +121,18 @@ Publishing a new value follows this order:
 A crash before step 4 retains the old redirect or SSD baseline. A crash after
 step 4 selects the new descriptor. The old descriptor may remain allocated, but
 recovery chooses the higher logical version and reclaims the unreachable old
-generation only after rebuilding authority.
+generation only after rebuilding latest-copy state.
 
 If persistence fails before selector publication, the writer removes its
 pending token and releases the uncommitted slot. If selector durability becomes
 uncertain, the pool enters its existing recovery-required state rather than
 allowing another version to reuse either slot.
 
-Every valid selected data descriptor remains the authoritative redirect,
+Every valid selected data descriptor remains the current redirect,
 whether its state is `NvDirty`, `NvWriteback`, or `NvReclaimable`, and whether
 its migration-target or credit-released flags are set. Only durably clearing
-its selector removes redirect authority. A migration target or a completed SSD
-BIO never becomes authoritative by itself.
+its selector removes redirect latest-copy state. A migration target or a completed SSD
+BIO never becomes current by itself.
 
 ## 5. DRAM Redirect Index
 
@@ -165,7 +165,7 @@ sufficient.
 The runtime also maintains a rebuildable range-generation map for confirmed SSD
 baseline mappings. Every true baseline mutation obtains range coordination and
 advances the intersecting generation. It is a concurrency detector, not
-persistent authority; recovery rebuilds it from the confirmed NVM baseline.
+persistent latest-copy state; recovery rebuilds it from the confirmed NVM baseline.
 
 ## 6. Read and Write Paths
 
@@ -194,16 +194,16 @@ For a first write into a hole, the foreground transaction performs the genuine
 structural work before returning:
 
 1. reserve and allocate the SSD home as a range, then publish the affected
-   bitmap/GDT image as NVM-authoritative allocation metadata;
+   bitmap/GDT image as NVM-latest allocation metadata;
 2. persist the NVPage data and selected redirect descriptors, including their
    preallocated SSD targets;
-3. insert the SSD mapping into the NVM-authoritative extent tree as one extent
+3. insert the SSD mapping into the NVM-latest extent tree as one extent
    per contiguous allocation range;
 4. publish the inode root, size, and block count; and
 5. enqueue the selected descriptors in the volatile dirty-extent index.
 
 The SSD baseline is structurally present after step 4, but it is not yet the
-data authority: redirect-first lookup continues to select the NVPage until the
+data latest-copy state: redirect-first lookup continues to select the NVPage until the
 exact redirect generation is cleared after a successful device flush. Thus an
 early SSD extent never exposes unwritten SSD data. Allocation or tree-split
 failure is reported by the foreground write, not deferred to completion.
@@ -270,7 +270,7 @@ still overrides that SSD content and will be migrated later.
 ### Foreground-prepublished SSD baseline
 
 Normal first-write migration does not publish or split the extent tree. The
-foreground transaction has already established both the NVM-authoritative SSD
+foreground transaction has already established both the NVM-latest SSD
 allocation metadata and the logical-to-SSD baseline. rTIO therefore:
 
 1. submits data and allocation-metadata writeback without an ordering dependency;
@@ -291,7 +291,7 @@ instead of rotating every request to the block group with the largest free
 count.
 
 The persistent allocation ownership record is transient. It protects the
-interval between updating the NVM-authoritative allocation bitmap and
+interval between updating the NVM-latest allocation bitmap and
 publishing the inode's SSD baseline. Once that baseline names every allocated
 block, the baseline plus allocation bitmap are the recoverable ownership proof,
 so the transaction reclaims the temporary records. A crash before reclamation
@@ -356,7 +356,7 @@ overwrites, and their migration only.
 
 ## 11. Crash States
 
-| Durable state at crash | Read/recovery authority | Recovery action |
+| Durable state at crash | Read/recovery latest-copy state | Recovery action |
 | --- | --- | --- |
 | NV data written, descriptor selector not published | old redirect or SSD baseline | reclaim unreachable slot |
 | new descriptor selected, old descriptor retained | highest logical version | rebuild index with new version; retire old when unpinned |

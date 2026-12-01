@@ -9,12 +9,12 @@
 本重构建立三层结构：
 
 1. **PageCache 页索引**：运行期唯一的热数据索引，按 `(inode, page_index)` 定位 DRAM Page 或 NVPage；
-2. **NVM 元数据层**：持久化 inode/extent 与 NV redirect，决定掉电恢复后的权威副本；
-3. **SSD 基线 extent tree**：保存 SSD block 映射，承担冷启动和 SSD 权威数据的查找。
+2. **NVM 元数据层**：持久化 inode/extent 与 NV redirect，决定掉电恢复后的最新副本；
+3. **SSD 基线 extent tree**：保存 SSD block 映射，承担冷启动和 SSD 最新数据的查找。
 
 PageCache 是可丢弃的 DRAM 状态，不取代持久化 extent/redirect，也不参与掉电恢复判定。运行期间，PageCache
 同时承担数据位置索引：只要有效数据仍位于 NVPage，对应页槽就必须是 `DirtyNv` 或 `CleanNv`。因此普通
-PageCache miss 表示该页当前以 SSD 为权威副本，不再进入逐页 NV redirect 查询。
+PageCache miss 表示该页当前SSD 保存最新副本，不再进入逐页 NV redirect 查询。
 
 ## 2. 页槽模型
 
@@ -22,8 +22,8 @@ PageCache miss 表示该页当前以 SSD 为权威副本，不再进入逐页 NV
 
 ```text
 RnvpcePageSlot
-  CleanDram(CachePage)       SSD authoritative
-  DirtyNv(NvPageRef)         NVM authoritative, redirect durable
+  CleanDram(CachePage)       SSD current
+  DirtyNv(NvPageRef)         NVM current, redirect durable
   CleanNv(NvPageRef)         SSD copy durable, NV redirect retained until reclaim
   Loading / Converting       transient, wait on this page only
 ```
@@ -55,10 +55,10 @@ inode -> PageCache lookup
 ## 4. 写入
 
 - 命中 `DirtyNv`：取得页级写权限，原地覆盖并仅持久化修改范围；PageCache 映射不变。
-- 命中 `CleanNv`：先把页状态转为转换中，再使 redirect/NVM 权威关系重新持久化，随后写入并发布 `DirtyNv`。
+- 命中 `CleanNv`：先把页状态转为转换中，再使 redirect/NVM 保存最新副本关系重新持久化，随后写入并发布 `DirtyNv`。
 - 命中 `CleanDram`：分配 NVPage；部分页覆盖先复制 DRAM 旧数据，完整页覆盖不复制；持久化 NVPage 和 redirect 后，
   原子替换页槽为 `DirtyNv`。
-- 未命中：先解析权威映射。完整页写不读取 SSD；部分页写从 SSD/NV 权威副本补齐未覆盖字节，再按上述顺序发布。
+- 未命中：先解析最新副本映射。完整页写不读取 SSD；部分页写从 SSD/NV 最新副本补齐未覆盖字节，再按上述顺序发布。
 
 持久化顺序始终是 `初始化/修改 NVPage -> persist -> 发布 redirect -> PageCache 映射替换`。PageCache 替换不是持久化
 提交点；崩溃后只从 extent/redirect 恢复。
@@ -110,9 +110,9 @@ claim a CleanNv batch
 掉电后 PageCache、DRAM clean page、页槽锁和等待队列全部丢弃。恢复遍历持久化 inode/extent/redirect，并在开放
 文件访问前为仍有效的 NVPage 重建 `DirtyNv` 页槽：
 
-- redirect 选择 NV 时，NVPage 是权威副本并重建 PageCache 与迁移索引；
-- redirect 已清除且 SSD publication 完成时，SSD 是权威副本；
-- `CleanNv` 是运行时状态；若崩溃时 redirect 尚未解除，恢复将其作为 NV 权威页重建，不依赖易失的 clean 标记。
+- redirect 选择 NV 时，NVPage 是最新副本并重建 PageCache 与迁移索引；
+- redirect 已清除且 SSD publication 完成时，SSD 是最新副本；
+- `CleanNv` 是运行时状态；若崩溃时 redirect 尚未解除，恢复将其作为 NV 最新副本页重建，不依赖易失的 clean 标记。
 
 ## 9. 分阶段实现与验收
 
@@ -131,10 +131,10 @@ claim a CleanNv batch
 已完成：
 
 - 每 inode 一个 XArray，支持 `CleanDram`、`DirtyNv`、`CleanNv` 和 page-local `Loading`；
-- 冷读按最多 32 页合并 SSD 请求，热读直接使用 PageCache 槽位；当前冷读仍逐页查询 NV authority extent，需改为
+- 冷读按最多 32 页合并 SSD 请求，热读直接使用 PageCache 槽位；当前冷读仍逐页查询 NV latest-copy extent，需改为
   PageCache miss 后只查询 NVPool-cached SSD extent 或 SSD extent tree；
 - range write 提交后一次查询 redirect overlap，并用一次 inode XArray 写锁发布整个 DirtyNv 范围；
-- rTIO 把 `IoComplete` 与 `Clean` 分开：先批量持久化 SSD 权威状态，再保留运行时 NV 数据和 allocation owner；
+- rTIO 把 `IoComplete` 与 `Clean` 分开：先批量持久化 SSD 最新副本状态，再保留运行时 NV 数据和 allocation owner；
 - completion 精确地把仍指向旧 entry 的 `DirtyNv` 槽改为 `CleanNv`，不会覆盖并发的新版本；
 - 仅在容量/进度压力或 sync 排空时执行 worker-local 批量回收；下一步统一在锁外把整批 `CleanNv` 复制为
   `CleanDram`，每 inode 只获取一次 XArray 写锁，然后解除 redirect 并释放 NVPage；
@@ -142,6 +142,6 @@ claim a CleanNv batch
 
 尚未完成：
 
-- `CleanNv` 再次写入目前先请求所属 worker 回收旧 clean entry，再重试正常写事务；直接原槽恢复 NVM 权威并转为
+- `CleanNv` 再次写入目前先请求所属 worker 回收旧 clean entry，再重试正常写事务；直接原槽恢复 NVM 保存最新副本并转为
   `DirtyNv` 仍是后续优化；
 - NVMe/SATA 完整性能矩阵和 32 线程验收属于阶段 5，不能仅凭正确性 ktest 宣称性能目标已经达到。

@@ -13,12 +13,12 @@
 ## Global Constraints
 
 - Apply only to `RnvpcExtend`; rNVPC WAL remains on its existing single-worker completion path.
-- Do not change the persistent redirect format, soft-update order, NVM authority or recovery format.
+- Do not change the persistent redirect format, soft-update order, NVM holds the latest copy or recovery format.
 - A single inode has exactly one owner while any dirty/claimed/in-flight/completion/reclaim entry exists.
 - Ownership checks must not acquire a global pool lock or VFS/extent-tree inode read/write lock.
 - Never hold a per-inode scheduling/entry lock while submitting BIO, waiting for I/O or executing device FLUSH.
 - BIO callbacks only record status, enqueue the completed batch and wake its owner.
-- One closed durability epoch issues at most one device FLUSH; FLUSH failure retains NVM authority.
+- One closed durability epoch issues at most one device FLUSH; FLUSH failure retains NVM holds the latest copy.
 - No arbitrary work stealing and no same-inode subdivision in this implementation.
 - Historical implementation constraint: the first validation retained one
   default worker. Superseded on 2026-11-05: rNVPCe now defaults to
@@ -157,13 +157,13 @@ Give every rNVPCe batch an owner ID and every worker separate IRQ-safe data-comp
 
 - [ ] **Step 4: Add the durability arbiter**
 
-Use nonblocking leader election. The leader snapshots all currently ready owner queues without retaining their locks, separates failed batches, performs one synchronous device FLUSH for successful batches, and publishes success/failure results back to owner queues. Maintain an atomic ready-batch count and arbiter generation; release with pending work explicitly wakes a successor, and workers recheck both before sleeping. No inode, entry-map or worker-queue lock may be held over FLUSH. A data BIO error restores NVM authority and latches the existing mount-wide migration failure instead of entering an unbounded retry loop.
+Use nonblocking leader election. The leader snapshots all currently ready owner queues without retaining their locks, separates failed batches, performs one synchronous device FLUSH for successful batches, and publishes success/failure results back to owner queues. Maintain an atomic ready-batch count and arbiter generation; release with pending work explicitly wakes a successor, and workers recheck both before sleeping. No inode, entry-map or worker-queue lock may be held over FLUSH. A data BIO error restores NVM holds the latest copy and latches the existing mount-wide migration failure instead of entering an unbounded retry loop.
 
 - [ ] **Step 5: Run cross-queue durability tests**
 
 Run the new tests and the existing `rnvpce_cross_queue_*` fault tests individually, followed by `ext4_research_routes`.
 
-Expected: one FLUSH per successful epoch, exact owner routing, failure authority and all aggregate markers pass.
+Expected: one FLUSH per successful epoch, exact owner routing, latest-copy preservation on failure, and all aggregate markers pass.
 
 - [ ] **Step 6: Commit**
 
@@ -189,7 +189,7 @@ git commit -m "Distribute rTIO completion to flusher workers"
 
 - [ ] **Step 1: Write failing owner and quiescence tests**
 
-Add tests proving only the owner transitions/reclaims an entry, final reclaim releases assignment exactly once, callback racing exclusive quiescence is drained, sync waits for all local queues/counters, and FLUSH failure leaves NVM authority plus balanced ownership/load accounting.
+Add tests proving only the owner transitions/reclaims an entry, final reclaim releases assignment exactly once, callback racing exclusive quiescence is drained, sync waits for all local queues/counters, and FLUSH failure leaves NVM holds the latest copy plus balanced ownership/load accounting.
 
 - [ ] **Step 2: Run focused tests and verify RED**
 

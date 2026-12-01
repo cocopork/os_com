@@ -6,7 +6,7 @@
 
 **Goal:** 普通 SSD→NVPage 覆盖通过独立持久重定向完成，逐步移除自定义 extent 节点及整节点 repair image。
 
-**Architecture:** 原生 EXT4 extent payload 记录 SSD backing；持久 per-extent descriptor 引用独立表 slot，表项发布和撤销遵守 soft update。树结构更新另行实现字段级协议，保持 orderless migration 的 NVM 权威。
+**Architecture:** 原生 EXT4 extent payload 记录 SSD backing；持久 per-extent descriptor 引用独立表 slot，表项发布和撤销遵守 soft update。树结构更新另行实现字段级协议，保持 orderless migration 的 NVM 保存最新副本。
 
 **Tech Stack:** safe Rust、Asterinas NVM slot/persist、EXT4、OSDK ktest、QEMU、fio。
 
@@ -44,7 +44,7 @@
 
 **Interfaces:** 使用 Task 1 的 lookup/publish，返回最新有效 NVPage 或已确认 SSD backing；前台持久化引用发布不调用 replace_tree_extents。保留既有 NVPage 数据更新语义。
 
-- [ ] 先加中间 1 页/32 页覆盖、部分页、hole、unwritten、追加、短写和 ENOSPC 测试，断言无权威数据丢失且原 SSD extent 不变。
+- [ ] 先加中间 1 页/32 页覆盖、部分页、hole、unwritten、追加、短写和 ENOSPC 测试，断言无最新数据丢失且原 SSD extent 不变。
 - [ ] 实现 descriptor 按需注册和无 backing 范围；查询先查重定向，再执行 SSD/hole 语义。
 - [ ] 测试通过并验证普通覆盖路径 NodeRewrite 和 repair image 为零；旧类型此时仍保留给其他职责。
 - [ ] 验证 A→B 版本轮换每个持久化边界：B 发布后先持久撤销 A，恢复完成该清理后才允许撤销 B，禁止旧版本复活；旧页等待迁移和读者释放。
@@ -57,7 +57,7 @@
 
 - [ ] 先测试旧 completion、新前台写、flush 失败、部分请求失败、旧同块请求迟到及空表并发回收。
 - [ ] 替换叶槽位反向定位；实现 SSD backing 持久发布→重定向撤销→读者退出→页回收。
-- [ ] 验证所有失败状态仍可从 NVM 权威恢复，批次设备 flush 不退化为逐页 flush。
+- [ ] 验证所有失败状态仍可从 NVM 保存最新副本恢复，批次设备 flush 不退化为逐页 flush。
 
 ## Task 4：替换树结构、范围操作和根发布
 

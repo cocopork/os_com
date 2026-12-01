@@ -43,7 +43,7 @@
 ## Task 1：固定状态协议和锁序
 
 - [x] 保存实施起点 commit、工作树 diff、构建配置；核对上述路径及全部 alloc/free/reserve 调用方。
-- [x] 列出每个计数的单位、初始化来源、增减时点和权威状态；明确 pending-free 与物理空闲统计的关系。
+- [x] 列出每个计数的单位、初始化来源、增减时点和最新副本状态；明确 pending-free 与物理空闲统计的关系。
 - [x] 写出 allocate、free、commit、abort 的状态转换表，给出超级块计数在事务间发布的协议。
 - [x] 画出包含 inode、superblock、group、journal、GDT buffer 的锁序；确认所有旧入口一起迁移，不保留反向嵌套边。
 - [x] 审查通过后固定后续任务的 Rust 接口。尤其明确 reservation 的 claim/consume/drop，以及 pending-free 完成批次的幂等身份；未解决事务镜像归属之前不接入生产路径。
@@ -51,7 +51,7 @@
 ## Task 2：实现组内空闲索引
 
 - [ ] 先写失败测试：空组/满组、不同长度对齐、碎片合并、组尾、系统区、BLOCK_UNINIT、pending-free 排除。
-- [x] 从权威 bitmap 构建索引，实现 goal 搜索、精确占用、释放合并和组摘要。
+- [x] 从包含最新分配状态的 bitmap 构建索引，实现 goal 搜索、精确占用、释放合并和组摘要。
 - [x] 用确定性分配/释放序列对照简单 bitmap 模型，逐步检查空闲数及区间所有权。
 - [x] 跑索引 ktest，确认通过；单独审阅该模块后进入集成。
 
@@ -75,7 +75,7 @@
 - [ ] 先写 free 与 alloc 交错、提交前禁止复用、提交后可用、重复完成及 abort 测试。
 - [x] 在组保护范围内发布 pending-free 和位图变化；提交完成后幂等更新索引与容量。
 - [x] 消除提交回调中的 journal/group 锁环；跨组批次逐组应用。
-- [x] 恢复后从磁盘权威状态重建索引与容量，验证非 journal 路径不会永久保留 pin。
+- [x] 恢复后从磁盘最新副本状态重建索引与容量，验证非 journal 路径不会永久保留 pin。
 
 ## Task 6：集成与性能验收
 

@@ -5,7 +5,7 @@ delayed allocation, extent and metadata-cache paths, and background writeback.
 This repository supplies the design, implementation map, evidence policy, and
 harness guidance. Consult the live [design](../../../../rNVPC-rTIO/design.md)
 and [implementation map](../../../../rNVPC-rTIO/implementation.md) for source
-ownership rather than treating this reference as a status authority.
+ownership rather than treating this reference as a status latest-copy state.
 
 rNVPC owns per-inode WAL-protected CoW; rNVPCe owns soft-update publication; and
 rTIO owns residency selection, inode-scoped writeback, and completion handling.

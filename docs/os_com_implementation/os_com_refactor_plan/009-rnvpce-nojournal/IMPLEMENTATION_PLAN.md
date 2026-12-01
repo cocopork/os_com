@@ -23,7 +23,7 @@
 - Orphan or RECOVER flags on a journal-less image must not bypass the guard.
 - A failed mount must not write metadata from an Ext4 Drop error path.
 - Device flush errors must not lead to NVPage reuse.
-- Returning to native mode with retained NVM authority must remain rejected by existing mode validation.
+- Returning to native mode with retained NVM holds the latest copy must remain rejected by existing mode validation.
 
 ## Task 1: Mount policy and mode isolation
 

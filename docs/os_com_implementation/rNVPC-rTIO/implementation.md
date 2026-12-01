@@ -1,6 +1,6 @@
 # AchillesFS Implementation Reference
 
-Current implementation status is authoritative in [`../STATUS.md`](../STATUS.md). This document preserves the completed rNVPC foreground-checkpoint comparison object; active rNVPCe development follows [`rnvpce-soft-update-implementation-plan.md`](rnvpce-soft-update-implementation-plan.md).
+Current implementation status is current in [`../STATUS.md`](../STATUS.md). This document preserves the completed rNVPC foreground-checkpoint comparison object; active rNVPCe development follows [`rnvpce-soft-update-implementation-plan.md`](rnvpce-soft-update-implementation-plan.md).
 
 ## Active PageCache Integration
 
@@ -8,7 +8,7 @@ The approved rNVPCe hot-path refactor is specified in
 [`../os_com_refactor_plan/025-rnvpce-pagecache-integration/README.md`](../os_com_refactor_plan/025-rnvpce-pagecache-integration/README.md).
 It replaces the former direct extent/redirect lookup on every read with a
 per-inode sparse page-slot index that can reference clean DRAM, dirty NV, or clean
-NV data. Persistent extent/redirect metadata remains authoritative; PageCache is
+NV data. Persistent extent/redirect metadata remains current; PageCache is
 discarded on recovery. Completion publishes `CleanNv` rather than immediately
 freeing the page. Every live NVPage retains an exact PageCache slot. Later
 worker/allocation-domain batches copy clean NVPages to DRAM, replace the slots
@@ -21,9 +21,9 @@ I/O, or sleep.
 
 As of 2026-11-21, the active branch implements the per-inode XArray, page-local
 miss ownership, 32-page SSD read windows, batched DirtyNv publication, the
-`IoComplete -> Clean` authority boundary, delayed worker-local reclaim, and one
+`IoComplete -> Clean` latest-copy transition, delayed worker-local reclaim, and one
 per-inode batched compare-and-replace/remove operation. The remaining read-path
-change removes per-page NV authority lookup from PageCache misses: a miss resolves
+change removes per-page NV latest-copy lookup from PageCache misses: a miss resolves
 only SSD extent metadata, reads SSD blocks, and publishes `CleanDram`. Reclaim is
 being tightened so every claimed CleanNv batch is copied to DRAM before its NV
 range is freed. The inode-cache read lock is used only to clone an `Arc<Inode>`
@@ -35,6 +35,41 @@ that entry, and retries through the normal range-write transaction. This is
 correct but may forfeit reuse under rewrite-heavy workloads.
 
 For rNVPCe, `committed` means persistently valid, `mapped` means selected by the current inode extent tree, `reachable` describes recovery's root traversal, and `reclaim` means durable clear plus frame reuse. A committed object is not necessarily mapped or reachable.
+
+## Append Allocation Intent
+
+The append hot path no longer creates, indexes, clears, and frees one
+`AllocationRecord` metadata frame for every SSD allocation range. Each inode
+lazily owns two stable `AllocationIntentRecord` frames. A transaction selects
+one by generation parity, verifies its aligned 8-byte commit word is inactive,
+persists only the used range payload and checksum, then publishes
+`ACTIVE | generation`. Once the inode/redirect publication makes the allocated
+SSD range reachable, the transaction replaces the commit word with the inactive
+generation. Normal publication and deactivation read only the commit word; full
+record decoding is recovery-only. Legacy `AllocationRecord` objects remain
+readable for old images.
+
+This resource-ownership record does not change the Achilles cross-media data
+latest-copy rule. Foreground data remains latest in NVM through its NV
+redirect. rTIO may publish SSD holds the latest copy only after data, mapping, allocation
+metadata, device flush, and conditional source validation satisfy the existing
+handoff protocol. An interrupted active allocation intent is validated during
+recovery and closed only after the persistent extent graph has been reconciled.
+An allocated SSD range that is not reachable remains reserved as a safe leak;
+returning such ranges awaits an explicit allocator-reconciliation operation.
+
+The normal DRAM-NVM simulator also no longer updates global persist/fence
+statistics on every operation. Those cache-line-sharing counters are compiled
+only for `ktest`; production images retain persistence byte writes and ordering
+barriers. Intent construction uses fixed stack storage and does not allocate a
+temporary vector per 4 KiB append.
+
+For rNVPCe, rTIO now defaults to `min(8, submission_queue_count)` workers.
+Each worker remains permanently bound to the virtqueue with the same index.
+The 2026-11-26 real-NVMe A/B showed no append regression at 32 jobs and raised
+4 KiB random-overwrite bandwidth by 26.0% at 16 jobs and 21.2% at 32 jobs.
+Single-queue devices therefore still create one worker, and rNVPC WAL remains
+restricted to one worker.
 
 ## Source Baseline
 

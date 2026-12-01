@@ -41,7 +41,7 @@ An `InFlight` physical NVPage remains immutable. A foreground operation must
 never modify that page in place. To match the old branch's implemented behavior,
 a write overlapping that physical generation releases inode/publication/mutation
 state, waits for the migration lease to change, and retries from the current
-authoritative mapping. It does not allocate and immediately publish a competing
+current mapping. It does not allocate and immediately publish a competing
 NVPage generation. Capacity waits likewise occur without inode or extent locks.
 
 ### Completion
@@ -102,8 +102,8 @@ before target allocation or I/O. No path may acquire inode publication or
 This change does not restore repair-image node updates.
 
 - Ordinary NV-to-SSD completion changes only the aligned 8B `ExtentTarget`.
-  Before the store, NVM is authoritative. After the persisted store, SSD is
-  authoritative.
+  Before the store, NVM is current. After the persisted store, SSD is
+  current.
 - Entry insert/delete/range changes retain FAST ordered field updates.
 - Node split retains FAIR sibling initialization, sibling-link publication,
   old-node truncation, and later parent routing publication.
@@ -137,12 +137,12 @@ mutation protocol must not be copied into the new completion implementation.
   during migration; a write that touches an `InFlight` generation waits outside
   inode/publication/leaf locks and retries.
 - An overlapping write never modifies an `InFlight` NVPage in place and cannot
-  cause stale completion to publish or reclaim the new authority.
+  cause stale completion to publish or reclaim the new latest-copy state.
 - A 32-page contiguous NV extent uses one completion identity validation, one
   8B target publication, and batch reclaim rather than 32 leaf validations.
 - Concurrent FAIR leaf split relocation is resolved once at extent granularity.
 - Crash cuts before and after the target store expose complete NV or complete
-  SSD authority, never a dangling extent target.
+  SSD latest-copy state, never a dangling extent target.
 - The 4 KiB random and 128 KiB sequential 1/16-job performance and phase matrix
   is rerun against the saved repair-image baseline and the current lease result.
 

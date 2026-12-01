@@ -14,7 +14,7 @@
 
 - Keep one execution owner per inode; two workers must never claim redirect entries from the same inode concurrently.
 - Do not transfer an inode while it has in-flight, completion-pending, reclaim-pending, or running migration work.
-- Preserve the existing orderless persistence protocol, NV authority rules, and per-batch completion ownership.
+- Preserve the existing orderless persistence protocol, NV latest-copy state rules, and per-batch completion ownership.
 - Normal foreground publication must not broadcast to workers that do not own the inode.
 - Capacity waiters, explicit progress waiters, sync, shutdown, and failure must retain bounded forward progress.
 - Keep the existing 1024-page migration batch limit; change activation policy, not BIO size or persistent metadata format.

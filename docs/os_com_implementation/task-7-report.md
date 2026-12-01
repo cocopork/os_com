@@ -18,7 +18,7 @@
 ## Navigation
 
 - Current progress: `README.md` -> `STATUS.md` (1 link).
-- Authoritative design: `README.md` -> `rNVPC-rTIO/design.md` (1 link).
+- Current design: `README.md` -> `rNVPC-rTIO/design.md` (1 link).
 - Accepted performance conclusion and CSV: `README.md` -> `EXPERIMENTS.md` (1 link); none is accepted, so no CSV is claimed.
 - One-command dry-run reproduction: `README.md` -> `test/aster-ext4-baseline-test/README.md` (1 link).
 - Generic filesystem skill: `README.md` -> `.codex/skills/filesystem-development/SKILL.md` (1 link).

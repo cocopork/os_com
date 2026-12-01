@@ -139,7 +139,7 @@ impl GsBase {
 
 /// Architectural CPU exceptions (x86-64 vectors 0-31).
 ///
-/// For the authoritative specification of each vector, see the
+/// For the normative specification of each vector, see the
 /// Intel® 64 and IA-32 Architectures Software Developer’s Manual,
 /// Volume 3 “System Programming Guide”, Chapter 6 “Interrupt and Exception
 /// Handling”, in particular Section 6.15 “Exception and Interrupt

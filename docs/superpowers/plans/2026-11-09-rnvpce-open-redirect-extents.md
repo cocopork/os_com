@@ -4,7 +4,7 @@
 
 **Goal:** Amortize persistent redirect and inode publication across adjacent 4 KiB overwrite system calls without weakening write-return crash recovery.
 
-**Architecture:** Keep one persistent `NvRedirectExtentRecord` as the recovery authority and one DRAM `DirtyNvExtentEntry` as its open runtime object. A compatible adjacent write persists its data first, then atomically advances the selected record copy's aligned 8-byte header containing `page_count`; pure overwrites whose inode root, size, and block count do not change reuse the current inode generation and inode record.
+**Architecture:** Keep one persistent `NvRedirectExtentRecord` as the recovery latest-copy state and one DRAM `DirtyNvExtentEntry` as its open runtime object. A compatible adjacent write persists its data first, then atomically advances the selected record copy's aligned 8-byte header containing `page_count`; pure overwrites whose inode root, size, and block count do not change reuse the current inode generation and inode record.
 
 **Tech Stack:** Rust kernel code, rNVPCe DRAM backend fault injection, Asterinas ktests, fio/QEMU performance scripts.
 
@@ -36,10 +36,10 @@
 - Test: `kernel/src/fs/rnvpc/rnvpce_integrity_tests.rs`
 
 **Interfaces:**
-- Consumes: `try_commit_existing_baseline_redirect_write(...)` and the current authoritative inode record.
+- Consumes: `try_commit_existing_baseline_redirect_write(...)` and the current inode record.
 - Produces: a pure-overwrite commit that publishes redirects at the current inode generation and returns the existing inode reference.
 
-- [x] Add a failing integrity test asserting that a full-page overwrite leaves the authoritative inode generation and reference unchanged and remains readable after recovery.
+- [x] Add a failing integrity test asserting that a full-page overwrite leaves the current inode generation and reference unchanged and remains readable after recovery.
 - [x] Run the focused rNVPCe integrity ktest and verify the generation assertion fails.
 - [x] Detect unchanged root, size, and block count in the existing-baseline fast path; use the current generation for redirect visibility and skip inode publication.
 - [ ] Run the focused test and the complete rNVPCe integrity suite. (Focused test passes; the pre-existing unfiltered suite stalls in an EXT4 composite route test.)

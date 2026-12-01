@@ -4,7 +4,7 @@
 
 **Goal:** Make one foreground-published NV redirect extent entry, with continuous logical pages, NVPage slots, and SSD blocks, the indivisible rTIO migration and reclaim unit.
 
-**Architecture:** The SSD-only extent tree remains authoritative whenever no NV redirect exists. Foreground publication creates one persistent `NvRedirectExtentRecord` and one `Arc<DirtyNvExtentEntry>` for each triple-contiguous range; an entry-level state machine excludes overlapping writers during migration, while reads continue until reclaim removes the redirect and waits for existing NV readers. Completion publishes one `ReclaimWorkItem` per entry, and reclaim clears one redirect record before freeing its contiguous NVPage range.
+**Architecture:** The SSD-only extent tree remains current whenever no NV redirect exists. Foreground publication creates one persistent `NvRedirectExtentRecord` and one `Arc<DirtyNvExtentEntry>` for each triple-contiguous range; an entry-level state machine excludes overlapping writers during migration, while reads continue until reclaim removes the redirect and waits for existing NV readers. Completion publishes one `ReclaimWorkItem` per entry, and reclaim clears one redirect record before freeing its contiguous NVPage range.
 
 **Tech Stack:** Rust 2024, Asterinas kernel/OSTD synchronization, rNVPC persistent objects, EXT4 FAST/FAIR extent tree, rTIO, OSDK ktests, QEMU/KVM, fio, e2fsck.
 
@@ -21,7 +21,7 @@
 - DRAM migration, completion, and reclaim state is not recovered after a crash.
 - No data NVPage `allocation_seq`, per-page logical generation, or expected redirect handle is used by the new path.
 - Persistent metadata objects keep `PersistentObjectRef` and their existing generation checks.
-- SSD authority is durable before the NV mapping or NVPage allocation state is cleared.
+- SSD latest-copy state is durable before the NV mapping or NVPage allocation state is cleared.
 - The free pool cannot observe an NVPage range before its allocation state is durably clear.
 - Non-overlapping entries do not acquire an inode-wide migration or publication lock.
 - Existing dirty worktree changes are preserved; each commit stages only files owned by its task.
@@ -30,7 +30,7 @@
 
 - Reader lookup-to-reclaim race: reads may continue during `Migrating/IoComplete`; `Reclaiming` must reject new NV readers and wait for existing readers before range-record selector clear.
 - Entry split/merge race: the DRAM index must reflect exactly the persistent entries committed by the foreground transaction.
-- Crash between the SSD-authority transition and range-record selector clear: recovery must finish releasing the unreachable NV range, never expose a dangling NV reference.
+- Crash between the SSD-latest-copy state transition and range-record selector clear: recovery must finish releasing the unreachable NV range, never expose a dangling NV reference.
 - Repeated completion/work item: a stale `Arc<DirtyNvExtentEntry>` must stop at `Reclaimed` without touching a reused slot.
 - Batch boundary crossing: a complete entry may exceed the remaining soft budget but must never be partially submitted.
 
@@ -46,7 +46,7 @@
 - Test: `kernel/src/fs/rnvpc/redirect_index.rs`
 
 **Interfaces:**
-- Produces: `NvRedirectExtentRecord { fs_id, inode, logical_start, page_count, nv_slot_start, ssd_block_start, authority }`, `DirtyNvExtentEntry`, `NvExtentEntryState::{Dirty,Migrating,IoComplete,Reclaiming,Reclaimed}`, and `NvExtentEntryLease`.
+- Produces: `NvRedirectExtentRecord { fs_id, inode, logical_start, page_count, nv_slot_start, ssd_block_start, latest-copy state }`, `DirtyNvExtentEntry`, `NvExtentEntryState::{Dirty,Migrating,IoComplete,Reclaiming,Reclaimed}`, and `NvExtentEntryLease`.
 - Produces: `RedirectDirectory::publish_dirty_entry(entry: Arc<DirtyNvExtentEntry>)`, `lookup_dirty_entry(key: PageKey) -> Option<Arc<DirtyNvExtentEntry>>`, `claim_ready_entries(fs_id, page_budget) -> Result<Vec<NvExtentEntryLease>>`, and `complete_entry(lease)`.
 - Removes: `DirtyMigrationExtent`, `IndexedDirtyExtent`, `MigrationExtentLease`, and `build_dirty_migration_extents()`.
 
@@ -62,7 +62,7 @@
 
 - [ ] **Step 3: Implement the entry object and entry-owned ready queue**
 
-  Define the persistent record, its two authority values, and the DRAM fields and state transitions from the spec. Partition ownership is selected once from `(fs_id, inode, logical_start)`; the partition stores the complete entry even when its logical range crosses the old page partition boundary. The ready queue stores entry identities rather than `PageKey` seeds.
+  Define the persistent record, its two latest-copy state values, and the DRAM fields and state transitions from the spec. Partition ownership is selected once from `(fs_id, inode, logical_start)`; the partition stores the complete entry even when its logical range crosses the old page partition boundary. The ready queue stores entry identities rather than `PageKey` seeds.
 
 - [ ] **Step 4: Implement one-owner claim, requeue, and terminal completion**
 
@@ -97,7 +97,7 @@
 - Consumes: `RedirectDirectory::publish_dirty_entry` from Task 1.
 - Produces: `Rnvpc::publish_nv_redirect_extent(entry: NvRedirectExtentPublication) -> Result<Arc<DirtyNvExtentEntry>>`.
 - Produces: `Rnvpc::replace_nv_redirect_extents(old, replacements) -> Result<Vec<Arc<DirtyNvExtentEntry>>>` for split, merge, overwrite, truncate, and hole-punch updates.
-- Produces: `PersistEngine::publish_redirect_extent(record)` and generation-free authority-transition/selector-clear operations for one range record.
+- Produces: `PersistEngine::publish_redirect_extent(record)` and generation-free latest-copy state-transition/selector-clear operations for one range record.
 
 - [ ] **Step 1: Write failing foreground identity tests**
 
@@ -218,7 +218,7 @@
 
 - [ ] **Step 5: Implement range reclaim with soft-update ordering**
 
-  Transition `IoComplete -> Reclaiming`, stop new NV readers, persistently change the one `NvRedirectExtentRecord` from `NvAuthoritative` to `SsdAuthoritativePendingFree`, wait for existing NV readers, clear that record's selector with one fence, update the range-owned DRAM allocation state, publish one free range, account capacity once, wake waiters once, then set `Reclaimed`. No per-page expected-handle validation, per-page selector clear, or extent-tree publication is allowed. There is no separate persistent NVPage allocation bitmap.
+  Transition `IoComplete -> Reclaiming`, stop new NV readers, persistently change the one `NvRedirectExtentRecord` from `LatestOnNv` to `LatestOnSsdPendingFree`, wait for existing NV readers, clear that record's selector with one fence, update the range-owned DRAM allocation state, publish one free range, account capacity once, wake waiters once, then set `Reclaimed`. No per-page expected-handle validation, per-page selector clear, or extent-tree publication is allowed. There is no separate persistent NVPage allocation bitmap.
 
 - [ ] **Step 6: Run pipeline, crash-cut, sync, and unmount tests**
 
@@ -249,14 +249,14 @@
 - Test: `kernel/src/fs/rnvpc/tests.rs`
 
 **Interfaces:**
-- Consumes: the compact `NvRedirectExtentRecord` and authority states introduced by Task 1.
+- Consumes: the compact `NvRedirectExtentRecord` and latest-copy values introduced by Task 1.
 - Produces: slot-only data references and a recovery path that no longer selects per-page generations.
 - Changes: recovered rNVPCe data is reconstructed directly from non-overlapping redirect extent records, not selected from per-page descriptor generations.
 - Preserves: `PersistentObjectRef` and generation validation for metadata objects and the rNVPC WAL path.
 
 - [ ] **Step 1: Write failing generation-free data tests**
 
-  Add scenarios for one compact record per entry, one recovered dirty item per NV-authoritative record, pending-free recovery, triple-continuity validation, unreachable-slot reclamation, overlapping-record rejection, and stale-completion isolation under one `rnvpce_data_slot_recovery` ktest.
+  Add scenarios for one compact record per entry, one recovered dirty item per NV-latest record, pending-free recovery, triple-continuity validation, unreachable-slot reclamation, overlapping-record rejection, and stale-completion isolation under one `rnvpce_data_slot_recovery` ktest.
 
 - [ ] **Step 2: Run tests and confirm data recovery still depends on allocation sequence**
 
@@ -270,7 +270,7 @@
 
 - [ ] **Step 4: Simplify rNVPCe data recovery**
 
-  Scan `NvRedirectExtentRecord` selectors and validate each triple-contiguous range once. Reconstruct one `DirtyNvExtentEntry` for `NvAuthoritative`; complete range release for `SsdAuthoritativePendingFree`. Treat overlapping logical ranges, overlapping NV slots, SSD baseline mismatch, or out-of-range lengths as corruption; do not choose a winner by generation. Unreferenced initialized data slots are reclaimed as leaks.
+  Scan `NvRedirectExtentRecord` selectors and validate each triple-contiguous range once. Reconstruct one `DirtyNvExtentEntry` for `LatestOnNv`; complete range release for `LatestOnSsdPendingFree`. Treat overlapping logical ranges, overlapping NV slots, SSD baseline mismatch, or out-of-range lengths as corruption; do not choose a winner by generation. Unreferenced initialized data slots are reclaimed as leaks.
 
 - [ ] **Step 5: Remove data migration flags and sequence-dependent APIs**
 
@@ -306,7 +306,7 @@
 
 - [ ] **Step 1: Add disabled-by-default entry-level counters**
 
-  Count candidate entry visits, entry claims, entry reader waits, BIOs, completion work items, authority transitions, range-record selector clears, freed ranges, per-page descriptor reads, and per-page object-lock acquisitions. The last two must be zero in normal migration/completion/reclaim.
+  Count candidate entry visits, entry claims, entry reader waits, BIOs, completion work items, latest-copy state transitions, range-record selector clears, freed ranges, per-page descriptor reads, and per-page object-lock acquisitions. The last two must be zero in normal migration/completion/reclaim.
 
 - [ ] **Step 2: Run static and kernel verification**
 
@@ -322,11 +322,11 @@
 
 - [ ] **Step 3: Run the crash-cut matrix**
 
-  Inject crashes after the `SsdAuthoritativePendingFree` transition, range-record selector clear, DRAM free-range publication, new-slot initialization, and new-entry publication. After each image, remount and verify file bytes, unique slot ownership, absence of dangling NV references, and recoverability of leaked slots.
+  Inject crashes after the `LatestOnSsdPendingFree` transition, range-record selector clear, DRAM free-range publication, new-slot initialization, and new-entry publication. After each image, remount and verify file bytes, unique slot ownership, absence of dangling NV references, and recoverability of leaked slots.
 
 - [ ] **Step 4: Run the diagnostic call-count experiment**
 
-  Use 2 GiB data, a 128 MiB pool, 4 KiB random write and 128 KiB sequential write at jobs 1 and 16. For each 32-page sequential entry, require one entry claim, one work item, one authority transition, one range-record selector clear, and one freed range; require zero per-page identity validations.
+  Use 2 GiB data, a 128 MiB pool, 4 KiB random write and 128 KiB sequential write at jobs 1 and 16. For each 32-page sequential entry, require one entry claim, one work item, one latest-copy state transition, one range-record selector clear, and one freed range; require zero per-page identity validations.
 
 - [ ] **Step 5: Run uninstrumented performance validation**
 

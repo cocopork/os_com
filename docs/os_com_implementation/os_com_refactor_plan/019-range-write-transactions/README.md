@@ -10,7 +10,7 @@ repeats extent routing, redirect lookup, version reservation, slot locking, and
 runtime-index publication for 32 `PageKey` values before publishing one
 `NvRedirectExtentRecord`.
 
-The redesign makes the NV redirect extent entry the minimum authority,
+The redesign makes the NV redirect extent entry the minimum unit of latest-copy selection,
 transaction, concurrency, migration, and reclaim unit. `PageKey` remains a
 coordinate used to locate an entry; it is no longer an independently versioned
 Native redirect transaction.
@@ -49,7 +49,7 @@ one redirect entry, and one entry-level publication transaction.
 
 ## 3.1 Open redirect extent follow-on
 
-The first write persists one recovery-authoritative `NvRedirectExtentRecord`.
+The first write persists one recovery-current `NvRedirectExtentRecord`.
 Its DRAM `DirtyNvExtentEntry` remains open while it is dirty and shorter than
 128 pages. A later adjacent overwrite may append to that same object when the
 logical page, exact next NV slot, and SSD block are all contiguous and no
@@ -68,7 +68,7 @@ reclaims as a leak. A crash after step 3 recovers the complete extended range.
 The runtime open-entry cursor, extension ownership, and cached route remain
 DRAM-only.
 
-For a pure overwrite, redirect visibility uses the current authoritative inode
+For a pure overwrite, redirect visibility uses the current inode
 generation. If extent root, file size, and block count are unchanged, the
 transaction returns the existing inode reference rather than persisting an
 identical inode record. EOF growth and allocation still publish a new inode
@@ -164,7 +164,7 @@ them.
 The foreground path uses the following phases:
 
 ```text
-F0  Snapshot inode authority and range-route SSD/redirect mappings.
+F0  Snapshot the inode latest-copy record and range-route SSD/redirect mappings.
 F1  Reserve the exact number of new NV slots outside publication/entry locks.
 F2  Acquire the inode publication right once and entry writer references in
     logical order; validate the inode generation and entry Arc identities.
@@ -200,13 +200,13 @@ For new redirect entries:
 
 | Crash point | Recoverable interpretation |
 | --- | --- |
-| Before F5 fence | Old mapping remains authoritative; uncommitted slots are staging leaks and are reclaimed by recovery. |
+| Before F5 fence | Old mapping remains current; uncommitted slots are staging leaks and are reclaimed by recovery. |
 | After F5, before a selector is durable | Initialized data/record is unreachable and reclaimable. |
 | Between selector publications | Every durable selector names one complete entry; the unreturned write may have a valid prefix. |
-| After F6, before F7 | Entries remain lookup-invisible; recovery ignores selectors newer than the authoritative inode generation. |
+| After F6, before F7 | Entries remain lookup-invisible; recovery ignores selectors newer than the current inode generation. |
 | F7 fails and selector rollback succeeds | Selectors are durably cleared before DRAM owners and NV slots are released; the same generation may be retried. |
 | F7 fails and rollback becomes uncertain | The pool enters fail-stop mode and rejects reads, writes, migration claims, and reclaim until recovery. |
-| After F7 | Recovery accepts the complete NV-authoritative entries; F8 only exposes them to the running kernel. |
+| After F7 | Recovery accepts the complete NV-current entries; F8 only exposes them to the running kernel. |
 
 The soft-update ordering is therefore data/record before selector, and selector
 before inode reachability. A successful return requires both fences and any
@@ -217,7 +217,7 @@ word becomes `visibility_generation`. An overwrite wholly below the committed
 EOF uses the currently committed inode generation. A first allocation or file
 extension uses the target inode generation and is split at the old EOF. Recovery
 accepts a redirect record only when its visibility generation is not newer than
-the authoritative inode generation. This prevents F6--F8 crashes from exposing
+the current inode generation. This prevents F6--F8 crashes from exposing
 an extension that the inode never published.
 
 All volatile insertion storage is reserved before F5. Code after a durable F6
@@ -238,7 +238,7 @@ above. If durability is uncertain, the pool is latched for recovery instead of
 guessing which selectors reached NVM.
 
 The on-media pool version is 9. Recovery durably clears selectors whose
-`visibility_generation` is newer than the authoritative inode generation
+`visibility_generation` is newer than the current inode generation
 before returning their slot ranges to the allocator. Generation zero is
 reserved for the legacy per-page redirect compatibility API; Native records
 always use a nonzero inode visibility generation and recover only as range
@@ -248,7 +248,7 @@ Plan 018's reclaim ordering remains unchanged:
 
 ```text
 SSD device flush
-  -> entry authority = SsdAuthoritativePendingFree; persist
+  -> entry latest-copy location = LatestOnSsdPendingFree; persist
   -> exclude/wait readers
   -> clear the entry head selector; persist and fence
   -> return the complete NV slot range
@@ -294,7 +294,7 @@ has been cleared and all entry readers have exited.
 
 Persistent metadata frames, rNVPC WAL data, and compatibility test APIs retain
 their existing per-slot object records. The Native hot path must not mirror a
-range back into 32 authoritative per-slot identities.
+range back into 32 current per-slot identities.
 
 The implemented Native reservation path charges capacity and allocates slots
 as ranges without initializing per-slot `ObjectRecord` values. One persistent
@@ -351,12 +351,12 @@ Correctness tests must prove:
 - `frame.rs` owns Native capacity and slots by range; `frame/redirect.rs`
   publishes and reclaims one range identity.
 - `recover.rs` rebuilds reachable range owners and removes selectors that are
-  newer than the authoritative inode.
+  newer than the current inode.
 - `rnvpce_integrity_tests.rs` covers selector crash boundaries, stale
   generations, range reuse, large-write chunking, and short-copy allocation
   cleanup.
 9. F6--F8 crashes do not expose a redirect whose visibility generation is newer
-   than the authoritative inode generation.
+   than the current inode generation.
 
 Selector-boundary tests use a counted test-only fault specification rather than
 one enum trigger:
@@ -393,7 +393,7 @@ migration while readers continue to use the old committed prefix. If exact
 reservation or extension ownership fails, the write publishes an independent
 entry through the existing path.
 
-Pure overwrites also reuse the authoritative inode record and generation when
+Pure overwrites also reuse the current inode record and generation when
 the extent root, file size, and block count are unchanged. Recovery tests cover
 both sides of the redirect header commit boundary. Five 1-job runs on the real
 NVMe device increased 4 KiB sequential overwrite from 183.69 MiB/s to a

@@ -232,7 +232,7 @@ The smoke used a disposable image, not `/dev/sda3` or `/dev/nvme1n1p1`. Its mode
 ### Superseded rNVPCe Batch-Publication Validation
 
 - These results validate the currently implemented legacy batch-publication prototype, not the accepted final rNVPCe design.
-- Publication-fault, unpublished-object cleanup, rollback visibility, and selected-authority tests passed and remain useful as historical regression evidence while the implementation is replaced.
+- Publication-fault, unpublished-object cleanup, rollback visibility, and selected-latest-copy tests passed and remain useful as historical regression evidence while the implementation is replaced.
 - Image-backed 4 MiB random-4-KiB orderless fio smoke: PASS with `FIO_EXIT_STATUS: 0`, drain completion, and `ASTER_BASELINE_COMPLETE`.
 - Final-model validation must cover fixed-inode recovery roots, crash-consistent prefixes, pending-mutation repair, root-traced leak reclamation, and repeated-recovery idempotence.
 
@@ -267,7 +267,7 @@ The active `rnvpce-soft-update` branch replaces the comparison object's WAL/B-li
 | --- | --- | --- |
 | Asynchronous rTIO completion context | Complete | `307f34b75` |
 | Final-form persistent metadata and fixed inode roots | Complete | Typed records use stable `(slot, allocation_seq)` references; fixed inode records are updated in place and are the only recovery roots. |
-| Authoritative NV metadata and local soft updates | Complete | Extent nodes are updated locally in place; repair images plus `PendingExtentMutation` make split/rewrite/root-growth cuts recoverable. |
+| Current NV metadata and local soft updates | Complete | Extent nodes are updated locally in place; repair images plus `PendingExtentMutation` make split/rewrite/root-growth cuts recoverable. |
 | Durable VFS write path | Complete | rNVPCe reads and writes bypass PageCache data, copy directly between userspace/SSD and NVPages, and return only after the soft-update prefix is durable. |
 | Recovery and leak reclamation | Complete | Recovery repairs pending mutations before exposure, validates exact root-reachable references, reclaims incomplete prefixes, and is idempotent across repeated modeled restarts. |
 | rTIO migration mechanism | Implemented, runtime gate pending | Global dirty-NVPage queue; 8-byte reverse locator; migration-time SSD allocation; asynchronous merged BIO submission; IRQ enqueue plus process-context completion; old inode-scanning `rtio.rs` removed. |

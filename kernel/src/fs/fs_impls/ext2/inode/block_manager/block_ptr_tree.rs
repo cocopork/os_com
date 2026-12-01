@@ -880,7 +880,7 @@ impl BlockPtrTree {
 /// `PageCacheBackend`. Both need to look up or allocate blocks, but `Inode`
 /// also drives `PageCacheBackend` operations. Giving both sides access to this
 /// struct instead of routing everything through the `InodeInner` lock avoids a
-/// deadlock. The struct is the authoritative in-memory state and is written
+/// deadlock. The struct is the current in-memory state and is written
 /// back to the inode on sync.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::fs::fs_impls::ext2::inode) struct RawBlockPtrs {

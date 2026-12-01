@@ -4,7 +4,7 @@
 
 **Goal:** Replace rNVPCe's mixed SSD/NV extent residency with persistent per-page descriptor redirects plus a rebuildable DRAM contiguous-page-range index, so ordinary overwrites and migration completion do not read or modify extent leaves.
 
-**Architecture:** The confirmed NVM extent tree remains the SSD baseline; the selected descriptor with the greatest logical version is the authority for a newer NVPage. A 64-shard `RedirectDirectory` provides exact PageKey lookup, pending version reservations, dirty contiguous-page-range selection, and exact-version removal, while a volatile baseline range-generation tracker detects true SSD mapping changes. Foreground writes, rTIO claim, and completion use descriptor handles and short shard critical sections; FAST/FAIR remains only for structural SSD baseline changes.
+**Architecture:** The confirmed NVM extent tree remains the SSD baseline; the selected descriptor with the greatest logical version is the latest-copy state for a newer NVPage. A 64-shard `RedirectDirectory` provides exact PageKey lookup, pending version reservations, dirty contiguous-page-range selection, and exact-version removal, while a volatile baseline range-generation tracker detects true SSD mapping changes. Foreground writes, rTIO claim, and completion use descriptor handles and short shard critical sections; FAST/FAIR remains only for structural SSD baseline changes.
 
 **Tech Stack:** Rust `no_std`, Asterinas kernel, rNVPCe descriptors and FAST/FAIR extent metadata, EXT4, OSDK/QEMU ktests, fio.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - This change applies only to rNVPCe; the rNVPC WAL protocol is unchanged.
-- A selected descriptor in `NvDirty`, `NvWriteback`, or `NvReclaimable` remains authoritative until its selector is durably cleared.
+- A selected descriptor in `NvDirty`, `NvWriteback`, or `NvReclaimable` remains current until its selector is durably cleared.
 - `allocation_seq` prevents physical-slot ABA; `logical_version` orders values of one `PageKey`; equal selected versions are corruption and overflow rejects publication.
 - Ordinary overwrite of an existing SSD baseline must not mutate, split, or republish the extent tree.
 - No redirect shard lock may be held during NVM persistence, SSD allocation, BIO submission, device flush, or extent-tree mutation.
@@ -48,7 +48,7 @@
 - Modify `kernel/src/fs/rnvpc/{tests.rs,rnvpce_integrity_tests.rs,persistent_tests.rs}` and `kernel/src/fs/fs_impls/ext4/nv_tests.rs`: unit, crash-boundary, concurrency, and end-to-end regression coverage.
 - Modify `kernel/src/fs/rnvpc/{metadata.rs,extent_target.rs,layout.rs}` only in the final cleanup task: reject/remove NV data targets and bump the image version.
 
-### Task 1: Make Descriptor Recovery Select the Authoritative Logical Version
+### Task 1: Make Descriptor Recovery Select the Current Logical Version
 
 **Files:**
 - Modify: `kernel/src/fs/rnvpc/recover.rs`
@@ -63,7 +63,7 @@
 
 - [ ] **Step 1: Write failing recovery tests**
 
-  Add `rnvpce_recovery_selects_highest_data_version_independent_of_slot_order`, `rnvpce_recovery_rejects_equal_data_versions`, `rnvpce_recovery_keeps_all_redirect_states_authoritative`, and `rnvpce_recovery_cleanup_is_idempotent`. Assert that reversed physical slot order still selects the highest `recovery_id`, a tie returns `EUCLEAN`, all three NV lifecycle states rebuild, and a second recovery produces the same selected map and free-slot count.
+  Add `rnvpce_recovery_selects_highest_data_version_independent_of_slot_order`, `rnvpce_recovery_rejects_equal_data_versions`, `rnvpce_recovery_keeps_all_redirect_states_current`, and `rnvpce_recovery_cleanup_is_idempotent`. Assert that reversed physical slot order still selects the highest `recovery_id`, a tie returns `EUCLEAN`, all three NV lifecycle states rebuild, and a second recovery produces the same selected map and free-slot count.
 
 - [ ] **Step 2: Run the focused tests and confirm the old physical-order insertion fails**
 
@@ -77,7 +77,7 @@
 
 - [ ] **Step 4: Reconcile obsolete generations only after selected descriptors are installed**
 
-  Update `recover::reconcile` so selected data descriptors are live independently of NV extent entries, while lower versions are reclaimed only after authoritative lookup and pin state are rebuilt. Keep legacy extent traversal as a cross-check during this staged task.
+  Update `recover::reconcile` so selected data descriptors are live independently of NV extent entries, while lower versions are reclaimed only after current lookup and pin state are rebuilt. Keep legacy extent traversal as a cross-check during this staged task.
 
 - [ ] **Step 5: Run focused recovery tests and ktest typecheck**
 
@@ -91,7 +91,7 @@
 
   ```bash
   git add kernel/src/fs/rnvpc/recover.rs kernel/src/fs/rnvpc/frame.rs kernel/src/fs/rnvpc/index.rs kernel/src/fs/rnvpc/persistent_tests.rs kernel/src/fs/rnvpc/rnvpce_integrity_tests.rs
-  git commit -m "fix(rnvpce): select authoritative descriptor versions"
+  git commit -m "fix(rnvpce): select current descriptor versions"
   ```
 
 ### Task 2: Add the Sharded Redirect Directory and Pending Version Reservations
@@ -326,7 +326,7 @@
 
 - [ ] **Step 5: Implement changed-baseline slow handling**
 
-  On token mismatch, resolve only the affected current SSD baseline range. Clear a submitted redirect only if the current baseline still maps its exact migration target; otherwise restore it to `NvDirty` and requeue it. A newer redirect always remains authoritative.
+  On token mismatch, resolve only the affected current SSD baseline range. Clear a submitted redirect only if the current baseline still maps its exact migration target; otherwise restore it to `NvDirty` and requeue it. A newer redirect always remains current.
 
 - [ ] **Step 6: Keep structural completion ordering unchanged and explicit**
 
@@ -334,7 +334,7 @@
 
 - [ ] **Step 7: Add structural-operation crash regression tests**
 
-  Add `rnvpce_hole_write_crash_preserves_one_authority`, `rnvpce_delalloc_baseline_publish_crash_preserves_one_authority`, `rnvpce_unwritten_conversion_crash_preserves_one_authority`, and retained-serialized-path tests for truncate and hole punch. Inject faults before/after migration-target persistence, device-flush acknowledgement, baseline publication, credit release, and redirect clearing; assert recovery exposes either the selected redirect or a confirmed SSD baseline and never a dangling mapping.
+  Add `rnvpce_hole_write_crash_preserves_one_latest-copy state`, `rnvpce_delalloc_baseline_publish_crash_preserves_one_latest-copy state`, `rnvpce_unwritten_conversion_crash_preserves_one_latest-copy state`, and retained-serialized-path tests for truncate and hole punch. Inject faults before/after migration-target persistence, device-flush acknowledgement, baseline publication, credit release, and redirect clearing; assert recovery exposes either the selected redirect or a confirmed SSD baseline and never a dangling mapping.
 
 - [ ] **Step 8: Run completion, crash, and full rNVPCe tests**
 
@@ -372,7 +372,7 @@
 - [x] Allocate and persist SSD targets before foreground redirect publication;
   roll back every private range if allocation or bitmap publication fails.
 - [x] Publish one baseline extent per contiguous allocation range while keeping
-  redirect-first reads authoritative until device flush and exact clear.
+  redirect-first reads current until device flush and exact clear.
 - [x] Prove migration/completion performs zero structural baseline mutations
   for a new foreground write.
 - [x] Update fragmented-allocation, failed-flush, and allocation-durability

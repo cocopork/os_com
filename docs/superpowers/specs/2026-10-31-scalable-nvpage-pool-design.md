@@ -17,7 +17,7 @@ The selected architecture uses fixed allocation domains and CPU-local domain
 selection. A CPU normally allocates from its home domain and searches other
 domains only when the home domain cannot satisfy the request. A small CPU-local
 free-range cache is an optional later optimization, not the source of
-allocation authority and not a permanent partition of the pool.
+allocation latest-copy state and not a permanent partition of the pool.
 
 ## Evidence and Scope
 
@@ -27,7 +27,7 @@ contiguous range, removes the selected IDs, and initializes every selected
 slot before releasing the lock. Reclamation also takes `state` and
 `allocation` while returning pages. `RnvpcExtend` redirect publication and
 reclaim still update the legacy global `PoolState` index per page even though
-`RedirectDirectory` is the `RnvpcExtend` logical-to-NV authority.
+`RedirectDirectory` is the `RnvpcExtend` logical-to-NV latest-copy state.
 
 The measured 128 KiB sequential overwrite workload degrades more severely at
 16 jobs than first-write, even though overwrite avoids most new SSD allocation.
@@ -60,7 +60,7 @@ comparative experiment.
 - permanently assigning a private NVPage pool to each CPU;
 - changing the persistent NVPage format solely to encode CPU ownership;
 - changing rNVPC WAL semantics or removing the legacy index from modes that
-  still use it as their logical lookup authority;
+  still use it as their logical lookup latest-copy state;
 - allowing a CPU-local cache to retain an unbounded fraction of the pool;
 - persisting allocator search trees, per-CPU cursors, or allocation-domain
   locks;
@@ -125,7 +125,7 @@ under the selected domain lock. A stale positive summary causes one failed
 attempt. A negative summary may skip a domain only during the first selection
 pass; it cannot justify `ENOSPC` or a fragmented-range result. Before final
 failure, the allocator samples every domain's mutation generation, performs an
-authoritative pass that locks each domain in turn and checks its free-range
+current pass that locks each domain in turn and checks its free-range
 index without consulting summaries, and samples all generations again. Any
 change causes a retry/`EAGAIN`, not `ENOSPC`. This avoids a shared mutation
 counter on the normal path. Summary and generation updates after
@@ -206,11 +206,11 @@ For a request of `N` contiguous slots:
 2. Read the current CPU's hint. Try its last successful domain, then its home
    domain.
 3. Skip a domain when `longest_free_range < N` or `free_pages < N`.
-4. Lock one eligible domain, recheck its authoritative index, allocate one
+4. Lock one eligible domain, recheck its current index, allocate one
    exact contiguous range, update summaries, and release the lock.
 5. If the local choices fail, search other domains from a rotating fallback
    cursor. No attempt holds two domain locks simultaneously.
-6. If the summary-guided pass fails, perform the authoritative no-summary pass
+6. If the summary-guided pass fails, perform the current no-summary pass
    described above. A concurrent domain generation change returns retry rather
    than a false capacity failure.
 7. If no single domain can satisfy `N`, return a split allocation only when the
@@ -236,7 +236,7 @@ correctness.
 ### `RnvpcExtend` Redirect Publication
 
 In `RnvpcMode::RnvpcExtend`, `RedirectDirectory` and the persistent redirect
-extent entry are the logical-to-NV authority. `Rnvpc` itself does not own or
+extent entry are the logical-to-NV latest-copy state. `Rnvpc` itself does not own or
 know the mounted filesystem mode, so low-level methods such as
 `transition_data_page()` must not branch on a nonexistent pool mode. The
 filesystem's `RnvpcExtend` call boundary instead uses explicit redirect APIs
@@ -269,7 +269,7 @@ Reclamation operates on a contiguous NV redirect extent entry:
    reuse admission for the complete runtime slot range.
 2. Wait without a spinlock for active per-page readers to leave, then mark all
    page records reclaiming/persisting through ascending slot guards.
-3. Release those guards and persistently remove or redirect the authoritative
+3. Release those guards and persistently remove or redirect the current
    logical reference. Clear persistent slot descriptors in the required
    soft-update order.
 4. Reacquire the entry and slot guards, compare the expected identity/lease,
@@ -372,7 +372,7 @@ under the redirect/range lock: acquire the semantic lease, close admission,
   snapshot identity, then release the lock
 without spinlocks: wait for existing readers
 under ascending per-page access guards: mark reclaiming/persisting, then unlock
-without spinlocks: persist reference/authority removal
+without spinlocks: persist reference/latest-copy state removal
 under the redirect/range lock: compare identity and lease, commit volatile
   removal, then release the lock
 under ascending per-page access guards: validate zero pins and retire records
@@ -395,7 +395,7 @@ CPU-local caches, and locks, is lost. NVDIMM contents survive. This design does
 not model NVDIMM media failure or SSD firmware behavior beyond the existing
 flush and persistence-barrier semantics.
 
-Persistent redirect entries and persistent object records remain authoritative;
+Persistent redirect entries and persistent object records remain current;
 allocation domains are derived state. Recovery:
 
 1. validates persistent object and redirect records using the existing mode's
@@ -523,4 +523,4 @@ minimum useful domain size.
 A cache would hide some acquisitions of the current global lock but would not
 remove `free_ids` sorting, global `PoolState` updates, or batch reclaim
 serialization. It can also retain a large fraction of a small pool. It is a
-measured Phase 4 optimization after the authoritative allocator is partitioned.
+measured Phase 4 optimization after the current allocator is partitioned.

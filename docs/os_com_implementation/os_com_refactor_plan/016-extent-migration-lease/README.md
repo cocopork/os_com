@@ -72,11 +72,11 @@ leaf guard，绝不在持有 leaf guard 时重新取得 publication。前台不�
 
 ## 5. Soft-update 与崩溃语义
 
-lease、freeze 和 `InFlight` 是 DRAM 协调状态，不是新的持久化权威状态：
+lease、freeze 和 `InFlight` 是 DRAM 协调状态，不是新的持久化最新副本状态：
 
-- SSD target 发布前掉电，NVM extent 仍为权威副本；恢复后重新选择整段迁移。
+- SSD target 发布前掉电，NVM extent 仍指向最新副本；恢复后重新选择整段迁移。
 - data、EXT4 metadata 和设备 flush 完成后，在 leaf guard 下原子持久化 8B SSD target；此后
-  SSD extent 成为权威副本。
+  SSD extent 成为最新副本。
 - target 发布后、NV descriptor 回收前掉电，只会遗留可恢复的 NV 副本；恢复按 SSD forward
   edge 回收它。
 - 未完成的 DRAM lease 在重启后自然消失，不要求持久化 migration transaction。
@@ -98,10 +98,10 @@ lease、freeze 和 `InFlight` 是 DRAM 协调状态，不是新的持久化权�
 ## 7. 已知未完成项：SSD 碎片化
 
 015 协议要求一个多页 NV extent 的 SSD targets 物理连续，才能用一次 8B target store 完成
-权威切换。现有碎片化集成场景只剩隔块空闲空间，因而得到不连续 targets；直接把整个 leaf
+最新副本位置切换。现有碎片化集成场景只剩隔块空闲空间，因而得到不连续 targets；直接把整个 leaf
 重写一遍会重新引入 repair-image 开销，而且不能证明 cache-line 级掉电一致性，本实现拒绝用
 该办法掩盖问题。
 
 后续需要单独设计“迁移前 NV extent 持久化 split”或等价的 FAST/FAIR 状态机：先把一个 NV
 extent 安全拆成与 SSD 连续 runs 对应的多个 NV entries，再各自执行 8B target 发布。在该协议
-完成前，碎片化 targets 返回 `EAGAIN`，不修改权威 NVM extent，也不回收 NVPages。
+完成前，碎片化 targets 返回 `EAGAIN`，不修改指向最新副本的 NVM extent，也不回收 NVPages。

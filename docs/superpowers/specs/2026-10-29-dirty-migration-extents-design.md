@@ -9,7 +9,7 @@ Status: Implemented and measured on 2026-10-29.
 rTIO must select and migrate dirty NVPages without scanning every dirty page,
 globally sorting candidates, or repeatedly acquiring page-level locks.  The
 selection unit is a **dirty migration extent** (脏迁移区段): a currently
-logical-contiguous and NVPage-physical-contiguous range of authoritative dirty
+logical-contiguous and NVPage-physical-contiguous range of current dirty
 pages.
 
 For example, if the confirmed SSD baseline is `[0, 8)` and pages `[2, 5)` are
@@ -23,12 +23,12 @@ structural invariant, not merely an I/O batching hint.
 
 1. One extent contains 1 through 128 pages.
 2. Its pages have the same filesystem and inode, consecutive logical page
-   numbers, consecutive NVPage slots, compatible dirty authority state, and
+   numbers, consecutive NVPage slots, compatible dirty latest-copy state, and
    belong to one index partition.
 3. A 129-page compatible range is represented as at least two extents.  Local
    merge and split operations must never create a longer extent.
 4. The foreground first-write transaction publishes the SSD baseline before
-   returning, but the persistent per-page descriptor remains the data authority
+   returning, but the persistent per-page descriptor remains the data latest-copy state
    until SSD I/O completes and that exact descriptor generation is cleared.
 5. Candidate claim and SSD I/O state are DRAM-only.  Selection must not persist
    `NvDirty -> NvWriteback` for every page.
@@ -37,7 +37,7 @@ structural invariant, not merely an I/O batching hint.
 7. No index-partition spin lock, inode lock, or NV allocator lock may be held
    while waiting for SSD I/O, capacity, or migration completion.
 8. Recovery does not resume DRAM migration tickets.  It rebuilds the dirty
-   extent index from authoritative selected descriptors and migrates them
+   extent index from current selected descriptors and migrates them
    again; repeated SSD writes must therefore be idempotent.
 
 ## 3. Runtime Model
@@ -143,7 +143,7 @@ requeue it.
 
 An allocation group may participate in only one migration transaction at a
 time.  Target allocation first acquires group ownership, then modifies the
-NVM-authoritative group allocation metadata.  If no suitable group is
+NVM-latest group allocation metadata.  If no suitable group is
 available, retain the extent ID in a deferred ready queue and wake it when a
 group is released; do not repeatedly rediscover or persist the same pages.
 
@@ -177,14 +177,14 @@ Parallel reclaim remains compatible with plan 017: completion may mark exact
 NVPages reclaimable, while foreground allocators reclaim clean pages through
 per-CPU caches.  The migration lease is released and waiters are notified only
 after no new foreground write can mistake the old ticket for the current
-authority.
+latest-copy state.
 
 On BIO, flush, validation, or publication failure, persistent descriptors stay
-authoritative.  Release target allocations as allowed by the allocation
+current.  Release target allocations as allowed by the allocation
 protocol, drop the lease, locally reconstruct the extent, and requeue it.
 
 On crash, SSD data or metadata written by an incomplete ticket is not
-authoritative.  Recovery trusts NVM descriptors, rebuilds the index, and
+current.  Recovery trusts NVM descriptors, rebuilds the index, and
 repeats migration.  Leaked SSD allocation is recoverable background cleanup,
 not visible file data.
 
@@ -205,8 +205,8 @@ not visible file data.
   routing or reverse lookup.
 - Crash tests at foreground baseline publication, claim, BIO, flush, and
   descriptor clear
-  always recover either the old SSD baseline plus NV authority or the fully
-  published SSD result, never a dangling authoritative SSD reference.
+  always recover either the old SSD baseline plus NV latest-copy state or the fully
+  published SSD result, never a dangling current SSD reference.
 
 ## 9. Non-Goals
 

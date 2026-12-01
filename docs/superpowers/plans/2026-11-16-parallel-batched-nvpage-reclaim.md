@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Preserve the orderless migration authority protocol and on-NVM redirect entry format.
+- Preserve the orderless migration latest-copy transition protocol and on-NVM redirect entry format.
 - Never split one redirect extent entry across reclaim executors.
 - Do not reintroduce per-page allocation generation or per-page tree validation.
 - Do not hold allocation-domain or redirect-index spinlocks across persistence operations.
@@ -76,7 +76,7 @@
 - Produces: `Rnvpc::reclaim_nv_entries(&[NvExtentEntryLease]) -> Result<usize>` and batched persistence helpers.
 - Consumes: Task 2 grouped owner removal and allocator-domain grouped free operations.
 
-- [x] **Step 1: Add failing tests** for one barrier per authority phase, batch capacity release, legacy fallback, and a fault between authority phases.
+- [x] **Step 1: Add failing tests** for one barrier per latest-copy state phase, batch capacity release, legacy fallback, and a fault between latest-copy state phases.
 - [x] **Step 2: Run focused integrity tests** and verify failure before implementation.
 - [x] **Step 3: Implement two-phase native batch persistence and grouped runtime cleanup.**
 - [x] **Step 4: Keep `reclaim_nv_entry` as a one-entry wrapper and preserve legacy fallback.**

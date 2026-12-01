@@ -13,7 +13,7 @@ to the `os_com` Asterinas EXT4 implementation. It records the project contract
 and links to implementation evidence; it does not duplicate mutable progress or
 turn historical notes into current claims.
 
-The four root authorities divide responsibility deliberately:
+The four root latest copies divide responsibility deliberately:
 
 - [`STATUS.md`](STATUS.md) preserves the pre-crash implementation and validation status; current rebuild experiments are in `../experiments/reports/`.
 - [`EXPERIMENTS.md`](EXPERIMENTS.md) records the acceptance boundary for performance evidence.
@@ -29,7 +29,7 @@ The four root authorities divide responsibility deliberately:
 | Accepted performance conclusion and CSV | [`EXPERIMENTS.md`](EXPERIMENTS.md) (1 link; no experiment is currently accepted, so no CSV is presented here) |
 | Experiment acceptance, diagnostic material, and pending matrix | [`EXPERIMENTS.md`](EXPERIMENTS.md) (1 link) |
 | Verified correctness, performance, and methodology rules | [`LESSONS.md`](LESSONS.md) |
-| AchillesFS authoritative data model, persistence, recovery, and invariants | [`rNVPC-rTIO/design.md`](rNVPC-rTIO/design.md) (1 link) |
+| AchillesFS current data model, persistence, recovery, and invariants | [`rNVPC-rTIO/design.md`](rNVPC-rTIO/design.md) (1 link) |
 | Approved rNVPC persistent-WAL foreground-checkpoint specification | [`rNVPC-rTIO/rnvpc-foreground-checkpoint-design.md`](rNVPC-rTIO/rnvpc-foreground-checkpoint-design.md) |
 | AchillesFS implementation work table | [`rNVPC-rTIO/implementation.md`](rNVPC-rTIO/implementation.md) |
 | EXT4 refactor work table | [`os_com_refactor_plan/README.md`](os_com_refactor_plan/README.md) |
@@ -99,6 +99,6 @@ rules are in [`EXPERIMENTS.md`](EXPERIMENTS.md).
 
 Historical handoffs, rejected approaches with lasting diagnostic value, and
 superseded design material live below `archive/`. Archive documents begin with
-an `Archived:` banner and are not current authorities. The historical handoff
+an `Archived:` banner and are not current latest copies. The historical handoff
 for the five-profile transition is
 [`archive/debugging/2026-09-24-session-handoff.md`](archive/debugging/2026-09-24-session-handoff.md).

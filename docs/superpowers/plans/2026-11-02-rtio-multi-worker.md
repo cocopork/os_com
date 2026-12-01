@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - The first version parallelizes only rNVPCe (`RnvpcExtend`) migration; rNVPC WAL remains single-worker.
-- Persistent formats, authority ordering, crash recovery, and the orderless migration protocol do not change.
+- Persistent formats, latest-copy transition ordering, crash recovery, and the orderless migration protocol do not change.
 - Foreground writes never acquire a filesystem-wide migration gate.
 - No device I/O or wait occurs while holding a redirect-index spinlock, inode lock, extent-tree lock, allocation-group lock, or NVPage object-table lock.
 - One durability epoch performs at most one device flush, without adding a fixed coalescing delay.
@@ -24,7 +24,7 @@
 - A sync arriving while several workers submit BIOs must prevent later submissions and wait for active submitters without deadlock; Task 1 adds the shared/exclusive gate test and Task 4 adds the sync integration test.
 - Two workers starting from the same redirect partition must never claim the same entry; Task 2 adds exact entry-identity assertions.
 - One failed BIO in an epoch must not reclaim its entry or corrupt successful-batch accounting; Task 3 adds mixed success/failure tests.
-- A failed device flush must retain every epoch entry as NVM-authoritative and release no capacity; Task 3 adds the flush-failure test.
+- A failed device flush must retain every epoch entry as NVM-latest and release no capacity; Task 3 adds the flush-failure test.
 - rNVPC WAL must not accidentally use multiple workers or the rNVPCe epoch path; Task 4 adds a worker-count and legacy-route regression.
 
 ---
@@ -123,7 +123,7 @@ With `rtio=off`, create two independently submitted rNVPCe batches, allow both B
 
 - [ ] **Step 2: Write failing mixed-error and flush-error tests**
 
-Assert that a batch containing a failed BIO is not reclaimed while a successful batch retains correct accounting. Inject a device-flush failure and assert every successful-I/O entry remains NVM-authoritative and no NVPage capacity is released.
+Assert that a batch containing a failed BIO is not reclaimed while a successful batch retains correct accounting. Inject a device-flush failure and assert every successful-I/O entry remains NVM-latest and no NVPage capacity is released.
 
 - [ ] **Step 3: Run the focused tests and verify RED**
 

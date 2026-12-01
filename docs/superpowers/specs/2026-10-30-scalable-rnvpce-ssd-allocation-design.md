@@ -8,7 +8,7 @@ Status: Approved in chat for Native implementation.
 
 rNVPCe first-write allocation must scale across CPUs without scanning every
 EXT4 block group or serializing disjoint groups behind one migration-owner
-lock. The allocator must preserve NVM-authoritative allocation state and the
+lock. The allocator must preserve NVM-latest allocation state and the
 soft-update rule that an SSD target is never published before its block is
 durably reserved.
 
@@ -30,10 +30,10 @@ structures. It does not add inode or locality-group preallocation.
   granularity instead of replacing two bitmap chunks and one directory after
   every allocation.
 - Allocation-metadata writeback snapshots one group briefly, performs SSD I/O
-  without an allocation lock, and hands authority to SSD only if that group
+  without an allocation lock, and hands latest-copy state to SSD only if that group
   was not redirtied.
 - Recovery derives the group free count and in-memory free-space index from the
-  selected authoritative bitmap.
+  selected current bitmap.
 
 ## Non-goals
 
@@ -65,7 +65,7 @@ owner. These are group-local states and should not serialize other groups.
 `AllocationGroupSelector` belongs to one mounted `Ext4` instance. It contains
 one atomic cursor per CPU and one atomic summary per block group. A summary
 contains the last published free-block count and longest free run. It is a
-hint: `BlockGroup::alloc_blocks()` remains the authority and rechecks under the
+hint: `BlockGroup::alloc_blocks()` remains the latest-copy state and rechecks under the
 group lock.
 
 Let `P = min(online CPUs, G)`. For CPU `c`, its selector lane is `c mod P`
@@ -105,7 +105,7 @@ data_migration_owner: Option<u64>
 next_owner_generation
 ```
 
-Only one data migration or allocation-metadata authority handoff may own a
+Only one data migration or allocation-metadata latest-copy handoff may own a
 group at a time. Foreground allocation takes the gate only while modifying the
 group, rejects a group with either owner, marks it dirty, and releases it before
 any wait or device I/O. Foreground allocation does not retain a lease: its NVM
@@ -127,15 +127,15 @@ the batch retains only generation-tagged leases.
 
 ### Group-local Free-space Index
 
-`FreeSpaceIndex` remains the DRAM search authority. It gains a
+`FreeSpaceIndex` remains the DRAM search latest-copy state. It gains a
 `longest_free_run() -> u32` query used to publish the atomic group summary. Allocation
 and free already refresh affected word ranges. Recovery and NVM overlay rebuild
-the index from the authoritative bitmap.
+the index from the current bitmap.
 
 The summary is updated under the group metadata lock after bitmap/index
 mutation and published with release ordering. Readers use acquire ordering.
 False-negative summaries only defer a group until its next update; false
-positives are rejected by the authoritative allocation attempt.
+positives are rejected by the current allocation attempt.
 
 ### Incremental NVM Bitmap
 
@@ -156,7 +156,7 @@ set the selected bits in the DRAM bitmap and FreeSpaceIndex
 Freeing uses the reverse dependency:
 
 ```text
-remove every authoritative data/extent/redirect reference
+remove every current data/extent/redirect reference
   -> persist that removal
   -> clear the released NVM bitmap words
   -> one persistence fence
@@ -165,7 +165,7 @@ remove every authoritative data/extent/redirect reference
 
 Aligned 64-bit word stores are the allocation-state commit units. A crash in a
 multiword allocation may reserve only a prefix/subset, which is an unreachable
-space leak, never double allocation or a dangling authoritative reference. A
+space leak, never double allocation or a dangling current reference. A
 crash during free may leave allocated bits after references are gone, also a
 leak. Recovery may reclaim such leaks later but must never infer a free block
 from a stale derived count.
@@ -179,7 +179,7 @@ are converted to mutable chunks when admitted. This does not weaken the stated
 media-error model: stronger NVDIMM payload corruption detection is a non-goal.
 
 While resident, directory `free_blocks` and whole-bitmap checksum are derived
-snapshot fields, not per-allocation commit points and are ignored for authority
+snapshot fields, not per-allocation commit points and are ignored for latest-copy state
 selection in `ResidentDirty`. Recovery validates object identity and bitmap
 geometry, then recomputes free count, checksum, and `FreeSpaceIndex` from bitmap
 words. A writeback snapshot computes exact derived fields before issuing SSD
@@ -207,7 +207,7 @@ possibly-persisted/quarantined state is consumed, not refunded. Only a range
 known not to have reached NVM may be rolled back and returned. Partial allocation
 keeps the unconsumed remainder reserved while trying later candidates and drops
 it on final failure. `ENOSPC` comes from failed admission or an exhaustive
-summary/authoritative attempt; busy groups produce retry rather than capacity
+summary/current attempt; busy groups produce retry rather than capacity
 failure.
 
 ### Allocation-metadata Writeback
@@ -220,7 +220,7 @@ The pager protocol for one group is:
 3. Wait for completion and issue the durability flush without the gate.
 4. Reacquire the gate. If `dirty` is still clear and the writeback generation
    matches, persist `CleanOnSsd` and release resident bitmap objects.
-5. If allocation redirtied the group, clear `writeback`, retain NVM authority,
+5. If allocation redirtied the group, clear `writeback`, retain NVM latest-copy state,
    and enqueue another writeback.
 
 An allocation may proceed during SSD I/O after the snapshot; it updates the
@@ -259,7 +259,7 @@ An incomplete allocation can leak blocks but cannot make an allocated block
 available. An invalid or missing resident bitmap object remains `EUCLEAN`; it
 must not silently fall back to an older SSD bitmap.
 
-A published target whose bit is clear in the selected authoritative bitmap is
+A published target whose bit is clear in the selected current bitmap is
 also `EUCLEAN` and fails recovery. Recovery must not set that bit as a repair:
 the clear bit may already have allowed the block to be assigned elsewhere, so
 blind repair could preserve two owners.

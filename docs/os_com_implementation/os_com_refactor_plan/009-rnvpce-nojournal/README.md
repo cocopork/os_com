@@ -24,7 +24,7 @@ rNVPCe 使用既有 WAL-free soft-update 数据与 extent 协议，不再启动�
 
 - SSD 位图已写但目标引用尚未发布时的孤儿分配；引用与位图之间的所有权恢复及防重复分配。
 - 创建后目录项、inode 位图和 NVM 固定 inode 根的持久化关系。
-- 删除/截断先断引用后释放资源，以及 native extent 导出中断后的权威状态。
+- 删除/截断先断引用后释放资源，以及 native extent 导出中断后的最新副本状态。
 - NVM 恢复完成后、前台分配及 rTIO 启动前的空间状态重建。
 
 这些恢复覆盖项单独记录完成证据；本次挂载实现不能把未证明项勾选为完成。
@@ -53,4 +53,4 @@ rNVPCe 使用既有 WAL-free soft-update 数据与 extent 协议，不再启动�
 
 ## 后续设计：012 orderless migration
 
-[012设计](../012-orderless-migration/README.md)提出取消分配阶段SSD同步，异步提交本批次data与metadata，全部完成后统一flush，再持久发布NVM映射并回收。它以恢复权威及分配核对为前置，尚未实现；本文描述的现有同步顺序和历史验证结论不因此改变。
+[012设计](../012-orderless-migration/README.md)提出取消分配阶段SSD同步，异步提交本批次data与metadata，全部完成后统一flush，再持久发布NVM映射并回收。它以恢复所依据的最新副本及分配核对为前置，尚未实现；本文描述的现有同步顺序和历史验证结论不因此改变。

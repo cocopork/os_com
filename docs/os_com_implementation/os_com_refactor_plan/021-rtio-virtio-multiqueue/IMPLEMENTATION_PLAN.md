@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Do not change persistent rNVPCe formats, authority rules, recovery scanning, or the FAST/FAIR soft-update protocol.
+- Do not change persistent rNVPCe formats, latest-copy rules, recovery scanning, or the FAST/FAIR soft-update protocol.
 - rNVPC WAL remains single-worker; only rNVPCe (`RnvpcExtend`) gets queue-affine parallel migration.
 - Strict `Queue(id)` submission never silently falls back; `Any` preserves compatibility for ordinary callers.
 - VirtIO queue setup is all-or-nothing once multi-queue configuration starts; only capability preflight may choose the one-queue fallback.
@@ -26,7 +26,7 @@
 - Invalid strict queue IDs must fail without changing any staging queue or invoking the completion callback; Task 1 adds the rejection test.
 - A partition must preserve affinity while changing only sector offset; Task 1 adds a forwarding test.
 - An immediate IRQ must not race ahead of completion-map insertion, and descriptor exhaustion must sleep rather than spin; Task 3 adds both tests.
-- A mixed-success cross-queue epoch or failed FLUSH must retain NVM authority and balanced in-flight accounting; Task 5 adds fault tests.
+- A mixed-success cross-queue epoch or failed FLUSH must retain NVM holds the latest copy and balanced in-flight accounting; Task 5 adds fault tests.
 - Configured IOThreads may still reach one NVMe hctx; Task 7 requires submission-point hctx counts before accepting the mechanism.
 
 ---
@@ -203,7 +203,7 @@ git commit -m "Bind rTIO workers to virtio queues"
 
 - [ ] **Step 1: Write cross-queue epoch fault tests**
 
-Add `rnvpce_cross_queue_epoch_issues_one_flush`, `rnvpce_cross_queue_mixed_data_error_preserves_failed_entry`, `rnvpce_cross_queue_flush_error_preserves_all_entries`, and `rnvpce_sync_quiesces_all_queue_bound_workers`. Assert entry state, NVM authority, reclaim publication, and zero balanced in-flight credit.
+Add `rnvpce_cross_queue_epoch_issues_one_flush`, `rnvpce_cross_queue_mixed_data_error_preserves_failed_entry`, `rnvpce_cross_queue_flush_error_preserves_all_entries`, and `rnvpce_sync_quiesces_all_queue_bound_workers`. Assert entry state, NVM holds the latest copy, reclaim publication, and zero balanced in-flight credit.
 
 - [ ] **Step 2: Run each test separately and verify behavior before changing code**
 
@@ -254,7 +254,7 @@ Require an explicit destructive-test flag, resolve the target's parent NVMe devi
 
 Create four IOThreads and JSON-map virtqueue `i` only to IOThread `i`. Use QMP `query-iothreads` to discover TIDs, choose CPUs from four distinct `/sys/block/<parent>/mq/<hctx>/cpu_list` entries, apply affinity with `taskset`, and save the complete mapping before starting fio.
 
-- [ ] **Step 5: Implement authoritative host tracing**
+- [ ] **Step 5: Implement current host tracing**
 
 Require the typed `kprobe:nvme_queue_rq` bpftrace probe, filter the selected parent disk through its request queue, and count requests by `blk_mq_hw_ctx.queue_num`. If the symbol or BTF fields are unavailable, fail the multi-hctx experiment instead of substituting CPU-distribution evidence. Save the probe source, raw output, kernel version, sysfs queue map, and parsed JSON.
 

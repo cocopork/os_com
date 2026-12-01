@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make PageCache the rNVPCe hot data index, retain clean NVPages after migration, and reclaim them in scalable batches without weakening persistent extent/redirect authority.
+**Goal:** Make PageCache the rNVPCe hot data index, retain clean NVPages after migration, and reclaim them in scalable batches without weakening persistent extent/redirect latest-copy state.
 
-**Architecture:** Each EXT4 inode owns an RCU-readable sparse page index whose reference-counted slots can name a clean DRAM page, dirty NVPage, or clean NVPage. Persistent extent and redirect metadata remain the crash-recovery authority. Page transitions use per-slot coordination; reclaim and allocation stay partitioned by worker/allocation domain, and no index or state lock spans copy, persistence, I/O, or waiting.
+**Architecture:** Each EXT4 inode owns an RCU-readable sparse page index whose reference-counted slots can name a clean DRAM page, dirty NVPage, or clean NVPage. Persistent extent and redirect metadata remain the crash-recovery latest-copy state. Page transitions use per-slot coordination; reclaim and allocation stay partitioned by worker/allocation domain, and no index or state lock spans copy, persistence, I/O, or waiting.
 
 **Tech Stack:** Rust kernel code, Asterinas XArray/PageCache, EXT4/rNVPCe/rTIO, ktests, Docker/OSDK, QEMU fio.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- PageCache is volatile acceleration; persistent extent/redirect state remains authoritative after crash.
+- PageCache is volatile acceleration; persistent extent/redirect state remains current after crash.
 - Do not introduce one global lock, queue, or map on every read/write/reclaim operation.
 - Use per-inode indexes, per-page-slot transitions, worker-local queues, and allocation-domain grouping.
 - Never hold an XArray writer lock, page-slot lock, redirect lock, or allocation-domain lock across user copy, page copy, NVM persistence, SSD I/O, or sleep.
@@ -53,7 +53,7 @@
 - [x] Route rNVPCe reads through the page-slot index.
 - [x] Reuse PageCache batch BIO construction for contiguous SSD misses and readahead.
 - [x] Verify error/short-read cleanup removes only the exact loading owner.
-- [ ] Remove per-page NV authority lookup from the miss path; use NVPool-cached SSD extents and the SSD extent tree only.
+- [ ] Remove per-page NV latest-copy state lookup from the miss path; use NVPool-cached SSD extents and the SSD extent tree only.
 - [ ] Rebuild all NV-backed PageCache slots from persistent redirects before recovery exposes file I/O.
 - [x] Run focused read tests and commit.
 
@@ -101,7 +101,7 @@
 - Modify: `docs/os_com_implementation/rNVPC-rTIO/implementation.md`
 - Create: `docs/experiments/validation/temporary/rnvpce-pagecache-integration-regression-20261118/README.md`
 
-- [ ] Verify recovery starts with empty PageCache and reconstructs authority only from persistent extent/redirect state.
+- [ ] Verify recovery starts with empty PageCache and reconstructs latest-copy state only from persistent extent/redirect state.
 - [ ] Run formatting, normal compile, ktest compile, focused ktests, and crash/fault tests.
 - [ ] Build a release image and run read/write/sync/unmount/e2fsck smoke tests.
 - [ ] Measure NVMe cold and hot random reads, 4 KiB overwrite thread sweep, and 128 KiB sequential overwrite.

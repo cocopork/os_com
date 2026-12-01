@@ -81,7 +81,7 @@ extent payload 使用原生 EXT4 编码，不把 NVM 指针写进 SSD block 字�
 4. 撤销前在同一互斥协议中核对当前 page 引用、分配代数和数据版本仍匹配迁移快照。不匹配时保留最新重定向。
 5. 持久化撤销引用后，等待运行时读者退出再回收 NVPage。
 
-SSD 上提前落盘的 extent 不是自动可信的恢复来源；未完成迁移仍以 NVM 重定向和已确认 backing 为权威。保留 012 的目标归属保护、分配门控及恢复要求，禁止重挂载后直接用可能提前落盘的 SSD 元数据重建权威 descriptor。
+SSD 上提前落盘的 extent 不是自动可信的恢复来源；未完成迁移仍NVM 重定向和已确认 backing 仍指向最新副本。保留 012 的目标归属保护、分配门控及恢复要求，禁止重挂载后直接用可能提前落盘的 SSD 元数据重建 latest-copy descriptor。
 
 flush 只证明批次已提交请求落盘，不允许较老写请求随后覆盖较新同块版本。已有同目标块请求排序/版本隔离同样必须保持；只核对 completion 版本不够。
 
@@ -96,7 +96,7 @@ truncate/hole punch 必须先持久化可恢复的逻辑删除状态或文件可
 | 现有职责 | 重定向方案是否覆盖 | 替代机制与未完成事项 |
 | --- | --- | --- |
 | NVPage 覆盖 SSD 的逐页映射 | 设计覆盖 | descriptor + 重定向表；尚未实现 |
-| SSD 连续范围、hole/unwritten 语义 | 部分 | 原生 EXT4 payload；保持 NVM 已确认 backing 权威 |
+| SSD 连续范围、hole/unwritten 语义 | 部分 | 原生 EXT4 payload；保持 NVM 已确认 backing 最新副本 |
 | 内部节点路由、level、child 引用 | 否 | 原生索引 + 外部节点定位；统一查询/恢复 |
 | 结构性 node/root split 与 root 发布 | 否 | FAIR 风格 sibling 协议、横向查找、延后 parent 更新、恢复补全及原子根切换 |
 | entry 原地插入、移动、删除、真实 extent split/merge | 否 | FAST 类安全更新协议；32/12 字节记录均不可视为原子写 |
@@ -117,8 +117,8 @@ FAIR 引用算法的第 2 行条件需按非空 sibling 解释；实现前必须
 - 对每个发布/撤销持久化边界注入掉电，连续恢复两次验证幂等；新引用不指向未持久对象，旧引用不指向复用 slot。
 - 版本 A→B 发布后在清理 A 的各阶段掉电，再迁移并撤销 B：必须回到已确认 SSD backing，绝不能重新读到 A；旧版本尚有迁移请求时禁止复用其页。
 - 迁移与覆盖写、空表回收与插入、truncate 与 completion、活动读者与 slot 复用并发；较老 completion 不撤销新页。
-- SSD data/metadata 任意完成次序、部分失败及 flush 失败：保留权威 NVPage；同块旧请求不得覆盖已确认新版本。
-- descriptor/树结构变更时旧路由仍能定位最新页；未确认的 SSD 映射不能绕过 NVM 权威。
+- SSD data/metadata 任意完成次序、部分失败及 flush 失败：保留最新副本 NVPage；同块旧请求不得覆盖已确认新版本。
+- descriptor/树结构变更时旧路由仍能定位最新页；未确认的 SSD 映射不能绕过 NVM 保存最新副本。
 - 沿用现有隔离配置、2 GiB 数据、64 MiB 脏页上限、32 MiB 低水线；4 KiB randwrite 和 128 KiB write，1/16 线程，至少三轮，记录 fio 及含 drain 带宽。
 - 独立诊断前台/flush/completion 阶段时间、锁等待、NVM persist 字节/次数、fence 次数、slot 分配次数、SSD flush/批次及峰值 metadata 占用。保持持久化模拟参数和设备不变。
 - 验收不预设带宽提升；报告中位数及范围，失败样本不得丢弃。原始数据遵循 experiments 的现有忽略规则。

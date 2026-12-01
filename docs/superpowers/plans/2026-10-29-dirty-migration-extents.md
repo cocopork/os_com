@@ -4,7 +4,7 @@
 
 **Goal:** Replace rTIO's full dirty-page scan, global sort, and per-page claim loop with an incremental dirty migration extent index whose extents are structurally limited to 128 pages, then migrate each claimed range with batched coordination while blocking only overlapping foreground writes.
 
-**Architecture:** Selected per-page descriptors remain the persistent authority. A partitioned DRAM index incrementally coalesces logically and physically contiguous dirty NVPages into extents of at most 128 pages. Candidate selection snapshots exact descriptor identities while installing one logical range lease, acquires one physical NV-slot range lease, batch-claims baseline generations, reserves an allocation group, and carries the resulting ticket through completion. Foreground writes query the claimed-range interval map and wait outside all resource locks.
+**Architecture:** Selected per-page descriptors remain the persistent latest-copy state. A partitioned DRAM index incrementally coalesces logically and physically contiguous dirty NVPages into extents of at most 128 pages. Candidate selection snapshots exact descriptor identities while installing one logical range lease, acquires one physical NV-slot range lease, batch-claims baseline generations, reserves an allocation group, and carries the resulting ticket through completion. Foreground writes query the claimed-range interval map and wait outside all resource locks.
 
 **Tech Stack:** Rust `no_std`, Asterinas kernel, rNVPCe descriptors and page redirection, EXT4, virtio-blk, OSDK/QEMU ktests, fio diagnostics.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - `MAX_DIRTY_MIGRATION_EXTENT_PAGES` is exactly 128 and is enforced by every constructor, merge, recovery rebuild, and claim API.
-- Persistent per-page descriptors remain authoritative until exact SSD publication and descriptor clearing complete.
+- Persistent per-page descriptors remain current until exact SSD publication and descriptor clearing complete.
 - Candidate claim is DRAM-only; do not persist a per-page `NvWriteback` transition.
 - No partition, inode, allocator, or baseline-generation lock may cross an I/O or wait boundary.
 - The migration critical path must not route an inode extent tree or use reverse lookup.
@@ -25,8 +25,8 @@
 - A 129th compatible page must create another indexed extent without dropping, duplicating, or reordering a page.
 - Lease generation and exact descriptor handles must reject ABA without a persistent writeback state.
 - A foreground waiter must release inode mutation and capacity locks before sleeping.
-- Allocation-group ownership must be acquired before NVM-authoritative allocation metadata changes.
-- Failure and crash paths must retain NV authority and requeue exactly once.
+- Allocation-group ownership must be acquired before NVM-latest allocation metadata changes.
+- Failure and crash paths must retain NV latest-copy state and requeue exactly once.
 
 ## File Structure
 

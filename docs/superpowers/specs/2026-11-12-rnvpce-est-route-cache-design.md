@@ -6,14 +6,14 @@
 NVM extent tree 节点。缓存必须扩展现有 EXT4 extent status tree（EST），不能新建
 第二套 inode 路由缓存。
 
-## 权威边界
+## 最新副本边界
 
-EXT4 原生 extent tree 与 rNVPCe 的 NVM 权威 extent tree 在运行期间可能不同步。
+EXT4 原生 extent tree 与 rNVPCe 的 NVM 保存最新副本 extent tree 在运行期间可能不同步。
 因此，现有 EST `map` 继续只表示原生 EXT4 tree 的事实；同一个 `EsCache` 内新增
-独立的 rNVPCe SSD-route 层，不能把 NVM 权威映射混入原有 `map`。
+独立的 rNVPCe SSD-route 层，不能把 NVM 保存最新副本映射混入原有 `map`。
 
 rNVPCe route 层是 DRAM 加速状态，不参与恢复。每组事实绑定 NVM inode
-generation；查询 generation 不同时整层清空并 miss。rNVPCe extent tree 发生权威
+generation；查询 generation 不同时整层清空并 miss。rNVPCe extent tree 发生最新副本
 修改时必须发布新的 inode generation；redirect 新建、扩展、迁移和回收不改变 SSD
 baseline，因此在 generation 不变时缓存事实继续有效。
 

@@ -17,7 +17,7 @@ generation/ABA failure and the single-lock repair.
 **Symptom:** an operation returns successfully while durable state is unclear.
 **Root cause:** an API return value alone does not establish the persistence
 boundary or identify the surviving copy after a failed transition.
-**Rule:** specify the persistent point, authority copy, and recovery behavior;
+**Rule:** specify the persistent point, latest copy, and recovery behavior;
 test state after each relevant failure boundary.
 **Evidence:** [`ext4_ktest_design_principle.md`](ext4_ktest_design_principle.md)
 and [`rNVPC-rTIO/design.md`](rNVPC-rTIO/design.md).

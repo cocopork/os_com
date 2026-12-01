@@ -95,7 +95,7 @@
 **Files:** `write_transaction.rs`、`recover.rs`、`frame/migration.rs`，EXT4 `migration.rs`、`migration/batch.rs`、inode/extent 管理入口，`rnvpce_integrity_tests.rs`、`nv_tests.rs`。
 
 - [ ] 测试迁移时覆盖写、flush 失败、data/metadata 部分完成、同 SSD block 旧请求迟到和 entry 移位后旧 locator。
-- [ ] 接入新 target 发布和 pin 退役，保留数据版本检查；旧 completion 不改变新数据权威性。
+- [ ] 接入新 target 发布和 pin 退役，保留数据版本检查；旧 completion 不改变新数据最新副本位置。
 - [ ] 定义并测试 truncate/hole punch 可恢复删除状态，先限制可见范围再释放资源；重挂载不能暴露旧 SSD 内容。
 - [ ] 验证 orphan 扫描、部分注册、新根发布中断与恢复重复执行；恢复解释完成前不开放 allocator 复用。
 

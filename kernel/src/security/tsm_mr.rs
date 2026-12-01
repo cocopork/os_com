@@ -114,7 +114,7 @@ struct MeasurementAttr {
     /// Static registers (`MRCONFIGID`, `MROWNER`, `MROWNERCONFIG`, `MRTD`) are
     /// written by the TDX module at TD creation time and can never change at
     /// runtime, so `false` is correct for them — the cached `TDREPORT_STRUCT`
-    /// is always authoritative.
+    /// always contains the current value.
     ///
     /// RTMRs can be extended at any time via [`tdxguest::extend_tdx_mr`], which
     /// changes hardware state without updating the cache.  For these registers

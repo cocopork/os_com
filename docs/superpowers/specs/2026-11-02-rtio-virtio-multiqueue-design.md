@@ -194,7 +194,7 @@ dependency. The experiment must record both mappings:
 rTIO worker -> guest virtqueue -> QEMU IOThread/host CPU -> NVMe hctx
 ```
 
-Host tracing at the NVMe queue submission point is the authority for whether
+Host tracing at the NVMe queue submission point is the latest-copy state for whether
 multiple hardware queues were actually used. Queue counts, configured CPU
 affinity, or guest diagnostics alone are insufficient.
 
@@ -216,7 +216,7 @@ ordering. The durability sequence is therefore:
 The VirtIO block specification requires a completed FLUSH to commit previously
 completed writes to stable storage. Newer writes may overlap the flush and may
 also become durable; they are not reclaimed until a later epoch, so this is
-safe. A flush failure leaves all epoch entries NVM-authoritative. A data BIO
+safe. A flush failure leaves all epoch entries NVM-latest. A data BIO
 failure affects only its batch and drops its lease back to `Dirty` after the
 epoch decision.
 
@@ -232,7 +232,7 @@ allocation metadata and extent export.
   that would violate stable worker affinity and hide overload.
 - Synchronously observable submission/device errors and injected queue/IRQ
   failures fail the mounted migration pipeline through the existing
-  `nv_migration_failed` path and preserve NVM authority. Detecting a submitted
+  `nv_migration_failed` path and preserve NVM latest-copy state. Detecting a submitted
   request whose IRQ never arrives would require a watchdog and is outside this
   version.
 - VirtIO forwarding threads are device-lifetime kernel threads, as they are in
@@ -281,7 +281,7 @@ receives all rTIO traffic when multiple workers are enabled.
 - two workers use different queue IDs and claim different extent entries;
 - one durability epoch containing completions from multiple queues issues one
   FLUSH;
-- mixed success/failure and flush-failure tests retain correct authority and
+- mixed success/failure and flush-failure tests retain correct latest-copy state and
   in-flight accounting;
 - sync quiesces all queue-bound workers;
 - rNVPC WAL remains on one worker and queue.

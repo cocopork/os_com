@@ -43,7 +43,7 @@ ExtentRecordEntry {
 
 ### 3.1 前台 SSD 到 NV
 
-| 阶段 | 操作 | 掉电后的权威状态 |
+| 阶段 | 操作 | 掉电后的最新副本状态 |
 | --- | --- | --- |
 | A0 | 在 DRAM 中预留连续 NV slots；extent 尚未引用 | 原 SSD 映射 |
 | A1 | 填写 N 个 NVPage 数据和 inactive descriptors，flush 全部相关 cache lines，fence | 原 SSD 映射；孤立 NV 对象可回收 |
@@ -56,16 +56,16 @@ ExtentRecordEntry {
 
 ### 3.2 后台 NV 到 SSD
 
-| 阶段 | 操作 | 掉电后的权威状态 |
+| 阶段 | 操作 | 掉电后的最新副本状态 |
 | --- | --- | --- |
 | C0 | 冻结并 pin 整个 NV extent，分配连续 SSD blocks | NV extent |
-| C1 | orderless 提交 data 与 EXT4 metadata | NV extent；SSD 中间内容不权威 |
+| C1 | orderless 提交 data 与 EXT4 metadata | NV extent；SSD 中间内容不是最新副本 |
 | C2 | 批次请求全部完成后发一次设备 flush | NV extent |
 | C3 | 验证 N 页仍属于同一个 entry，原子切换 target 到 SSD base，persist + fence | SSD extent |
 | C4 | 批量清除 N 个 descriptors，persist + fence | SSD extent；残留 NV 只会泄漏 |
 | C5 | 解除 pins，并在一个分配临界区归还连续 slots | SSD extent |
 
-C3 是权威副本切换点。它只改变对齐的 8B `ExtentTarget`；`logical_block` 和 `length` 保持不变。
+C3 是最新副本位置切换点。它只改变对齐的 8B `ExtentTarget`；`logical_block` 和 `length` 保持不变。
 因此掉电只会看到完整的旧 NV target 或完整的新 SSD target，不会看到逐页混合的 extent。
 
 ## 4. 查找、反向索引与恢复

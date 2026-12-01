@@ -3,7 +3,7 @@
 日期：2026-10-22。状态：Implemented (runtime scheduling phase, performance acceptance not met, 2026-10-28)。
 
 实现说明：后续的 per-page descriptor redirection 设计已取代本文“混合 SSD/NV extent
-target”的数据格式假设。2026-10-29 起，首次写由前台批量分配 SSD blocks、发布 NVM 权威
+target”的数据格式假设。2026-10-29 起，首次写由前台批量分配 SSD blocks、发布 NVM 保存最新副本
 allocation bitmap 和 SSD baseline extent；redirect 在设备 flush 前继续覆盖该 baseline。正常
 completion 在批次 flush 后只发布经过 generation 校验的回收工作项（reclaim work item），helper 只清除精确
 redirect 并批量归还 NVPage，不再路由或修改文件 extent tree。零或一个等待线程时由后台
@@ -20,7 +20,7 @@ helper 承担回收，避免单 writer 把回收串入 write 调用；sync/unmou
 等待容量的前台线程。即使队列前部的 extent 已经满足回收条件，前台仍可能等待整个
 completion 队列处理完毕。多个被唤醒的写线程随后又竞争同一个全局 allocation lock。
 
-本需求将 I/O 完成确认与权威引用切换解耦：
+本需求将 I/O 完成确认与最新副本位置切换解耦：
 
 1. completion 在批次内所有 data 和 EXT4 metadata 请求完成并执行一次设备 flush 后，
    只把完整 NV extent 标记为 `SsdDurable`，加入可帮助回收队列；
@@ -41,7 +41,7 @@ extent，前台却等待单个 completion 线程串行发布整个队列”的�
 - completion 已在整个批次上执行设备 flush；
 - descriptor 中的 SSD target 仍由该 NVPage generation 持有；
 - NVM extent tree 中已有前台预发布的 SSD baseline，但 descriptor redirect 仍覆盖
-  baseline，因而 NVPage 仍是文件数据的权威副本；
+  baseline，因而 NVPage 仍是文件数据的最新副本；
 - 页 pin 和 generation 身份仍然有效。
 
 只有 helper 验证前台已发布的 SSD target，并持久化清除 NVPage descriptors 后，槽位才能
@@ -79,18 +79,18 @@ Free
 ```
 
 `SsdDurable -> ReclaimingPreCommit` 是 DRAM 原子认领状态。同一 extent 同时只能由一个
-helper 处理。精确 descriptor selector 持久化清除是权威副本从 NVPage 切换到已经持久化的
+helper 处理。精确 descriptor selector 持久化清除是最新副本从 NVPage 切换到已经持久化的
 SSD baseline 的不可逆提交点，随后回收工作项必须转入 `SsdPublishedCleanup`；此后任何错误或
 owner 退出都只能把该工作项放进 cleanup queue，绝不能退回 `SsdDurable/NvDirty`。新的 helper
-接手时若精确 generation 的 selector 已清除，应把权威切换视为已经成功并继续幂等清理。
+接手时若精确 generation 的 selector 已清除，应把最新副本位置切换视为已经成功并继续幂等清理。
 
 提交点之前的临时锁冲突可以把任务重新放回 `SsdDurable` 队列。普通并发导致的 descriptor
 generation 替换或删除，与 descriptor/target 自相矛盾必须区分：前者进入重查、取消或
 orphan cleanup，后者才进入 migration failure/recovery 路径。
 
 `SsdDurable` 第一版只作为运行期状态，不增加新的 NVDIMM 持久化阶段。该状态掉电后丢失，
-恢复仍以 NVM extent 为权威，重新提交 data/metadata 写和设备 flush。这样不需要持久化完整
-migration transaction，也不会把“BIO 完成但尚未 flush”的 SSD 内容误认为权威副本。
+恢复时 NVM extent 仍指向最新副本，重新提交 data/metadata 写和设备 flush。这样不需要持久化完整
+migration transaction，也不会把“BIO 完成但尚未 flush”的 SSD 内容误认为最新副本。
 
 ## 4. completion 的职责
 
@@ -167,8 +167,8 @@ helper 认领回收工作项后按以下顺序执行：
 正常路径不得重新定位 inode root/leaf，也不得执行 FAST extent target store。旧版恢复镜像中
 缺少预分配 target 的 descriptor 可以进入兼容性结构发布路径，但新前台写不得产生这种状态。
 
-descriptor selector 清除是权威副本切换点。步骤 3 之前任何失败都不能复用 NVPage；步骤 3
-之后即使 helper 退出，SSD 已是权威副本，恢复或其他清理路径可以完成 slot 归还。reservation credit
+descriptor selector 清除是最新副本位置切换点。步骤 3 之前任何失败都不能复用 NVPage；步骤 3
+之后即使 helper 退出，SSD 已是最新副本，恢复或其他清理路径可以完成 slot 归还。reservation credit
 和 slot 归还都必须是 generation 检查保护的一次性操作。credit helper 必须把“本次释放”和
 “此前已经释放”都视为成功结果，并分别避免重复更新 EXT4 运行时 block credit；现有把
 already-released 当作错误的接口需要改为显式 `Released/AlreadyReleased` 结果。
@@ -245,7 +245,7 @@ generation 对不上、
 
 ## 11. 掉电状态
 
-| 掉电点 | 权威副本 | 恢复动作 |
+| 掉电点 | 最新副本 | 恢复动作 |
 | --- | --- | --- |
 | SSD I/O 或 batch flush 前 | NVM | 忽略 SSD 中间状态，重新迁移 |
 | flush 后、descriptor clear 前 | NVM | `SsdDurable` DRAM 状态丢失，根据 redirect 重新迁移并复用/核对持久化 target reservation |

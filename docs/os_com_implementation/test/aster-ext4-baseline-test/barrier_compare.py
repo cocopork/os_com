@@ -39,7 +39,7 @@ def arms_from_log(path):
     """从驱动日志拿 {timestamp: arm}。
 
     比目录后缀可靠：runner 的默认档不加后缀、且后缀是否落到最终目录上并不稳定，
-    而驱动日志里每只臂的时间戳与臂名是权威的。
+    而驱动日志里每只臂的时间戳与臂名是最新副本的。
     """
     mapping = {}
     if not path or not os.path.exists(path):

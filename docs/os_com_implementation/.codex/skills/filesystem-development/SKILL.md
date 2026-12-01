@@ -10,7 +10,7 @@ mechanisms, correctness debugging, I/O-path performance analysis, or experiment
 planning. Keep conclusions bounded by observed evidence.
 
 For a new or semantically changed mechanism, define or update its fault model,
-persistence boundary, and authority, not each implementation edit that preserves
+persistence boundary, and latest-copy state, not each implementation edit that preserves
 the mechanism's semantics. State the durable copy, recovery
 source, state transitions, and the failure boundary that makes data reclaimable.
 

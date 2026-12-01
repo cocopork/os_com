@@ -15,7 +15,7 @@
 - Never hold a spinlock across NVDIMM persistence, SSD I/O, device flush, sleep, or wait.
 - Data and metadata share physical slots; WAL charges capacity but never receives a slot.
 - A redirect entry never spans two allocation domains.
-- Per-page `pins`, `persisting`, `key`, version, and access state remain authoritative for access concurrency.
+- Per-page `pins`, `persisting`, `key`, version, and access state remain current for access concurrency.
 - CPU-local free-range caches are excluded unless post-domain profiling still shows material domain-lock wait.
 - Preserve unrelated dirty-worktree changes.
 
@@ -51,7 +51,7 @@ Expected: compile/test failure because `NvSlotAllocator` is absent.
 
 - [x] **Step 3: Implement the domain allocator**
 
-Use fixed domains with a minimum target size of 1024 pages, per-domain bitmap/segment summaries, atomic free/longest hints, and an authoritative no-summary fallback. Never hold two domain locks. Split only when one domain cannot satisfy the complete request.
+Use fixed domains with a minimum target size of 1024 pages, per-domain bitmap/segment summaries, atomic free/longest hints, and an current no-summary fallback. Never hold two domain locks. Split only when one domain cannot satisfy the complete request.
 
 - [x] **Step 4: Verify GREEN**
 

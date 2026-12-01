@@ -15,7 +15,7 @@
 - 首版只切换 rNVPCe nojournal；native/rNVPC WAL 保持原路径。已有文件先完成持久注册，禁止 namespace/truncate/native 并发修改。
 - 全局128页在途；批次最多128页、256个唯一metadata块；超限提交前拆批。
 - 正常非空批次一个SSD flush，分配阶段无SSD flush；NVM持久化顺序保持。
-- DRAM事务不持久化请求进度；NVM恢复基线、完整权威映射和目标归属不能省略。
+- DRAM事务不持久化请求进度；NVM恢复基线、完整最新副本映射和目标归属不能省略。
 - 禁止锁内阻塞I/O；回调不分配、不发布NVM、不回收页。
 - rNVPCe rTIO 只有 orderless migration 路径，不得恢复运行时开关或 010 ordered fallback。历史 A/B 镜像只用于性能归因。不得以无 flush、增大在途窗口、降低持久性模拟成本冒充收益。
 - 当前工作树含既有改动，执行前保存状态，禁止reset/覆盖；未获提交请求不自动commit/push。
@@ -24,7 +24,7 @@
 
 1. 请求立即完成和部分提交失败导致的计数穿零/双重释放：Task2。
 2. 同一metadata块或data目标版本倒序覆盖：Task3/4。
-3. SSD位图、extent、inode部分落盘或撕裂，而NVM仍权威：Task1/5。
+3. SSD位图、extent、inode部分落盘或撕裂，而NVM仍保存最新副本：Task1/5。
 4. flush成功后部分NVM发布，重复恢复或新版本并发覆盖：Task4/5。
 5. 后台扫描与分配、共享inode表邻居、注册不完整：Task1/5。
 
@@ -37,24 +37,24 @@
 | `kernel/src/fs/fs_impls/ext4/migration/batch.rs`（新） | 批次状态机、请求票据、完成/flush门控 |
 | `kernel/src/fs/fs_impls/ext4/migration/metadata.rs`（新） | 不可变块快照、版本与跨批次依赖 |
 | `kernel/src/fs/fs_impls/ext4/migration/recovery.rs`（新） | 挂载核对、保护集合及垃圾回收 |
-| `kernel/src/fs/rnvpc/migration_authority.rs`（新） | 注册基线、完整NVM权威图与恢复校验 |
+| `kernel/src/fs/rnvpc/migration_latest_copy.rs`（新） | 注册基线、完整NVM最新元数据图与恢复校验 |
 | `kernel/src/fs/fs_impls/ext4/migration.rs` | 准备/提交/完成编排，删除新路径前置SSD同步 |
 | `kernel/src/fs/fs_impls/ext4/fs.rs`、`block_group.rs` | 挂载门控、局部metadata收集、分配/释放接入保护集合 |
-| `kernel/src/fs/fs_impls/ext4/inode/mod.rs`、`inode/extent_manager/mod.rs` | native导出快照、权威读路径、共享inode表保护 |
+| `kernel/src/fs/fs_impls/ext4/inode/mod.rs`、`inode/extent_manager/mod.rs` | native导出快照、最新副本读路径、共享inode表保护 |
 | `kernel/src/fs/rnvpc/{layout.rs,persist.rs,write_transaction.rs,frame/migration.rs}` | 格式扩展（若需要）、批次持久发布、代际验证和回收 |
 | `kernel/src/fs/fs_impls/ext4/orderless_tests.rs`（新）、`rnvpc/rnvpce_integrity_tests.rs` | 联合故障模型与功能回归；在各mod.rs声明 |
 | `docs/os_com_implementation/test/rnvpce-buffer-compare/` | A/B镜像绑定、实验参数和证据 |
 
-### Task 1：恢复权威与启用条件
+### Task 1：恢复所依据的最新副本与启用条件
 
 **Interfaces:**
-- `MigrationAuthority::register_existing_inode(pool: &Arc<Rnvpc>, fs: &Ext4, inode: u64) -> Result<RegisteredInode>`：在写出/迁移前持久保存完整映射、大小、必要属性及共享inode块恢复基线；失败不能启用。
-- `MigrationAuthority::recover(pool: &Arc<Rnvpc>, fs: &Ext4) -> Result<AuthoritySnapshot>`：只认NVM有效版本；snapshot含注册inode、NV/SSD/hole映射、pending targets和恢复基线。
-- `RecoveryGate::reconcile(fs: &Ext4, snapshot: &AuthoritySnapshot) -> Result<ProtectedAllocationSet>`：完成保护与核对才开放已证明安全的空闲范围。
+- `MigrationLatest-copy state::register_existing_inode(pool: &Arc<Rnvpc>, fs: &Ext4, inode: u64) -> Result<RegisteredInode>`：在写出/迁移前持久保存完整映射、大小、必要属性及共享inode块恢复基线；失败不能启用。
+- `MigrationLatest-copy state::recover(pool: &Arc<Rnvpc>, fs: &Ext4) -> Result<InodeLatestCopySnapshot>`：只认NVM有效版本；snapshot含注册inode、NV/SSD/hole映射、pending targets和恢复基线。
+- `RecoveryGate::reconcile(fs: &Ext4, snapshot: &InodeLatestCopySnapshot) -> Result<ProtectedAllocationSet>`：完成保护与核对才开放已证明安全的空闲范围。
 
-`RegisteredInode`是绑定fs_id/inode/持久注册代际的凭据；`AuthoritySnapshot`是有效注册文件完整映射、pending targets及恢复基线的只读集合；`ProtectedAllocationSet`维护块范围、保护原因与分配代际。三个类型分别由本任务在authority/recovery模块定义；fs提供绑定设备，不得替换成未校验的全局设备。
+`RegisteredInode`是绑定fs_id/inode/持久注册代际的凭据；`InodeLatestCopySnapshot`是有效注册文件完整映射、pending targets及恢复基线的只读集合；`ProtectedAllocationSet`维护块范围、保护原因与分配代际。三个类型分别由本任务在latest-copy location/recovery模块定义；fs提供绑定设备，不得替换成未校验的全局设备。
 
-- [ ] 写测试 `orderless_registration_authority`：未注册/注册中断拒绝启用，NV覆盖SSD提前发布映射，完整文件映射与共享inode邻居恢复；pool/device不匹配拒绝。
+- [ ] 写测试 `orderless_registration_latest_copy`：未注册/注册中断拒绝启用，NV覆盖SSD提前发布映射，完整文件映射与共享inode邻居恢复；pool/device不匹配拒绝。
 - [ ] 用现有ktest入口运行并确认新断言RED，记录失败原因。
 - [ ] 实现注册/恢复及显式模式选择；必要格式升级与旧池拒绝，新快路径保持关闭。
 - [ ] 测试SSD位图标空闲但NVM引用的块不可重新分配；不可解释重叠/损坏拒绝可写挂载；GREEN后记录证据。
@@ -106,7 +106,7 @@
 - `RecoveryGate::reconcile`消费恢复后的NVM与SSD介质；旧运行请求被终止，不能混入重启后完成。
 - 后台回收：扫描候选，组锁下按分配代际和最新保护集合复核；只有无引用、无lease、无在途的块可释放。
 
-- [ ] `orderless_crash_recovery` 覆盖README崩溃矩阵，每个切点连续恢复两次；逐页不同内容CRC/逐字节断言、权威来源、无重复分配、额度守恒。
+- [ ] `orderless_crash_recovery` 覆盖README崩溃矩阵，每个切点连续恢复两次；逐页不同内容CRC/逐字节断言、最新副本来源、无重复分配、额度守恒。
 - [ ] 覆盖metadata先落盘、data后落盘两种极端；inode表/位图/GDT撕裂从基线重建或拒绝挂载，不允许默默native fallback。
 - [ ] `orderless_gc_races`：孤儿data/extent节点、共享节点、scanner快照后新分配、free后再掉电；有效块永不被回收，未完成扫描区永不提前分配。
 - [ ] 实现完整核对和后台回收后再打开实验配置入口；未满足Task1注册范围的请求明确报错。
@@ -135,4 +135,4 @@ git diff --check
 
 ## 开工前固定的实施细节
 
-上述新类型的字段布局、所有权索引和磁盘恢复扫描算法由实现者依据现有代码具体化；先核对新恢复信息是否需要格式升级。接口变更必须同步更新消费者与计划，不得借此改变权威边界、模式范围或故障契约。所有任务完成前不能宣称支持完整AchillesFS命名空间掉电一致性。
+上述新类型的字段布局、所有权索引和磁盘恢复扫描算法由实现者依据现有代码具体化；先核对新恢复信息是否需要格式升级。接口变更必须同步更新消费者与计划，不得借此改变最新副本边界、模式范围或故障契约。所有任务完成前不能宣称支持完整AchillesFS命名空间掉电一致性。

@@ -17,7 +17,7 @@ durability leader。4 KiB 随机写、16 job 实验因此产生 70,790 次 epoch
 - 繁忙期让多个 owner 的完成 batch 共用一次设备 FLUSH；
 - 没有尚未完成的数据 BIO 时立即推进尾部 batch；
 - sync、unmount 和显式 drain 不等待聚合阈值；
-- 保持 022 的 NVM 权威、失败隔离和 inode owner 语义。
+- 保持 022 的 NVM 保存最新副本、失败隔离和 inode owner 语义。
 
 非目标：
 
@@ -53,7 +53,7 @@ batch 放入 owner 队列并唤醒 worker。leader 仍先获得非阻塞 leader 
 FLUSH 期间不持有 worker 队列、inode 或 extent 锁。
 
 在 leader 快照之后完成的 batch 保留在下一 epoch，并通过已有 generation 和显式唤醒
-交接。数据 BIO 或 FLUSH 失败不清除 NVM 权威状态。计数不平衡视为实现错误；sync 完成
+交接。数据 BIO 或 FLUSH 失败不清除 NVM 最新副本状态。计数不平衡视为实现错误；sync 完成
 时 pending、ready、owner 队列和 in-flight 必须同时为零。
 
 ## 5. 验证

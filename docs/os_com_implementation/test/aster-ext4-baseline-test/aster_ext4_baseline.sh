@@ -102,7 +102,7 @@ case "$FS" in
         MOUNT_OPTS="writeback_capacity_mb=${WRCAP_MB},rnvpc=on"
         ;;
     rnvpc_extend)
-        # I4：rNVPC-extend（同上，另用 per-mount DRAM B-tree 作 residency 权威）。
+        # I4：rNVPC-extend（同上，另用 per-mount DRAM B-tree 作 residency 最新副本）。
         MKE2FS_ARGS="-F -q -t ext4 -b 4096 -I 256 -E nodiscard -O extent,filetype,^metadata_csum,^dir_index,^64bit,^flex_bg,^inline_data,has_journal"
         MOUNT_OPTS="writeback_capacity_mb=${WRCAP_MB},rnvpc_extend=on"
         ;;

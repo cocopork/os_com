@@ -24,7 +24,7 @@ The multi-worker design has two goals:
 
 The design preserves the existing orderless migration protocol. It changes
 runtime scheduling and batching, not the persistent object format or recovery
-authority rules.
+latest-copy rules.
 
 ## 2. Scope
 
@@ -39,7 +39,7 @@ The following remain outside this implementation:
 - virtio-blk multiqueue support;
 - multiple durability coordinator threads;
 - changing the persistent redirect-entry format;
-- changing allocation-metadata authority or recovery rules;
+- changing allocation-metadata latest-copy or recovery rules;
 - inode or locality-group preallocation.
 
 ## 3. Pipeline
@@ -168,7 +168,7 @@ above.
 Allocation-metadata writeback continues to use block-group-local ownership and
 must not take a filesystem-wide migration lock. Current rNVPCe migration does
 not allocate SSD blocks or modify allocation metadata: foreground writes have
-already allocated the target and updated NVM-authoritative allocation state.
+already allocated the target and updated NVM-latest allocation state.
 It may therefore coexist with allocation-metadata writeback. Foreground
 allocation and the metadata pager still coordinate through the selected
 group's `AllocationWritebackState`.
@@ -186,7 +186,7 @@ For rNVPCe (`RnvpcExtend`) batches:
 2. If at least one successful batch exists, issue exactly one device flush.
 3. If the flush succeeds, transition every entry in every successful batch to
    `IoComplete` and publish reclaim work.
-4. If the flush fails, retain NVM authority, restore/requeue all affected
+4. If the flush fails, retain NVM holds the latest copy, restore/requeue all affected
    leases, and fail migration according to the existing mount-wide error
    policy.
 5. Return `nv_in_flight` credit only after the batch has reached a terminal
@@ -223,7 +223,7 @@ later completed batches.
 
 ## 9. Failure and Crash Consistency
 
-The persistent authority invariant is unchanged:
+The persistent latest-copy location invariant is unchanged:
 
 - before the durability flush succeeds, the redirect selects NVM;
 - after the flush but before redirect reclamation, both copies may exist but
@@ -263,7 +263,7 @@ Correctness tests must demonstrate:
   permit waits for both;
 - two calls can claim disjoint NV extent entries without duplicate ownership;
 - two completed rNVPCe batches drained in one epoch issue one device flush;
-- an I/O or flush failure retains NVM authority and releases no NVPage;
+- an I/O or flush failure retains NVM holds the latest copy and releases no NVPage;
 - sync prevents new submissions, drains in-flight work, and exports a
   consistent native baseline;
 - rNVPC WAL remains single-worker and passes its existing recovery tests.

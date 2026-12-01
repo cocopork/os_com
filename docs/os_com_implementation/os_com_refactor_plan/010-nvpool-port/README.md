@@ -13,7 +13,7 @@ No new NVPool completion is claimed by this reference.
 The historical plan contains no current validation evidence.
 
 ## Remaining Work
-Follow the authoritative [AchillesFS design](../../rNVPC-rTIO/design.md) and [implementation reference](../../rNVPC-rTIO/implementation.md) for future work.
+Follow the current [AchillesFS design](../../rNVPC-rTIO/design.md) and [implementation reference](../../rNVPC-rTIO/implementation.md) for future work.
 
 ## Historical Notes
 The original plan is preserved in [the design archive](../../archive/design/nvpool-port-plan.md).

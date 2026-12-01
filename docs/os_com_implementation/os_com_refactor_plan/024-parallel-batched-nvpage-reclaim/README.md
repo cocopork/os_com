@@ -3,7 +3,7 @@
 ## 1. 问题
 
 当前 rNVPCe 已按 rTIO worker 并行提交迁移 I/O，但所有完成的 redirect extent entry 都进入同一个
-`nv_reclaim_queue`。前台容量等待者和单个后台 helper 竞争该队列，随后逐 entry 执行权威状态发布、
+`nv_reclaim_queue`。前台容量等待者和单个后台 helper 竞争该队列，随后逐 entry 执行最新副本状态发布、
 redirect 索引删除、`data_ranges` 删除、slot 释放和容量唤醒。32 线程下，大量完成页停留在
 reclaim-pending 状态，I/O 并非主要瓶颈，回收路径的共享锁、逐 entry 持久化和逐 entry 唤醒才是
 容量不能及时转为可用状态的直接原因。
@@ -34,14 +34,14 @@ reclaim-pending 状态，I/O 并非主要瓶颈，回收路径的共享锁、逐
 一次 worker 回收批次最多处理 `MIGRATION_BATCH_PAGES` 页：
 
 1. 从本地队列 claim 多个完整 entry，并等待各 entry 的读者退出；
-2. 为所有 entry 构造 `SsdAuthoritativePendingFree` 记录，写入后执行一次持久化屏障；
+2. 为所有 entry 构造 `LatestOnSsdPendingFree` 记录，写入后执行一次持久化屏障；
 3. 清除全部 entry 的 head selector，写入后执行一次持久化屏障；
 4. 按 inode 批量删除 redirect entry；
 5. 按 allocation domain 批量删除 `data_ranges` owner，并在每个 domain 锁下释放本批范围；
 6. 聚合释放 data capacity，每个批次至多唤醒一次容量等待者队列；
 7. 完成每个 lease，并统一更新 `nv_reclaim_pending` 和迁移进度。
 
-步骤 2 完成而步骤 3 未完成时，NVM 仍保存可解释的 pending-free entry；步骤 3 完成后 SSD 为权威，
+步骤 2 完成而步骤 3 未完成时，NVM 仍保存可解释的 pending-free entry；步骤 3 完成后 SSD 保存最新副本，
 恢复扫描可以完成尚未执行的运行时清理。因此批量仅合并屏障和运行时临界区，不要求整批原子提交。
 
 旧 visibility generation 为 0 的 legacy entry 保留原兼容路径，不与 native batch 混合。

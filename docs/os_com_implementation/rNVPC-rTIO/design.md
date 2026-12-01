@@ -1,6 +1,6 @@
 # AchillesFS Design
 
-This is the authoritative mechanism design for AchillesFS. It describes the intended contract; implementation and validation status are maintained in [`../STATUS.md`](../STATUS.md), not inferred from this document.
+This is the current mechanism design for AchillesFS. It describes the intended contract; implementation and validation status are maintained in [`../STATUS.md`](../STATUS.md), not inferred from this document.
 
 ## Mechanism Boundaries
 
@@ -22,7 +22,7 @@ The lifecycle terms are deliberately distinct. A **committed** object has valid 
 
 ## Read Flow
 
-rNVPCe uses PageCache as its volatile hot-data index. A page slot may reference a clean DRAM page, a dirty NVPage, or a clean NVPage retained after migration. PageCache is never the recovery authority:
+rNVPCe uses PageCache as its volatile hot-data index. A page slot may reference a clean DRAM page, a dirty NVPage, or a clean NVPage retained after migration. PageCache never determines the recovery source:
 
 ```text
 PageCache hit -> CleanDram: read DRAM
@@ -33,7 +33,7 @@ PageCache miss -> lookup NVPool-cached SSD extent metadata
 ```
 
 Every live NVPage has a `DirtyNv` or `CleanNv` PageCache slot while the filesystem is running. A PageCache miss therefore means
-the page is SSD-authoritative; it does not trigger an NV redirect lookup. Concurrent misses for one page share one page-local loading
+the page is SSD-latest; it does not trigger an NV redirect lookup. Concurrent misses for one page share one page-local loading
 owner. Adjacent SSD misses use batched BIO and readahead rather than per-page submission and wait. A clean DRAM or clean NV hit does
 not inspect the extent tree. PageCache and its file data are discarded after a crash; recovery rebuilds NV-backed slots from persistent
 redirect state before serving file I/O.
@@ -46,7 +46,7 @@ For rNVPC, each write persists the new NVPage, appends and commits a persistent 
 
 For rNVPCe, the fixed-location persistent inode is the recovery root. Buffered and synchronous writes consult PageCache first. Direct writes retain their explicit coherence contract and must invalidate or replace matching page slots before returning.
 
-If the page slot selects a dirty NVPage, the foreground writer excludes rTIO for that page, modifies it in place, persists exactly the copied range, and leaves the mapping unchanged. If it selects a clean NVPage, the writer re-establishes persistent NV authority before publishing the dirty state. If it selects a clean DRAM page, a partial overwrite copies the old page into a new NVPage while a full-page overwrite skips that copy. The initialized NVPage and redirect become durable before the page slot is atomically replaced. A copy fault after a nonzero prefix produces a durable short write; a zero-byte copy returns the original error.
+If the page slot selects a dirty NVPage, the foreground writer excludes rTIO for that page, modifies it in place, persists exactly the copied range, and leaves the mapping unchanged. If it selects a clean NVPage, the writer persistently marks NVM as holding the latest copy before publishing the dirty state. If it selects a clean DRAM page, a partial overwrite copies the old page into a new NVPage while a full-page overwrite skips that copy. The initialized NVPage and redirect become durable before the page slot is atomically replaced. A copy fault after a nonzero prefix produces a durable short write; a zero-byte copy returns the original error.
 
 A hole or newly allocated page is initialized directly in its NVPage, including zeroing bytes not supplied by the user, before the extent publishes it. For a partial overwrite whose current source is on SSD, the block layer fills the new NVPage directly from SSD, `copy_from_user` overlays the requested range in that same NVPage, and the extent publishes it only after persistence. A full-page overwrite skips the SSD read. These allocations establish a new residency mapping; they are not retained old-data versions.
 
@@ -298,7 +298,7 @@ whole-leaf crash-atomicity guarantee.
 - NV data validity precedes persistent reference publication.
 - PageCache is the first lookup for rNVPCe buffered reads and writes and may reference clean DRAM, dirty NV, or clean NV data.
 - Every runtime-live NVPage has an exact PageCache slot; only clean DRAM slots may be independently evicted.
-- PageCache is volatile acceleration; persistent extent and redirect state remain the only crash-recovery authority.
+- PageCache is volatile acceleration; persistent extent and redirect state alone determine the crash-recovery source.
 - Existing NVPages are overwritten in place; newly allocated NVPages are fully initialized before publication.
 - Foreground mutation of a mapped NVPage excludes same-page rTIO writeback.
 - Every published NVPage extent has a non-empty DRAM reverse locator while the filesystem is running.

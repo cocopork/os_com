@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make rNVPCe block allocation metadata NVM-authoritative and remove all synchronous SSD metadata I/O from the rTIO migration flush path.
+**Goal:** Make rNVPCe block allocation metadata NVM-latest and remove all synchronous SSD metadata I/O from the rTIO migration flush path.
 
 **Architecture:** Persistent per-group directory records select either an SSD writeback or a two-chunk NVM block-bitmap image. Allocation publishes bitmap chunks before the directory generation, recovery overlays selected NVM images onto the DRAM allocator, and a bounded pager asynchronously writes back and evicts groups. rTIO submits only asynchronous data BIOs; completion retains the single data durability flush.
 
@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- NVM is authoritative for every `ResidentDirty` allocation group after a crash.
+- NVM is current for every `ResidentDirty` allocation group after a crash.
 - `DIRTY` and `WRITEBACK` are DRAM state bits; persistent `generation` selects NVM object versions, and no incrementing mutation epoch is used.
 - One block group has at most one data-migration or allocation-metadata-writeback owner; disjoint groups may proceed independently.
 - rTIO target preparation and flush must call no synchronous block-device read, write, flush, or `IoBatch::wait_all` operation.
 - The first implementation covers block bitmap, GDT allocation fields/checksum, and superblock free-block count only.
 - No block-device I/O or sleep may occur while holding an rNVPC spinlock, block-group metadata lock, or superblock lock.
-- Bitmap chunks become reachable before descriptor targets, and SSD writeback authority becomes visible only after I/O completion plus device flush.
+- Bitmap chunks become reachable before descriptor targets, and SSD writeback latest-copy state becomes visible only after I/O completion plus device flush.
 - Native EXT4 and rNVPC WAL allocation behavior must remain unchanged.
 - Existing `AllocationRecord` remains a per-inode allocation-credit record; it is not repurposed as a bitmap image.
 - Older persistent images are rejected after the layout version change; no implicit conversion is added.
@@ -26,7 +26,7 @@
 ## Review Focus
 
 - Crash after one bitmap chunk but before directory publication must preserve the old selected generation; Task 1 adds selector-boundary tests.
-- A redirtied writeback must not hand authority to SSD; Task 4 adds DIRTY/WRITEBACK state tests. Exact generation still rejects old completions.
+- A redirtied writeback must not hand latest-copy state to SSD; Task 4 adds DIRTY/WRITEBACK state tests. Exact generation still rejects old completions.
 - Recovery must reject a resident directory with a missing/corrupt chunk instead of falling back to SSD; Task 2 adds corruption tests.
 - Cache exhaustion must stop or defer a migration round without performing synchronous SSD I/O under the migration lock; Task 4 adds a one-slot pressure test.
 - Explicit sync must leave an independently mountable EXT4 image even when dirty groups were resident in NVM; Task 5 adds sync/remount and e2fsck coverage.
@@ -35,11 +35,11 @@
 
 ## File Structure
 
-- Create `kernel/src/fs/rnvpc/allocation_metadata.rs`: persistent directory/chunk formats, authority transitions, cache state, snapshot tokens, and recovery scan helpers.
+- Create `kernel/src/fs/rnvpc/allocation_metadata.rs`: persistent directory/chunk formats, latest-copy state transitions, cache state, snapshot tokens, and recovery scan helpers.
 - Modify `kernel/src/fs/rnvpc/metadata.rs`: add allocation-directory and bitmap-chunk metadata kinds and validation.
 - Modify `kernel/src/fs/rnvpc/frame.rs`: own the allocation metadata cache and expose pool-facing publication/recovery methods.
 - Modify `kernel/src/fs/rnvpc/recover.rs`: retain reachable allocation metadata generations and reclaim incomplete chunk publications.
-- Modify `kernel/src/fs/fs_impls/ext4/block_group.rs`: export/import complete block allocation images without I/O and apply NVM-authoritative state.
+- Modify `kernel/src/fs/fs_impls/ext4/block_group.rs`: export/import complete block allocation images without I/O and apply NVM-latest state.
 - Modify `kernel/src/fs/fs_impls/ext4/fs.rs`: initialize/recover the cache, route rNVPCe allocation through it, and recompute aggregate counters.
 - Modify `kernel/src/fs/fs_impls/ext4/migration.rs`: remove synchronous metadata writes and defer when no allocation group is resident.
 - Create `kernel/src/fs/fs_impls/ext4/allocation_pager.rs`: asynchronous writeback/load scheduling, immutable BIO buffers, completion, and eviction.
@@ -85,7 +85,7 @@
 
   Expected: focused tests pass and ktest compilation exits 0.
 
-### Task 2: Restore NVM-Authoritative Images Into the EXT4 Allocator
+### Task 2: Restore NVM-Current Images Into the EXT4 Allocator
 
 **Files:**
 - Modify: `kernel/src/fs/fs_impls/ext4/block_group.rs`
@@ -96,7 +96,7 @@
 
 **Interfaces:**
 - Consumes: `AllocationMetadataCache::selected_images(fs_id)` from Task 1.
-- Produces: `BlockGroup::{allocation_image, install_authoritative_allocation_image}` and `Ext4::restore_rnvpce_allocation_metadata()`.
+- Produces: `BlockGroup::{allocation_image, install_latest_allocation_image}` and `Ext4::restore_rnvpce_allocation_metadata()`.
 
 - [ ] **Step 1: Write failing recovery-overlay tests**
 
@@ -188,7 +188,7 @@
 
 - [ ] **Step 3: Implement bounded residency and asynchronous writeback buffers**
 
-  Maintain resident LRU/full-group queues in DRAM and persistent directory authority in NVM. Build immutable bitmap/GDT after-images under short locks, submit them with `write_bytes_async`, and let callbacks queue completion work without persistence or allocation.
+  Maintain resident LRU/full-group queues in DRAM and persistent directory latest-copy state in NVM. Build immutable bitmap/GDT after-images under short locks, submit them with `write_bytes_async`, and let callbacks queue completion work without persistence or allocation.
 
 - [ ] **Step 4: Implement writeback flush and exact-generation eviction**
 
@@ -233,7 +233,7 @@
 
 - [ ] **Step 3: Integrate pager drain into sync/unmount ordering**
 
-  Drain data migration, export native mappings, write back all dirty allocation groups, and issue the final device flush before reporting sync success. Preserve dirty NVM authority and return `EIO` on any failed writeback.
+  Drain data migration, export native mappings, write back all dirty allocation groups, and issue the final device flush before reporting sync success. Preserve dirty NVM latest-copy state and return `EIO` on any failed writeback.
 
 - [ ] **Step 4: Add stage counters and run the full verification suite**
 

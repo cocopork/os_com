@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Convert `os_com_implementation` into a small authoritative documentation set, retain only conclusion-bearing experiment evidence, and create reusable project-local filesystem development skills.
+**Goal:** Convert `os_com_implementation` into a small current documentation set, retain only conclusion-bearing experiment evidence, and create reusable project-local filesystem development skills.
 
 **Architecture:** Establish four root documents as the only current truth, reduce topic documents to bounded references, and move superseded but valuable material into marked archives. Build a cleanup manifest before any deletion. Split reusable guidance into a generic filesystem skill and an Asterinas/EXT4/AchillesFS specialization that reads live project status rather than embedding it.
 
@@ -38,7 +38,7 @@
 
 **Interfaces:**
 - Consumes: current `os_com` branch, commit history, source symbols, documentation headings, result summaries.
-- Produces: `tools/document_audit.py ROOT`, returning nonzero for broken local Markdown links, duplicate current-status declarations outside allowed files, retained experiment documents without evidence paths, or formal use of `drain_bw_mib_s`; `STATUS.md` becomes the progress authority consumed by later tasks and the project skill.
+- Produces: `tools/document_audit.py ROOT`, returning nonzero for broken local Markdown links, duplicate current-status declarations outside allowed files, retained experiment documents without evidence paths, or formal use of `drain_bw_mib_s`; `STATUS.md` becomes the progress latest-copy location consumed by later tasks and the project skill.
 
 - [ ] **Step 1: Write audit tests before the validator**
 
@@ -104,7 +104,7 @@ Every mechanism row must contain `Status`, `Code evidence`, `Validation`, and `R
 
 ```bash
 git add tools/document_audit.py tools/test_document_audit.py STATUS.md
-git commit -m "docs: establish implementation status authority"
+git commit -m "docs: establish implementation status latest-copy location"
 ```
 
 ---
@@ -115,7 +115,7 @@ git commit -m "docs: establish implementation status authority"
 - Modify: `README.md`
 - Create: `EXPERIMENTS.md`
 - Create: `LESSONS.md`
-- Archive then remove as root authority: `NEXT-SESSION.md`
+- Archive then remove as root latest-copy location: `NEXT-SESSION.md`
 - Read: `ext4_performance.md`
 - Read: `ext4-function-check.md`
 - Read: `ext4_ktest_design_principle.md`
@@ -213,7 +213,7 @@ git commit -m "docs: consolidate project status and experiment evidence"
 
 **Interfaces:**
 - Consumes: `STATUS.md`, source evidence, existing design evolution and task documents.
-- Produces: bounded task references and one authoritative AchillesFS mechanism design.
+- Produces: bounded task references and one current AchillesFS mechanism design.
 
 - [ ] **Step 1: Replace the refactor index with a status table**
 
@@ -235,7 +235,7 @@ Keep each under 300 lines and use:
 
 Move chronological trial logs and rejected hypotheses with lasting value into `archive/debugging/<id>-<topic>.md`; delete duplicated raw tables after their accepted summary is linked.
 
-- [ ] **Step 3: Merge AchillesFS design authority**
+- [ ] **Step 3: Merge AchillesFS design latest-copy location**
 
 Create `rNVPC-rTIO/design.md` with mechanism boundaries, persistent/volatile objects, write/read/writeback flows, soft-update ordering, completion context, recovery model, and invariants. Explicitly distinguish implemented behavior from intended behavior using links to `STATUS.md` rather than inline progress claims.
 
@@ -258,7 +258,7 @@ python3 tools/document_audit.py .
 find os_com_refactor_plan rNVPC-rTIO -name '*.md' -printf '%s %p\n' | sort -nr
 ```
 
-Expected: no broken links/status duplication; authoritative files are visibly shorter than the pre-task inventory.
+Expected: no broken links/status duplication; current files are visibly shorter than the pre-task inventory.
 
 Commit all task-owned paths with:
 
@@ -423,7 +423,7 @@ git commit -m "chore: remove obsolete experiment artifacts"
 - Create: `.codex/skills/asterinas-ext4-achillesfs/references/known-issues.md`
 
 **Interfaces:**
-- Consumes: `STATUS.md`, `EXPERIMENTS.md`, `LESSONS.md`, authoritative AchillesFS design, and test README.
+- Consumes: `STATUS.md`, `EXPERIMENTS.md`, `LESSONS.md`, current AchillesFS design, and test README.
 - Produces: two automatically discoverable skills; the specialization routes to the generic skill and live project documents.
 
 - [ ] **Step 1: Initialize both skills**
@@ -437,11 +437,11 @@ python3 /home/zn/.codex/skills/.system/skill-creator/scripts/init_skill.py aster
 
 - [ ] **Step 2: Write the generic skill entrypoint**
 
-Its description targets filesystem mechanism design, correctness debugging, I/O performance analysis, and experiment planning. The body routes among mechanism design, correctness, performance, and experiments. It states that fault model/persistence authority is defined or updated only for new or semantically changed mechanisms, not for every implementation edit.
+Its description targets filesystem mechanism design, correctness debugging, I/O performance analysis, and experiment planning. The body routes among mechanism design, correctness, performance, and experiments. It states that fault model/persistence latest-copy location is defined or updated only for new or semantically changed mechanisms, not for every implementation edit.
 
 - [ ] **Step 3: Write generic references**
 
-- `correctness.md`: authority, state-machine invariants, lock order, completion context, re-dirty/ABA, crash validation.
+- `correctness.md`: latest-copy location, state-machine invariants, lock order, completion context, re-dirty/ABA, crash validation.
 - `performance.md`: memory/allocation/BIO/submission/completion/post-I/O decomposition and anti-patterns.
 - `experiments.md`: device limits, cache/workset sizing, instrumentation, repeats, acceptance markers, and formal `busy_bw_mib_s` use.
 
@@ -486,7 +486,7 @@ Use two read-only prompts in isolated `/tmp` output locations:
 
 ```text
 Generic: Diagnose a filesystem whose BIO completion callback acquires an allocator lock.
-Project: Locate the authoritative current AchillesFS writeback state and propose the correct validation command.
+Project: Locate the current AchillesFS writeback state and propose the correct validation command.
 ```
 
 Expected: generic response applies interrupt/completion-context reasoning without project paths; project response reads `STATUS.md` rather than quoting embedded progress.
@@ -531,7 +531,7 @@ Starting from `README.md`, demonstrate paths of at most three links to:
 
 ```text
 current progress
-AchillesFS authoritative design
+AchillesFS current design
 accepted performance conclusion and CSV
 one-command test reproduction
 generic filesystem development skill
@@ -548,7 +548,7 @@ rg -n 'drain_bw_mib_s|drain bandwidth' README.md STATUS.md EXPERIMENTS.md eviden
 rg -n 'busy_bw_mib_s' EXPERIMENTS.md evidence .codex/skills/filesystem-development/references/experiments.md
 ```
 
-Expected: status headings only in allowed authority files; drain references are diagnostic; formal evidence and skill guidance use busy bandwidth.
+Expected: status headings only in allowed latest-copy location files; drain references are diagnostic; formal evidence and skill guidance use busy bandwidth.
 
 - [ ] **Step 5: Review final diff and commit handoff updates**
 

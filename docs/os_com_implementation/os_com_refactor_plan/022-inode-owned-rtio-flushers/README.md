@@ -28,7 +28,7 @@ NVMe hctx，但 128 KiB 顺序写在四 worker 下仍回退 42.3%-46.9%。分解
 
 ## 2. 非目标
 
-- 不改变 rNVPCe 持久化格式、NVM 权威规则或掉电恢复协议；
+- 不改变 rNVPCe 持久化格式、NVM 保存最新副本规则或掉电恢复协议；
 - 不改变 rNVPC WAL 的单 worker 路径；
 - 不实现同 inode 按 leaf、逻辑区间或 extent 的二级并行；
 - 不实现任意 work stealing；
@@ -156,7 +156,7 @@ flusher 每轮按以下顺序工作：
 4. 无工作时睡眠，等待本地队列、容量压力、sync 或失败通知。
 
 处理完成结果时只访问该 worker 所属 inode。失败的数据 BIO 恢复对应 entry 为 dirty，
-保留 NVM 权威并触发现有 mount-wide migration failure 策略；本方案不增加无界自动
+保留 NVM 保存最新副本并触发现有 mount-wide migration failure 策略；本方案不增加无界自动
 重试。成功且 epoch durable 的 entry 转为 `IoComplete`，随后遵守现有 soft-update
 顺序清除 redirect 和释放 NVPage。容量归还后唤醒前台等待者。
 
@@ -187,8 +187,8 @@ leader 期间新到达的 batch 不并入当前 epoch；释放 leader 时若 rea
 重查本地队列、ready-batch 总数和 generation，并再次尝试推进，避免 batch 落在快照
 之后而无人继续执行 FLUSH。
 
-FLUSH 成功前 redirect 仍以 NVM 为权威。FLUSH 失败时所有成功数据 batch 也按失败
-结果返回 owner，保留 NVM 权威并触发现有 mount-wide migration failure 策略。
+FLUSH 成功前 redirect 仍NVM 保存最新副本。FLUSH 失败时所有成功数据 batch 也按失败
+结果返回 owner，保留 NVM 保存最新副本并触发现有 mount-wide migration failure 策略。
 
 ## 7. sync、卸载和失败处理
 
@@ -210,7 +210,7 @@ inode owner 和 virtqueue 亲和性。
 worker 退出或 mount-wide 失败时不得遗失本地队列中的 batch。失败清理按 owner 路由
 归还 lease；任何 worker 都不能直接释放另一个 worker 所属 inode 的 entry。
 
-恢复时，持久化 redirect 仍是权威。DRAM owner、队列、epoch 和负载计数全部丢弃，
+恢复时，持久化 redirect 仍指向最新副本。DRAM owner、队列、epoch 和负载计数全部丢弃，
 重建 redirect entry 后重新执行初始归属，不增加恢复格式或恢复阶段。
 
 ## 8. 可观测性
@@ -235,7 +235,7 @@ worker 退出或 mount-wide 失败时不得遗失本地队列中的 batch。失�
 - 同 inode 的 dirty entry 只由一个 worker claim；不同 inode 可由不同 worker 并发；
 - BIO callback 只入本地队列，entry completion/reclaim 在 owner worker 上执行；
 - 多 worker 共享 epoch 仍只产生一次设备 FLUSH；
-- 数据 BIO/FLUSH 失败保留 NVM 权威且不泄漏 lease、容量或 worker 负载计数；
+- 数据 BIO/FLUSH 失败保留 NVM 保存最新副本且不泄漏 lease、容量或 worker 负载计数；
 - sync/unmount 可以排空所有本地队列并得到干净 e2fsck；
 - 归属检查不获取全局 pool 锁或 inode 读写锁；不同 inode 的候选扫描互不持锁等待。
 

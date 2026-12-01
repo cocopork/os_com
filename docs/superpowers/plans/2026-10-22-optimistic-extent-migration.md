@@ -4,7 +4,7 @@
 
 **Goal:** Restore optimistic foreground/migration concurrency while retaining FAST/FAIR extent persistence and complete-NV-extent batching.
 
-**Architecture:** rTIO claims and pins one complete NV extent under a short publication interval, then releases all inode/leaf coordination before SSD target allocation and I/O. Completion reacquires publication authority, resolves the current forward edge once from the extent's logical identity, validates the complete pinned generation vector, performs one 8-byte SSD target store, and batch-reclaims the pages. Foreground writes do not use an inode-wide migration gate; an overlap with an `InFlight` generation waits outside inode/publication/leaf locks and retries.
+**Architecture:** rTIO claims and pins one complete NV extent under a short publication interval, then releases all inode/leaf coordination before SSD target allocation and I/O. Completion reacquires publication latest-copy state, resolves the current forward edge once from the extent's logical identity, validates the complete pinned generation vector, performs one 8-byte SSD target store, and batch-reclaims the pages. Foreground writes do not use an inode-wide migration gate; an overlap with an `InFlight` generation waits outside inode/publication/leaf locks and retries.
 
 **Tech Stack:** Rust `no_std`, Asterinas kernel ktests, OSDK/QEMU, EXT4/rNVPCe, fio on the existing NVMe test partition.
 
@@ -15,7 +15,7 @@
 - Preserve the committed FAST/FAIR target word, in-place entry updates, FAIR sibling routing, contiguous NV extent representation, and batched descriptor persistence.
 - No inode publication guard, leaf mutation guard, range freeze, or inode-wide gate may span SSD allocation, BIO submission, device flush, or completion waiting.
 - One complete contiguous NV extent is the migration and failure unit; no partial per-page target publication fallback.
-- Ordinary NV-to-SSD authority change is one aligned 8-byte `ExtentTarget` persistence operation.
+- Ordinary NV-to-SSD latest-copy state change is one aligned 8-byte `ExtentTarget` persistence operation.
 - `InFlight` physical generations are immutable and pinned until successful publication/reclaim or whole-extent abort.
 - SSD allocations named by durable descriptors remain owned on stale completion and are reused or reconciled; do not speculatively free them.
 
@@ -24,8 +24,8 @@
 - Concurrent FAIR leaf split moves the entry after claim: completion re-resolves once and never updates the stale leaf hint.
 - Foreground overlap with any member generation: the writer waits without inode/publication/leaf locks and retries without modifying `InFlight` data.
 - One member generation or target changes: the whole extent aborts; no subset is published or reclaimed.
-- Contiguous NV pages with fragmented SSD targets: return `EAGAIN` without changing authority or losing descriptor ownership.
-- Faults immediately before and after the 8-byte target store: recovery sees complete NV or complete SSD authority and no dangling slot.
+- Contiguous NV pages with fragmented SSD targets: return `EAGAIN` without changing latest-copy state or losing descriptor ownership.
+- Faults immediately before and after the 8-byte target store: recovery sees complete NV or complete SSD latest-copy state and no dangling slot.
 
 ---
 

@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Do not change redirect persistence ordering or authority semantics.
+- Do not change redirect persistence ordering or latest-copy state semantics.
 - Do not lose dirty work when foreground publication races worker dequeue or turn completion.
 - Keep all-worker wakeup for capacity, progress, sync, failure and shutdown paths.
 - Keep inode ownership stable while dirty, in-flight, completion-pending or reclaim-pending work exists.

@@ -1,4 +1,4 @@
-# NVM-Authoritative EXT4 Allocation Metadata Cache
+# NVM-Current EXT4 Allocation Metadata Cache
 
 Date: 2026-10-28
 
@@ -7,14 +7,14 @@ Status: Approved for Native implementation.
 ## 1. Intent
 
 rNVPCe migration must not synchronously read or write SSD allocation metadata.
-The NVDIMM pool is authoritative for block allocation state while rNVPCe is
+The NVDIMM pool is current for block allocation state while rNVPCe is
 active. SSD block bitmaps, group descriptors, and the superblock free-block
 counter are asynchronous writeback images, not migration dependencies.
 
 This design removes `sync_rnvpce_allocation_metadata()` from the migration hot
-path. A bounded NVM allocation-metadata cache stores the authoritative state of
+path. A bounded NVM allocation-metadata cache stores the current state of
 active block groups. A separate allocation-metadata writeback worker writes a
-stable group image to SSD and changes the persistent authority state only after
+stable group image to SSD and changes the persistent latest-copy state only after
 I/O completion and a device flush. The first implementation reuses the existing
 blocking EXT4 metadata-write primitive in that worker; asynchronous immutable
 after-image submission is a later optimization and is not part of rTIO's data
@@ -38,32 +38,32 @@ writeback paths.
 The change applies to rNVPCe (`RnvpcExtend`) in nojournal mode. Native EXT4 and
 the rNVPC WAL mode retain their existing allocation protocols.
 
-## 3. Authority Model
+## 3. Latest-Copy Model
 
 NVM contains a persistent directory entry for every block group that rNVPCe
 has admitted. The entry has one of these states:
 
 - `CleanOnSsd(generation)`: the SSD bitmap and GDT image at `generation` are
-  authoritative; no NVM bitmap slot is required.
+  current; no NVM bitmap slot is required.
 - `ResidentClean(generation, slots)`: NVM contains the same image as SSD and is
   ready for allocation.
 - `ResidentDirty(generation, slots)`: the NVM image is newer and is the only
-  authoritative allocation state.
+  current allocation state.
 - `Loading(generation)`: an SSD image is being copied into NVM; it cannot serve
   allocation until NVM publication completes.
 
 Only the persistent transitions `CleanOnSsd -> ResidentClean`,
 `ResidentClean -> ResidentDirty`, and `ResidentDirty -> CleanOnSsd` affect
-recovery authority. `Loading` and allocation-metadata I/O state are DRAM-only.
+recovery latest-copy state. `Loading` and allocation-metadata I/O state are DRAM-only.
 After a crash, an incomplete load remains `CleanOnSsd`; an incomplete writeback
-remains resident and authoritative.
+remains resident and current.
 
 Each block group has two DRAM state bits. `DIRTY` means its allocation metadata
 is newer than the SSD image. `WRITEBACK` means one allocation-metadata writeback
 is in flight. Starting writeback atomically clears `DIRTY` and sets `WRITEBACK`
 under the group allocation lock. Any allocation or free during I/O sets `DIRTY`
-again. Completion may transfer authority only when `DIRTY=0`; otherwise it
-clears `WRITEBACK`, keeps NVM authoritative, and queues another writeback.
+again. Completion may transfer latest-copy state only when `DIRTY=0`; otherwise it
+clears `WRITEBACK`, keeps NVM current, and queues another writeback.
 
 Persistent `generation` is not a mutation counter. It selects a complete NVM
 directory/chunk version and prevents an old completion from releasing a newer
@@ -90,13 +90,13 @@ publish snapshot generation G in NVM and set WRITEBACK
 
 If an allocation or free sets `DIRTY` while generation `G` is in flight, the
 completion cannot evict it. The completed SSD write remains useful, but the NVM
-directory stays resident and authoritative. A later writeback publishes the
+directory stays resident and current. A later writeback publishes the
 current bitmap as a newer generation.
 
 ## 4. Persistent Representation
 
 Each admitted group has a small `AllocationGroupDirectoryRecord`. It identifies
-the filesystem, group number, generation, authority state, bitmap chunk
+the filesystem, group number, generation, latest-copy state, bitmap chunk
 references, bitmap checksum, free-block count, and SSD-durable generation.
 The directory record remains in NVM even when the bitmap is evicted.
 
@@ -110,7 +110,7 @@ The existing `AllocationRecord` continues to describe per-inode SSD capacity
 credits. It is not an allocation bitmap and must not be used as one.
 
 The persistent image version is bumped. Older pools do not contain a group
-authority directory and are explicitly rejected for the new mode; there is no
+latest-copy state directory and are explicitly rejected for the new mode; there is no
 implicit conversion.
 
 ## 5. Allocation Protocol
@@ -134,7 +134,7 @@ unreferenced blocks; this is a leak, not double allocation. The existing
 descriptor target publication and recovery scan either reuse or later reclaim
 them.
 
-Freeing uses the reverse dependency: remove every authoritative data/extent
+Freeing uses the reverse dependency: remove every current data/extent
 reference first, then clear bitmap bits and publish the new group generation.
 Free-block counters are derived values. Recovery recomputes them from the
 selected bitmap and repairs the DRAM GDT/superblock views.
@@ -156,7 +156,7 @@ read SSD metadata. It queues a load request, releases migration/allocation
 locks, and ends the current migration round without assigning those targets.
 The pager constructs the resident image from the current DRAM group image in a
 normal boot; after recovery, the DRAM image is first loaded from the SSD
-writeback and then overlaid by every NVM-authoritative resident group.
+writeback and then overlaid by every NVM-latest resident group.
 
 The pager maintains a low watermark of free metadata slots so ordinary
 migration normally finds capacity without waiting. Permanent pager or device
@@ -167,7 +167,7 @@ failure sets the existing migration-failed state and wakes capacity waiters.
 `migrate_nv_round` performs no synchronous block-device operation:
 
 1. claim NVPage descriptors;
-2. allocate SSD targets by updating NVM-authoritative group metadata;
+2. allocate SSD targets by updating NVM-latest group metadata;
 3. persist target identities in NVM;
 4. submit data BIOs asynchronously;
 5. seal the batch and return.
@@ -202,12 +202,12 @@ binding. Before enabling allocation or migration it then:
 
 1. loads the SSD superblock, GDT, and block bitmaps as writeback images;
 2. scans allocation-group directory records;
-3. for every resident authoritative group, validates both selected bitmap
+3. for every resident current group, validates both selected bitmap
    chunks and overlays the SSD-derived DRAM bitmap;
 4. recomputes each overlaid GDT free-block count and checksum state;
 5. recomputes the superblock and runtime capacity counters;
 6. protects pending migration targets and validates that every target is marked
-   allocated by the selected authoritative bitmap;
+   allocated by the selected current bitmap;
 7. starts the pager, then enables rTIO.
 
 `CleanOnSsd(G)` permits use of the SSD image only after its directory transition
@@ -221,7 +221,7 @@ extents/inodes, writes back every dirty allocation group, and performs the
 final device flush. Only then can the SSD EXT4 image be mounted without NVM.
 
 After an unclean shutdown, native EXT4 and ordinary e2fsck do not understand the
-NVM authority directory and must not mount or repair the device before rNVPCe
+NVM latest-copy state directory and must not mount or repair the device before rNVPCe
 recovery. The existing research-mode binding/check remains mandatory.
 
 ## 10. Verification

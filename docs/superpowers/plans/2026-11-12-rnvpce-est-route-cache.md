@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- NVM inode/extent records remain authoritative for rNVPCe.
+- NVM inode/extent records remain current for rNVPCe.
 - Native EXT4 EST facts and rNVPCe route facts remain separate namespaces.
 - Holes are never cached as rNVPCe route facts.
 - A generation mismatch must miss and discard all older route facts.
@@ -64,7 +64,7 @@
 ### Task 3: Performance and Report
 
 **Files:**
-- Modify: `docs/experiments/validation/temporary/rnvpce-authority-hotpath-20261111/README.md`
+- Modify: `docs/experiments/validation/temporary/rnvpce-latest-copy state-hotpath-20261111/README.md`
 
 - [x] Run 4/16/32-thread 4 KiB overwrite, three repetitions per point, on the existing fixed matrix.
 - [x] Compare write-plan tree-read counts and bandwidth against the retained pre-EST results.
