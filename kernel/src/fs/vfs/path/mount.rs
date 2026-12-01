@@ -500,6 +500,11 @@ impl Mount {
         Ok(())
     }
 
+    /// Finishes filesystem-specific clean-unmount work before detachment.
+    pub(super) fn unmount(&self) -> Result<()> {
+        self.fs.unmount()
+    }
+
     pub(super) fn remount(
         &self,
         mount_flags: PerMountFlags,

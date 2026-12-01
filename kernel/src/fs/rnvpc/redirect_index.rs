@@ -10,7 +10,7 @@ use core::{
 use ostd::sync::WaitQueue;
 
 use super::{
-    descriptor::{NvObjectState, NvRedirectAuthority, NvRedirectExtentRecord},
+    descriptor::{NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
     index::PageKey,
     metadata::PersistentObjectRef,
 };
@@ -85,8 +85,8 @@ impl DirtyNvExtentEntry {
 
     fn new_with_state(record: NvRedirectExtentRecord, state: NvExtentEntryState) -> Result<Self> {
         record.validate()?;
-        if record.authority()? != NvRedirectAuthority::NvAuthoritative {
-            return_errno_with_message!(Errno::EINVAL, "dirty entry is not NV authoritative");
+        if record.latest_copy()? != NvRedirectLatestCopy::LatestOnNv {
+            return_errno_with_message!(Errno::EINVAL, "dirty entry is not NV current");
         }
         Ok(Self {
             committed_pages: AtomicU16::new(record.page_count()),
@@ -212,6 +212,15 @@ impl DirtyNvExtentEntry {
             self.waiters.wake_all();
         }
         return_errno_with_message!(Errno::EBUSY, "NV extent entry is migrating")
+    }
+
+    pub(crate) fn wait_for_state_change(&self, observed: NvExtentEntryState) {
+        if observed == NvExtentEntryState::Reclaimed {
+            return;
+        }
+        let _ = self
+            .waiters
+            .wait_until(|| (self.state() != observed).then_some(()));
     }
 
     pub(crate) fn begin_extension(
@@ -2057,7 +2066,7 @@ mod tests {
                     page_count,
                     nv_slot_start,
                     ssd_block_start,
-                    NvRedirectAuthority::NvAuthoritative,
+                    NvRedirectLatestCopy::LatestOnNv,
                 )
                 .unwrap(),
             )
@@ -2082,12 +2091,40 @@ mod tests {
                     page_count,
                     nv_slot_start,
                     ssd_block_start,
-                    NvRedirectAuthority::NvAuthoritative,
+                    NvRedirectLatestCopy::LatestOnNv,
                 )
                 .unwrap(),
             )
             .unwrap(),
         )
+    }
+
+    #[ktest]
+    fn reclaimed_entry_is_a_terminal_retry_not_a_wait_target() {
+        let entry = dirty_entry(0x90, 6, 0, 1, 90, 900);
+        entry
+            .transition(NvExtentEntryState::Dirty, NvExtentEntryState::Migrating)
+            .unwrap();
+        entry
+            .transition(
+                NvExtentEntryState::Migrating,
+                NvExtentEntryState::IoComplete,
+            )
+            .unwrap();
+        entry
+            .transition(NvExtentEntryState::IoComplete, NvExtentEntryState::Clean)
+            .unwrap();
+        entry
+            .transition(NvExtentEntryState::Clean, NvExtentEntryState::Reclaiming)
+            .unwrap();
+        entry
+            .transition(
+                NvExtentEntryState::Reclaiming,
+                NvExtentEntryState::Reclaimed,
+            )
+            .unwrap();
+
+        entry.wait_for_state_change(NvExtentEntryState::Reclaimed);
     }
 
     fn dirty_nv_entry_preserves_persistent_entry_boundaries() {
@@ -2217,17 +2254,9 @@ mod tests {
 
     fn dirty_nv_entry_rejects_more_than_128_pages() {
         assert_eq!(
-            NvRedirectExtentRecord::new(
-                1,
-                2,
-                0,
-                129,
-                100,
-                1000,
-                NvRedirectAuthority::NvAuthoritative,
-            )
-            .unwrap_err()
-            .error(),
+            NvRedirectExtentRecord::new(1, 2, 0, 129, 100, 1000, NvRedirectLatestCopy::LatestOnNv,)
+                .unwrap_err()
+                .error(),
             Errno::E2BIG
         );
     }
@@ -2235,7 +2264,7 @@ mod tests {
     fn nv_redirect_extent_record_has_fixed_layout() {
         assert_eq!(size_of::<NvRedirectExtentRecord>(), 64);
         let record =
-            NvRedirectExtentRecord::new(1, 2, 3, 2, 10, 20, NvRedirectAuthority::NvAuthoritative)
+            NvRedirectExtentRecord::new(1, 2, 3, 2, 10, 20, NvRedirectLatestCopy::LatestOnNv)
                 .unwrap();
         assert_eq!(record.logical_range().unwrap(), 3..5);
         assert_eq!(record.nv_slot_range().unwrap(), 10..12);

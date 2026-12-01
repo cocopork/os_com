@@ -511,7 +511,7 @@ mod tests {
     use super::{RnvpceNvPage, RnvpcePageBacking, RnvpcePageCache, RnvpcePageSlot};
     use crate::{
         fs::rnvpc::{
-            descriptor::{NvRedirectAuthority, NvRedirectExtentRecord},
+            descriptor::{NvRedirectExtentRecord, NvRedirectLatestCopy},
             redirect_index::DirtyNvExtentEntry,
         },
         prelude::*,
@@ -690,7 +690,7 @@ mod tests {
             1,
             11,
             13,
-            NvRedirectAuthority::NvAuthoritative,
+            NvRedirectLatestCopy::LatestOnNv,
             1,
         )
         .unwrap();

@@ -236,7 +236,7 @@ impl Rnvpc {
     ) -> Result<()> {
         let pending = entry
             .record_snapshot()?
-            .with_authority(NvRedirectAuthority::SsdAuthoritativePendingFree)?;
+            .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
         self.persist.publish_redirect_extent(&pending, None)
     }
 
@@ -424,7 +424,7 @@ impl Rnvpc {
         let entry = lease.entry();
         let pending = entry
             .record_snapshot()?
-            .with_authority(NvRedirectAuthority::SsdAuthoritativePendingFree)?;
+            .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
         self.persist.publish_redirect_extent(&pending, None)?;
         lease.publish_clean()?;
         lease.begin_reclaim_and_wait_for_readers()?;
@@ -454,7 +454,7 @@ impl Rnvpc {
         self.release_clean_nv_entries(leases)
     }
 
-    /// Makes SSD authoritative while retaining the NV data range as a clean
+    /// Makes SSD current while retaining the NV data range as a clean
     /// runtime cache. Persistent publication is batched; no volatile redirect
     /// or allocator ownership is removed here.
     pub(crate) fn publish_clean_nv_entries(&self, leases: &[NvExtentEntryLease]) -> Result<()> {
@@ -479,7 +479,7 @@ impl Rnvpc {
             }
             let record = entry
                 .record_snapshot()?
-                .with_authority(NvRedirectAuthority::SsdAuthoritativePendingFree)?;
+                .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
             heads.push(
                 usize::try_from(entry.nv_slot_range().start)
                     .map_err(|_| Error::new(Errno::EOVERFLOW))?,
@@ -653,54 +653,11 @@ impl Rnvpc {
                 return Err(error);
             }
         };
-        let keys = (0..extent.len())
-            .map(|offset| {
-                PageKey::new(
-                    extent.fs_id(),
-                    extent.inode(),
-                    extent.logical_start() + offset as u64,
-                )
-            })
-            .collect::<Vec<_>>();
-        let baseline_claim = match self.baseline_generations.try_claim_range(&keys) {
-            Ok(claim) => claim,
-            Err(error) => {
-                let _ = self.objects.release_migration_range(slot_lease);
-                let _ = self.redirects.requeue_extent(logical_lease);
-                return Err(error);
-            }
-        };
         if !self.redirects.validate_claimed_extent(&logical_lease) {
-            self.baseline_generations.release_range(baseline_claim);
             let _ = self.objects.release_migration_range(slot_lease);
             let _ = self.redirects.requeue_extent(logical_lease);
             return_errno!(Errno::ESTALE);
         }
-        let token_pages = keys
-            .iter()
-            .zip(baseline_claim.generations())
-            .zip(extent.pages())
-            .map(|((key, generation), handle)| {
-                (
-                    *key,
-                    *generation,
-                    if handle.migration_target {
-                        0
-                    } else {
-                        handle.ssd_target
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        let baseline_token = match self.baseline_generations.claimed_token(&token_pages) {
-            Ok(token) => token,
-            Err(error) => {
-                self.baseline_generations.release_range(baseline_claim);
-                let _ = self.objects.release_migration_range(slot_lease);
-                let _ = self.redirects.requeue_extent(logical_lease);
-                return Err(error);
-            }
-        };
         let pages = extent.pages().to_vec();
         let fs_id = extent.fs_id();
         let inode = extent.inode();
@@ -719,9 +676,7 @@ impl Rnvpc {
             leases: Mutex::new(ClaimedDirtyExtentLeases {
                 logical_lease: Some(logical_lease),
                 slot_lease: Some(slot_lease),
-                baseline_claim: Some(baseline_claim),
             }),
-            baseline_token: Arc::new(baseline_token),
         })
     }
 
@@ -842,7 +797,7 @@ impl Rnvpc {
                 u16::try_from(range_end - range_start).map_err(|_| Error::new(Errno::EOVERFLOW))?,
                 head_page.index() as u64,
                 head_ssd,
-                NvRedirectAuthority::NvAuthoritative,
+                NvRedirectLatestCopy::LatestOnNv,
             )?);
             range_start = range_end;
         }
@@ -1077,7 +1032,7 @@ impl Rnvpc {
                 },
                 head_page.index() as u64,
                 head_ssd,
-                NvRedirectAuthority::NvAuthoritative,
+                NvRedirectLatestCopy::LatestOnNv,
                 visibility_generation,
             );
             match record {
@@ -1370,18 +1325,14 @@ impl Rnvpc {
         let metrics_started = batch_metrics::now();
         let limit = snapshot.pages.len().min(budget).min(128);
         let mut candidates = Vec::new();
-        let mut claimed_generations = BTreeMap::new();
         for (offset, handle) in snapshot.pages.iter().copied().take(limit).enumerate() {
             let page_index = snapshot
                 .logical_start
                 .checked_add(offset as u64)
                 .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
             let key = PageKey::new(snapshot.fs_id, snapshot.inode, page_index);
-            if self.redirects.lookup(key) == Some(handle)
-                && let Some(generation) = self.baseline_generations.try_claim_migration(key)
-            {
+            if self.redirects.lookup(key) == Some(handle) {
                 candidates.push((key, handle));
-                claimed_generations.insert(key, generation);
             }
         }
 
@@ -1414,16 +1365,11 @@ impl Rnvpc {
                                 None,
                             ) {
                                 pages.push((item.0, handles.remove(0)));
-                            } else {
-                                self.baseline_generations.release_migration(item.0);
                             }
                         }
                         pages
                     }
                     Err(error) => {
-                        for (key, _) in group {
-                            self.baseline_generations.release_migration(*key);
-                        }
                         return Err(error);
                     }
                 };
@@ -1434,14 +1380,8 @@ impl Rnvpc {
             let mut pages = Vec::new();
             for (key, handle) in transitioned {
                 match self.pin_redirect(key, handle) {
-                    Ok(pin) => pages.push(ClaimedRedirectPage {
-                        key,
-                        handle,
-                        pin,
-                        baseline_generation: claimed_generations[&key],
-                    }),
+                    Ok(pin) => pages.push(ClaimedRedirectPage { key, handle, pin }),
                     Err(_) => {
-                        self.baseline_generations.release_migration(key);
                         if let Ok(reclaimed) = self.clear_redirects_exact(&[(key, handle)], None) {
                             for page in reclaimed {
                                 let _ = self.free_data_page(page);
@@ -1462,25 +1402,7 @@ impl Rnvpc {
                 }
                 let contiguous = pages.drain(page_start..page_cursor).collect::<Vec<_>>();
                 page_cursor = page_start;
-                let token_pages = contiguous
-                    .iter()
-                    .map(|page| {
-                        (
-                            page.key,
-                            page.baseline_generation,
-                            if page.handle.migration_target {
-                                0
-                            } else {
-                                page.handle.ssd_target
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let baseline_token = self.baseline_generations.claimed_token(&token_pages)?;
-                claimed.push(ClaimedRedirectRange {
-                    baseline_token,
-                    pages: contiguous,
-                });
+                claimed.push(ClaimedRedirectRange { pages: contiguous });
             }
         }
         batch_metrics::count(batch_metrics::Event::CandidateRanges, claimed.len());
@@ -1490,47 +1412,6 @@ impl Rnvpc {
         );
         batch_metrics::elapsed(batch_metrics::Phase::RangeClaim, metrics_started);
         Ok(claimed)
-    }
-
-    pub(crate) fn validate_baseline_token(&self, token: &BaselineRangeToken) -> bool {
-        self.baseline_generations.validate(token)
-    }
-
-    #[cfg(ktest)]
-    pub(crate) fn reset_baseline_validation_calls_for_test(&self) {
-        self.baseline_generations.reset_validation_calls();
-    }
-
-    #[cfg(ktest)]
-    pub(crate) fn baseline_validation_calls_for_test(&self) -> usize {
-        self.baseline_generations.validation_calls()
-    }
-
-    pub(crate) fn release_baseline_migration(&self, key: PageKey) {
-        self.baseline_generations.release_migration(key);
-    }
-
-    pub(crate) fn begin_baseline_mutation(
-        &self,
-        keys: &[PageKey],
-    ) -> Result<BaselineMutationGuard<'_>> {
-        self.baseline_generations.begin_mutation(keys)
-    }
-
-    pub(crate) fn advance_claimed_baseline(&self, keys: &[PageKey]) -> Result<()> {
-        self.baseline_generations.advance_claimed(keys)
-    }
-
-    #[cfg(ktest)]
-    pub(crate) fn advance_baseline_generation(
-        &self,
-        fs_id: u64,
-        inode: u64,
-        logical_start: u64,
-        pages: usize,
-    ) -> Result<()> {
-        self.baseline_generations
-            .advance(fs_id, inode, logical_start, pages)
     }
 
     fn release_transition_pins(

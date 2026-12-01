@@ -7,14 +7,15 @@ use super::id::NvPageId;
 use super::{
     allocation_metadata::{AllocationGroupDirectoryRecord, AllocationMetadataCache},
     capacity::PoolClass,
-    descriptor::{NvObjectKind, NvObjectState, NvRedirectAuthority, NvRedirectExtentRecord},
+    descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
     extent_mutation::ExtentMutation,
     frame::{FIXED_INODE_LOGICAL_INDEX, Rnvpc},
     id::NvFrameId,
     index::{PageKey, ReverseExtentRef},
     metadata::{
-        AllocationRecord, ExtentDataRef, ExtentNodeRecord, ExtentRecordEntry, InodeRecord,
-        PersistentMetadataKind, PersistentObjectRef, SpaceReservationRecord,
+        ALLOCATION_INTENT_LOGICAL_INDICES, AllocationIntentRecord, AllocationRecord, ExtentDataRef,
+        ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PersistentMetadataKind,
+        PersistentObjectRef, SpaceReservationRecord,
     },
     pcache_layout::{InodePcAnchor, PcObjectType, PersistentPageRef, WAL_FRAME_COUNT},
     pcache_store::{PersistentMetadataStore, typed_object_index, typed_object_type},
@@ -149,7 +150,7 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
             if !redirect_slots.insert(slot) {
                 return_errno_with_message!(Errno::EUCLEAN, "redirect extents overlap NV slots");
             }
-            if record.authority()? == NvRedirectAuthority::SsdAuthoritativePendingFree {
+            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnSsdPendingFree {
                 pending_free_slots.insert(slot);
             }
         }
@@ -264,7 +265,7 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
     // represented only by their range record.
     for record in redirect_extents.iter().filter(|record| {
         record.visibility_generation() == 0
-            && record.authority().ok() == Some(NvRedirectAuthority::NvAuthoritative)
+            && record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnNv)
     }) {
         for offset in 0..u64::from(record.page_count()) {
             max_allocation_seq = max_allocation_seq
@@ -352,6 +353,11 @@ pub(super) fn reconcile_profiled(
             PersistentMetadataKind::PendingExtentMutation => {
                 managed.insert(owner);
             }
+            PersistentMetadataKind::AllocationIntent
+                if ALLOCATION_INTENT_LOGICAL_INDICES.contains(&key.page_index) =>
+            {
+                managed.insert(owner);
+            }
             _ => {}
         }
     }
@@ -379,6 +385,7 @@ pub(super) fn reconcile_profiled(
             mutation.complete_split(pending, None, None, None)?;
         }
     }
+
     if let Some(profile) = profile.as_deref_mut() {
         profile.pending_repair_ns = elapsed_ns(true, repair_start);
     }
@@ -389,17 +396,40 @@ pub(super) fn reconcile_profiled(
     let mut reachable_data_keys = BTreeMap::new();
     let mut reachable_node_routes = BTreeMap::new();
     let mut reverse_candidates = Vec::new();
+    let mut interrupted_allocation_intents = Vec::new();
     let mut traversal_stats = TraversalStats::default();
     let extent_start = now_ns(profiling);
 
+    // Allocation-intent frames have stable inode-local identities. Keep both
+    // versions for every rooted inode, including inactive versions; an active
+    // payload remains interpretable recovery evidence for an interrupted
+    // allocation transaction.
+    for reference in pool.committed_metadata_refs() {
+        if pool.persistent_metadata_kind(reference)? != PersistentMetadataKind::AllocationIntent {
+            continue;
+        }
+        let key = pool.persistent_metadata_key(reference)?;
+        let owner = InodeIdentity {
+            fs_id: key.fs_id,
+            inode: key.inode,
+        };
+        if rooted.contains(&owner) && ALLOCATION_INTENT_LOGICAL_INDICES.contains(&key.page_index) {
+            let intent = pool.read_latest_metadata::<AllocationIntentRecord>(reference)?;
+            if intent.is_active()? {
+                interrupted_allocation_intents.push((reference, intent.transaction_generation()?));
+            }
+            live.insert(ObjectIdentity::from_ref(reference)?);
+        }
+    }
+
     // The selected allocation directory is the persistent root for one block
-    // group's authoritative NVM bitmap. Its chunks are reached through stored
+    // group's current NVM bitmap. Its chunks are reached through stored
     // object references rather than the ordinary PageIndex, so recovery must
     // mark this graph explicitly before sweeping obsolete metadata versions.
     let allocation_cache = AllocationMetadataCache::new(pool.clone());
     for directory_ref in allocation_directories {
         let directory =
-            pool.read_authoritative_metadata::<AllocationGroupDirectoryRecord>(directory_ref)?;
+            pool.read_latest_metadata::<AllocationGroupDirectoryRecord>(directory_ref)?;
         live.insert(ObjectIdentity::from_ref(directory_ref)?);
         if directory.state()?.is_resident() {
             allocation_cache
@@ -416,7 +446,7 @@ pub(super) fn reconcile_profiled(
             .fixed_inode_ref(owner.fs_id, owner.inode)?
             .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
         live.insert(ObjectIdentity::from_ref(inode_ref)?);
-        let inode = pool.read_authoritative_metadata::<InodeRecord>(inode_ref)?;
+        let inode = pool.read_latest_metadata::<InodeRecord>(inode_ref)?;
         if inode.header().fs_id() != owner.fs_id || inode.header().inode() != owner.inode {
             return_errno_with_message!(Errno::EUCLEAN, "fixed inode owner is corrupt");
         }
@@ -435,7 +465,7 @@ pub(super) fn reconcile_profiled(
     }
 
     // In image v6, selected data descriptors are the persistent redirect
-    // authority and intentionally do not appear in SSD-only extent leaves.
+    // source of truth and intentionally do not appear in SSD-only extent leaves.
     // Keep descriptors only for owners with a durable inode root; orphaned
     // publications from an interrupted first write remain reclaimable.
     for (key, page) in pool.committed_data_pages() {
@@ -542,8 +572,7 @@ pub(super) fn reconcile_profiled(
             inode: key.inode,
         };
         if rooted.contains(&owner) {
-            let reservation =
-                pool.read_authoritative_metadata::<SpaceReservationRecord>(reference)?;
+            let reservation = pool.read_latest_metadata::<SpaceReservationRecord>(reference)?;
             if reservation.outstanding_blocks() != 0 {
                 live.insert(ObjectIdentity::from_ref(reference)?);
             }
@@ -570,7 +599,7 @@ pub(super) fn reconcile_profiled(
         if !rooted.contains(&owner) {
             continue;
         }
-        let allocation = pool.read_authoritative_metadata::<AllocationRecord>(reference)?;
+        let allocation = pool.read_latest_metadata::<AllocationRecord>(reference)?;
         let last = allocation
             .first_block()
             .checked_add(allocation.block_count() as u64 - 1)
@@ -599,6 +628,15 @@ pub(super) fn reconcile_profiled(
     let restore_start = now_ns(profiling);
     for reference in reachable_data {
         pool.recover_data_index_entry(reference)?;
+    }
+
+    // The extent graph and allocation bitmap are current after the
+    // recovery scan above. Any target named only by an interrupted intent
+    // remains reserved (a safe leak) until allocator reconciliation learns to
+    // return it, but the stale transaction must not block this inode's next
+    // foreground allocation.
+    for (reference, generation) in interrupted_allocation_intents {
+        pool.deactivate_allocation_intent(reference, generation)?;
     }
     if let Some(profile) = profile.as_deref_mut() {
         profile.data_index_restore_ns = elapsed_ns(true, restore_start);
@@ -630,7 +668,7 @@ fn trace_extent_tree(
                 "extent reference targets non-extent metadata"
             );
         }
-        let node = pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(reference)?;
+        let node = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(reference)?;
         if node.header().fs_id() != owner.fs_id
             || node.header().inode() != owner.inode
             || expected_level.is_some_and(|level| node.level() != level)
@@ -656,8 +694,7 @@ fn trace_extent_tree(
             if sibling_ref == reference {
                 return_errno_with_message!(Errno::EUCLEAN, "extent node links to itself");
             }
-            let sibling =
-                pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
+            let sibling = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
             if sibling.header().fs_id() != owner.fs_id
                 || sibling.header().inode() != owner.inode
                 || sibling.level() != node.level()

@@ -48,7 +48,7 @@
 //! only once its commit block is durable (commit step 6), **not** at
 //! `running.take()`: `commit_or_drain_tail`'s inline drain checkpoint runs
 //! mid-commit, and suppressing an older transaction's after-image on the
-//! authority of a not-yet-durable revoke would — after a crash that erases
+//! source of truth of a not-yet-durable revoke would — after a crash that erases
 //! this commit — leave the device missing committed (fsync-acknowledged)
 //! metadata whose log blocks the drain just retired. jbd2 agrees in spirit:
 //! a freed buffer stays on the older transaction's checkpoint list until the

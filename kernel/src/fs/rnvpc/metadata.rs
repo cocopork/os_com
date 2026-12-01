@@ -22,6 +22,7 @@ pub(crate) enum PersistentMetadataKind {
     Allocation = 7,
     AllocationGroupDirectory = 8,
     AllocationBitmapChunk = 9,
+    AllocationIntent = 10,
 }
 
 impl PersistentMetadataKind {
@@ -34,6 +35,7 @@ impl PersistentMetadataKind {
             7 => Ok(Self::Allocation),
             8 => Ok(Self::AllocationGroupDirectory),
             9 => Ok(Self::AllocationBitmapChunk),
+            10 => Ok(Self::AllocationIntent),
             _ => return_errno_with_message!(Errno::EINVAL, "unknown persistent metadata kind"),
         }
     }
@@ -356,6 +358,286 @@ const _: () = {
     assert!(size_of::<AllocationRecord>() == 128);
     assert!(align_of::<AllocationRecord>() == 8);
 };
+
+pub(crate) const ALLOCATION_INTENT_RANGE_CAPACITY: usize = 128;
+pub(crate) const ALLOCATION_INTENT_ACTIVE_BIT: u64 = 1 << 63;
+const ALLOCATION_INTENT_GENERATION_MASK: u64 = !ALLOCATION_INTENT_ACTIVE_BIT;
+pub(crate) const ALLOCATION_INTENT_LOGICAL_INDICES: [u64; 2] = [(1 << 61) | 4, (1 << 61) | 5];
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(crate) struct AllocationIntentRange {
+    block_group: u32,
+    block_count: u32,
+    first_block: u64,
+}
+
+impl AllocationIntentRange {
+    pub(crate) const EMPTY: Self = Self {
+        block_group: 0,
+        block_count: 0,
+        first_block: 0,
+    };
+
+    pub(crate) fn new(block_group: u32, first_block: u64, block_count: u32) -> Result<Self> {
+        let range = Self {
+            block_group,
+            block_count,
+            first_block,
+        };
+        range.validate()?;
+        Ok(range)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.block_count == 0 {
+            return_errno_with_message!(Errno::EINVAL, "allocation intent range is empty");
+        }
+        self.first_block
+            .checked_add(u64::from(self.block_count))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        Ok(())
+    }
+
+    pub(crate) const fn block_group(&self) -> u32 {
+        self.block_group
+    }
+
+    pub(crate) const fn block_count(&self) -> u32 {
+        self.block_count
+    }
+
+    pub(crate) const fn first_block(&self) -> u64 {
+        self.first_block
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(crate) struct AllocationIntentRecord {
+    header: PersistentMetadataHeader,
+    commit_word: u64,
+    transaction_generation: u64,
+    range_count: u32,
+    checksum: u32,
+    ranges: [AllocationIntentRange; ALLOCATION_INTENT_RANGE_CAPACITY],
+}
+
+impl AllocationIntentRecord {
+    pub(crate) fn new(fs_id: u64, inode: u64, object_generation: u64) -> Result<Self> {
+        Ok(Self {
+            header: PersistentMetadataHeader::new(
+                PersistentMetadataKind::AllocationIntent,
+                size_of::<Self>() - size_of::<PersistentMetadataHeader>(),
+                fs_id,
+                inode,
+                object_generation,
+            )?,
+            commit_word: 0,
+            transaction_generation: 0,
+            range_count: 0,
+            checksum: 0,
+            ranges: [AllocationIntentRange::EMPTY; ALLOCATION_INTENT_RANGE_CAPACITY],
+        })
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        transaction_generation: u64,
+        ranges: &[AllocationIntentRange],
+    ) -> Result<()> {
+        if transaction_generation == 0
+            || transaction_generation > ALLOCATION_INTENT_GENERATION_MASK
+            || ranges.is_empty()
+            || ranges.len() > ALLOCATION_INTENT_RANGE_CAPACITY
+        {
+            return_errno_with_message!(Errno::EINVAL, "invalid allocation intent payload");
+        }
+        for range in ranges {
+            range.validate()?;
+        }
+        self.commit_word = 0;
+        self.transaction_generation = transaction_generation;
+        self.range_count = u32::try_from(ranges.len()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        self.ranges.fill(AllocationIntentRange::EMPTY);
+        self.ranges[..ranges.len()].copy_from_slice(ranges);
+        self.checksum = allocation_intent_checksum(
+            self.transaction_generation,
+            self.range_count,
+            &self.ranges[..ranges.len()],
+        );
+        Ok(())
+    }
+
+    pub(crate) fn activate(&mut self, transaction_generation: u64) -> Result<()> {
+        if transaction_generation != self.transaction_generation
+            || transaction_generation == 0
+            || transaction_generation > ALLOCATION_INTENT_GENERATION_MASK
+        {
+            return_errno_with_message!(Errno::EINVAL, "allocation intent generation mismatch");
+        }
+        self.commit_word = ALLOCATION_INTENT_ACTIVE_BIT | transaction_generation;
+        self.validate()
+    }
+
+    pub(crate) fn deactivate(&mut self) -> Result<()> {
+        let generation = self.commit_word & ALLOCATION_INTENT_GENERATION_MASK;
+        if generation == 0 {
+            return_errno_with_message!(Errno::EINVAL, "allocation intent is not committed");
+        }
+        self.commit_word = generation;
+        Ok(())
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != size_of::<Self>() {
+            return_errno_with_message!(Errno::EINVAL, "invalid allocation intent size");
+        }
+        let record = Self::from_bytes(bytes);
+        record.validate()?;
+        Ok(record)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.header.validate(
+            PersistentMetadataKind::AllocationIntent,
+            size_of::<Self>() - size_of::<PersistentMetadataHeader>(),
+        )?;
+        if !self.is_active()? {
+            return Ok(());
+        }
+        let generation = self.commit_word & ALLOCATION_INTENT_GENERATION_MASK;
+        if generation == 0 || generation != self.transaction_generation {
+            return_errno_with_message!(Errno::EINVAL, "invalid allocation intent generation");
+        }
+        let count = usize::try_from(self.range_count).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        if count == 0 || count > ALLOCATION_INTENT_RANGE_CAPACITY {
+            return_errno_with_message!(Errno::EINVAL, "invalid allocation intent range count");
+        }
+        for range in &self.ranges[..count] {
+            range.validate()?;
+        }
+        if self.checksum
+            != allocation_intent_checksum(
+                self.transaction_generation,
+                self.range_count,
+                &self.ranges[..count],
+            )
+        {
+            return_errno_with_message!(Errno::EINVAL, "allocation intent checksum mismatch");
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn header(&self) -> &PersistentMetadataHeader {
+        &self.header
+    }
+
+    pub(crate) fn is_active(&self) -> Result<bool> {
+        Self::commit_word_is_active(self.commit_word)
+    }
+
+    pub(crate) fn commit_word_is_active(commit_word: u64) -> Result<bool> {
+        if commit_word & ALLOCATION_INTENT_ACTIVE_BIT == 0 {
+            return Ok(false);
+        }
+        if commit_word & ALLOCATION_INTENT_GENERATION_MASK == 0 {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "active allocation intent has zero generation"
+            );
+        }
+        Ok(true)
+    }
+
+    pub(crate) const fn generation_from_commit_word(commit_word: u64) -> u64 {
+        commit_word & ALLOCATION_INTENT_GENERATION_MASK
+    }
+
+    pub(crate) fn transaction_generation(&self) -> Result<u64> {
+        self.validate()?;
+        Ok(self.transaction_generation)
+    }
+
+    pub(crate) const fn committed_generation(&self) -> u64 {
+        self.commit_word & ALLOCATION_INTENT_GENERATION_MASK
+    }
+
+    pub(crate) fn prepared_payload(&self) -> &[u8] {
+        let count = usize::try_from(self.range_count).unwrap_or(ALLOCATION_INTENT_RANGE_CAPACITY);
+        let end = ALLOCATION_INTENT_PAYLOAD_OFFSET
+            + size_of::<u64>()
+            + size_of::<u32>()
+            + size_of::<u32>()
+            + count.min(ALLOCATION_INTENT_RANGE_CAPACITY) * size_of::<AllocationIntentRange>();
+        &self.as_bytes()[ALLOCATION_INTENT_PAYLOAD_OFFSET..end]
+    }
+
+    pub(crate) fn commit_word_bytes(&self) -> [u8; size_of::<u64>()] {
+        self.commit_word.to_ne_bytes()
+    }
+
+    pub(crate) fn ranges(&self) -> Result<&[AllocationIntentRange]> {
+        self.validate()?;
+        let count = usize::try_from(self.range_count).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        Ok(&self.ranges[..count])
+    }
+}
+
+pub(crate) const ALLOCATION_INTENT_COMMIT_WORD_OFFSET: usize =
+    core::mem::offset_of!(AllocationIntentRecord, commit_word);
+pub(crate) const ALLOCATION_INTENT_PAYLOAD_OFFSET: usize =
+    core::mem::offset_of!(AllocationIntentRecord, transaction_generation);
+
+const _: () = {
+    assert!(size_of::<AllocationIntentRecord>() <= 4096);
+    assert!(align_of::<AllocationIntentRecord>() == 8);
+    assert!(ALLOCATION_INTENT_COMMIT_WORD_OFFSET % align_of::<u64>() == 0);
+};
+
+fn allocation_intent_checksum(
+    transaction_generation: u64,
+    range_count: u32,
+    ranges: &[AllocationIntentRange],
+) -> u32 {
+    let mut checksum = 0x811c_9dc5u32;
+    for byte in transaction_generation
+        .to_le_bytes()
+        .into_iter()
+        .chain(range_count.to_le_bytes())
+        .chain(ranges.iter().flat_map(|range| {
+            range
+                .block_group
+                .to_le_bytes()
+                .into_iter()
+                .chain(range.block_count.to_le_bytes())
+                .chain(range.first_block.to_le_bytes())
+        }))
+    {
+        checksum = (checksum ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    checksum
+}
+
+pub(crate) fn select_active_allocation_intent(
+    first: &AllocationIntentRecord,
+    second: &AllocationIntentRecord,
+) -> Result<Option<usize>> {
+    let candidate = |record: &AllocationIntentRecord| {
+        record
+            .is_active()
+            .ok()
+            .filter(|active| *active)
+            .and_then(|_| record.validate().ok())
+            .map(|_| record.transaction_generation)
+    };
+    Ok(match (candidate(first), candidate(second)) {
+        (None, None) => None,
+        (Some(_), None) => Some(0),
+        (None, Some(_)) => Some(1),
+        (Some(left), Some(right)) => Some(usize::from(right > left)),
+    })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ExtentDataRef {
@@ -995,6 +1277,20 @@ impl PersistentMetadataRecord for AllocationRecord {
     }
 }
 
+impl PersistentMetadataRecord for AllocationIntentRecord {
+    fn metadata_header(&self) -> &PersistentMetadataHeader {
+        self.header()
+    }
+
+    fn validate_record(&self) -> Result<()> {
+        self.validate()
+    }
+
+    fn decode_record(bytes: &[u8]) -> Result<Self> {
+        Self::decode(bytes)
+    }
+}
+
 impl PersistentMetadataRecord for ExtentNodeRecord {
     fn metadata_header(&self) -> &PersistentMetadataHeader {
         self.header()
@@ -1023,12 +1319,13 @@ impl PersistentMetadataRecord for InodeRecord {
     }
 }
 
-pub(crate) trait AuthoritativeMetadataRecord: PersistentMetadataRecord {}
+pub(crate) trait LatestCopyRecord: PersistentMetadataRecord {}
 
-impl AuthoritativeMetadataRecord for SpaceReservationRecord {}
-impl AuthoritativeMetadataRecord for AllocationRecord {}
-impl AuthoritativeMetadataRecord for ExtentNodeRecord {}
-impl AuthoritativeMetadataRecord for InodeRecord {}
+impl LatestCopyRecord for SpaceReservationRecord {}
+impl LatestCopyRecord for AllocationRecord {}
+impl LatestCopyRecord for AllocationIntentRecord {}
+impl LatestCopyRecord for ExtentNodeRecord {}
+impl LatestCopyRecord for InodeRecord {}
 
 pub(crate) trait PersistentMetadataRecord: Copy + Pod {
     fn metadata_header(&self) -> &PersistentMetadataHeader;
@@ -1391,7 +1688,7 @@ impl PersistentMetadataRecord for PendingExtentMutationRecord {
     }
 }
 
-impl AuthoritativeMetadataRecord for PendingExtentMutationRecord {}
+impl LatestCopyRecord for PendingExtentMutationRecord {}
 
 // Recovery regression tests: these are newly authored, not recovered source.
 #[cfg(any(test, ktest))]
@@ -1542,5 +1839,79 @@ mod recovery_tests {
             .unwrap()
             .validate_v5_for_level(1)
             .unwrap();
+    }
+
+    #[cfg_attr(ktest, ostd::prelude::ktest)]
+    #[cfg_attr(not(ktest), test)]
+    fn allocation_intent_commits_one_complete_maximum_payload() {
+        let mut ranges = [AllocationIntentRange::EMPTY; ALLOCATION_INTENT_RANGE_CAPACITY];
+        for (index, range) in ranges.iter_mut().enumerate() {
+            *range = AllocationIntentRange::new(
+                u32::try_from(index).unwrap(),
+                10_000 + u64::try_from(index).unwrap(),
+                1,
+            )
+            .unwrap();
+        }
+        let mut record = AllocationIntentRecord::new(1, 2, 1).unwrap();
+        assert!(!record.is_active().unwrap());
+        record.prepare(41, &ranges).unwrap();
+        assert!(!record.is_active().unwrap());
+        record.activate(41).unwrap();
+        assert!(record.is_active().unwrap());
+        assert_eq!(record.transaction_generation().unwrap(), 41);
+        assert_eq!(record.ranges().unwrap(), &ranges);
+        assert_eq!(
+            AllocationIntentRecord::decode(record.as_bytes()).unwrap(),
+            record
+        );
+    }
+
+    #[cfg_attr(ktest, ostd::prelude::ktest)]
+    #[cfg_attr(not(ktest), test)]
+    fn allocation_intent_rejects_torn_or_mismatched_active_payload() {
+        let range = AllocationIntentRange::new(3, 4096, 8).unwrap();
+        let mut record = AllocationIntentRecord::new(1, 2, 1).unwrap();
+        record.prepare(7, &[range]).unwrap();
+        record.activate(7).unwrap();
+
+        let mut mismatched = record;
+        mismatched.commit_word = ALLOCATION_INTENT_ACTIVE_BIT | 8;
+        assert!(mismatched.validate().is_err());
+
+        let mut torn = record;
+        torn.ranges[0].first_block ^= 1;
+        assert!(torn.validate().is_err());
+
+        record.deactivate().unwrap();
+        assert!(!record.is_active().unwrap());
+        assert!(record.validate().is_ok());
+    }
+
+    #[cfg_attr(ktest, ostd::prelude::ktest)]
+    #[cfg_attr(not(ktest), test)]
+    fn allocation_intent_selects_newest_complete_active_version() {
+        let range = AllocationIntentRange::new(3, 4096, 8).unwrap();
+        let mut older = AllocationIntentRecord::new(1, 2, 1).unwrap();
+        older.prepare(7, &[range]).unwrap();
+        older.activate(7).unwrap();
+        let mut newer = AllocationIntentRecord::new(1, 2, 1).unwrap();
+        newer.prepare(8, &[range]).unwrap();
+        newer.activate(8).unwrap();
+        assert_eq!(
+            select_active_allocation_intent(&older, &newer).unwrap(),
+            Some(1)
+        );
+
+        newer.ranges[0].first_block ^= 1;
+        assert_eq!(
+            select_active_allocation_intent(&older, &newer).unwrap(),
+            Some(0)
+        );
+        older.deactivate().unwrap();
+        assert_eq!(
+            select_active_allocation_intent(&older, &newer).unwrap(),
+            None
+        );
     }
 }

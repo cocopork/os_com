@@ -158,7 +158,7 @@ pub(crate) static NV_FOREGROUND_ALLOCATION_RECORD_PUBLISH: Metric = Metric::new(
 pub(crate) static NV_FOREGROUND_ALLOCATION_RECORD_RECLAIM: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PRE_GUARD: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PUBLICATION_ACQUIRE: Metric = Metric::new();
-pub(crate) static NV_FOREGROUND_GUARDED_AUTHORITY: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_GUARDED_LATEST_COPY: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PLAN: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PLAN_INODE: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PLAN_REDIRECT: Metric = Metric::new();
@@ -731,8 +731,8 @@ pub(super) fn dump_snapshot(
             &NV_FOREGROUND_PUBLICATION_ACQUIRE,
         ),
         (
-            "nv_foreground_guarded_authority",
-            &NV_FOREGROUND_GUARDED_AUTHORITY,
+            "nv_foreground_guarded_latest_copy",
+            &NV_FOREGROUND_GUARDED_LATEST_COPY,
         ),
         ("nv_foreground_plan", &NV_FOREGROUND_PLAN),
         ("nv_foreground_plan_inode", &NV_FOREGROUND_PLAN_INODE),

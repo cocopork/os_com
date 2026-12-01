@@ -21,6 +21,15 @@ pub trait FileSystem: Any + Sync + Send {
     /// Syncs the file system.
     fn sync(&self) -> Result<()>;
 
+    /// Prepares the file system for detachment from its mount.
+    ///
+    /// Implementations may stop background workers and finish clean-unmount
+    /// metadata here. The default is sufficient for filesystems whose `sync`
+    /// operation completes all teardown work.
+    fn unmount(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Returns the root inode of this file system.
     ///
     /// For each mount, the VFS invokes this method only once and eagerly when

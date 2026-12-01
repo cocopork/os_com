@@ -78,7 +78,7 @@
 //!   on-disk revoke *blocks* (P7b-3, at the chain head): the walkers here
 //!   step over a same-tid revoke block positionally — its records serve
 //!   mount-time recovery's PASS_REVOKE; the live checkpoint's suppression
-//!   authority is the in-memory table, published at commit step 6 with
+//!   source of truth is the in-memory table, published at commit step 6 with
 //!   identical `(block, tid)` content. Any other block type where a chain
 //!   block is expected is corruption (`EUCLEAN`), never panicked on.
 //! - On a csum v2/v3 journal (admitted since P7a-4), [`apply_log_transaction`]
@@ -248,7 +248,7 @@ pub(super) fn apply_log_transaction(
         }
         // A same-tid revoke block (P7b-3 writes them at the chain head) is a
         // legitimate one-block chain member: step over it. Its records are
-        // not read here — this apply's suppression authority is the
+        // not read here — this apply's suppression source of truth is the
         // `revoked` table the caller passed (the live committed-revoke
         // memory for checkpoint; the PASS_REVOKE-built table, parsed from
         // exactly these blocks, for mount-time replay).
@@ -656,7 +656,7 @@ pub(super) fn checkpoint_advance(
     //
     // The same critical section evicts the retained after-images this pass made
     // durable (their final-location writes are behind the barrier above, so the
-    // device is authoritative for them again). The tid comparison keeps an image
+    // device is current for them again). The tid comparison keeps an image
     // from a commit NEWER than `applied_through`: evicting it would hand a
     // later capture the device's still-lagging bytes.
     {

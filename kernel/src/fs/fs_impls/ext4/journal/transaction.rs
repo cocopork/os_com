@@ -519,7 +519,7 @@ impl Transaction {
     /// reading the device inside that window would capture stale bytes for every
     /// sub-block neighbor this transaction does not patch (see
     /// [`UncheckpointedImage`]). Without a retained image the device is
-    /// authoritative and is read directly.
+    /// current and is read directly.
     ///
     /// Idempotent — if the block is already captured, does nothing (it is *not*
     /// re-seeded, so any patches already applied survive) and returns the
@@ -621,7 +621,7 @@ impl Transaction {
     /// under the journal state lock only after the commit block is durable;
     /// publishing at `running.take()` time instead would let the inline
     /// tail-drain checkpoint suppress older transactions' images on the
-    /// authority of a commit a crash could still erase (see the
+    /// source of truth of a commit a crash could still erase (see the
     /// [`revoke`](super::revoke) module docs on publication).
     pub(super) fn stash_revokes(&self, table: &mut RevokeTable) {
         for &bid in &self.revoked {

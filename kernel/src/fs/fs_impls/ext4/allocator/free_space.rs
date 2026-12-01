@@ -2,7 +2,7 @@
 
 use super::super::prelude::*;
 
-/// A bounded segment tree over 64-block words. Bitmap remains authoritative.
+/// A bounded segment tree over 64-block words. Bitmap remains current.
 pub(in crate::fs::fs_impls::ext4) struct FreeSpaceIndex {
     words: Vec<u64>,
     tree: Vec<Summary>,

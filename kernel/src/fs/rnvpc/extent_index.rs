@@ -69,7 +69,7 @@ impl ExtentRuntimeIndex {
             return_errno_with_message!(Errno::EINVAL, "extent cache capacity is zero");
         }
         if !root.is_none() {
-            let root_record = pool.read_authoritative_metadata::<ExtentNodeRecord>(root)?;
+            let root_record = pool.read_latest_metadata::<ExtentNodeRecord>(root)?;
             Self::validate_owner(&root_record, fs_id, inode)?;
         }
         let observed_mutation_epoch = pool.extent_mutation_epoch();
@@ -171,7 +171,7 @@ impl ExtentRuntimeIndex {
         if !replacement.is_none() {
             let node = self
                 .pool
-                .read_authoritative_metadata::<ExtentNodeRecord>(replacement)?;
+                .read_latest_metadata::<ExtentNodeRecord>(replacement)?;
             Self::validate_owner(&node, self.fs_id, self.inode)?;
         }
 
@@ -226,9 +226,7 @@ impl ExtentRuntimeIndex {
         }
 
         if let Some(inode_ref) = self.pool.fixed_inode_ref(self.fs_id, self.inode)? {
-            let inode = self
-                .pool
-                .read_authoritative_metadata::<InodeRecord>(inode_ref)?;
+            let inode = self.pool.read_latest_metadata::<InodeRecord>(inode_ref)?;
             *self.root.write() = inode.extent_root();
         }
         self.clear_rebuildable_indexes();
@@ -250,7 +248,7 @@ impl ExtentRuntimeIndex {
 
         let node = self
             .pool
-            .read_authoritative_metadata::<ExtentNodeRecord>(reference)?;
+            .read_latest_metadata::<ExtentNodeRecord>(reference)?;
         Self::validate_owner(&node, self.fs_id, self.inode)?;
 
         let mut indexes = self.indexes.lock();

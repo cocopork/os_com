@@ -3512,7 +3512,7 @@ impl WriteAccess<'_> {
 ///
 /// `journal` is `None` on a non-journaled volume — and during mount, before
 /// the journal is published, when replay has already made the device
-/// authoritative — leaving those reads plain device reads (Phases 1–3
+/// current — leaving those reads plain device reads (Phases 1–3
 /// unchanged).
 pub(super) fn read_metadata_block(
     journal: Option<&Journal>,
@@ -4797,7 +4797,7 @@ mod tests {
         let device = f.fixture.ext4.block_device().clone();
 
         let bid: Ext4Bid = 501;
-        // Txn 1 writes [0..4]; commit + checkpoint make the device authoritative.
+        // Txn 1 writes [0..4]; commit + checkpoint make the device current.
         let h1 = journal_start(&f.journal, 4).unwrap();
         get_write_access(Some(&h1), bid)
             .unwrap()

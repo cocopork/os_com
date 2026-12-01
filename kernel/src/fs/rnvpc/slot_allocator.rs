@@ -12,7 +12,7 @@ use ostd::cpu::num_cpus;
 use crate::prelude::*;
 
 const MIN_DOMAIN_PAGES: usize = 1_024;
-const AUTHORITATIVE_RETRIES: usize = 2;
+const LATEST_COPY_RETRIES: usize = 2;
 
 pub(super) struct NvSlotAllocator {
     domains: Box<[NvAllocationDomain]>,
@@ -292,7 +292,7 @@ impl NvSlotAllocator {
         if let Some(range) = self.try_allocate_exact(pages, hint, true)? {
             return Ok(Some(range));
         }
-        for _ in 0..AUTHORITATIVE_RETRIES {
+        for _ in 0..LATEST_COPY_RETRIES {
             let before = self.generations();
             let allocation = self.try_allocate_exact(pages, hint, false)?;
             let stable = before == self.generations();

@@ -17,26 +17,24 @@ use ostd::{cpu::CpuId, mm::USegment, sync::WaitQueue, util::id_set::Id};
 use super::index::ReverseExtentRef;
 use super::{
     backend::NvMemoryBackend,
-    baseline_generation::{
-        BaselineGenerationMap, BaselineMutationGuard, BaselineRangeClaim, BaselineRangeToken,
-    },
     capacity::{CapacityState, PoolClass, RnvpcStats},
     config::RnvpcConfig,
     data_page::DataPageState,
     descriptor::{
-        NvDescriptor, NvObjectKind, NvObjectState, NvRedirectAuthority, NvRedirectExtentRecord,
+        NvDescriptor, NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy,
     },
     extent_target::ExtentTarget,
     fault::{FaultPoint, inject},
     id::{NvFrameId, NvPageId},
     index::{DirtyNvPage, IndexCounters, PageEntry, PageIndex, PageKey, Residency, RuntimeHandle},
     metadata::{
-        AuthoritativeMetadataRecord, EXTENT_ENTRY_LOGICAL_OFFSET, EXTENT_ENTRY_RANGE_OFFSET,
+        ALLOCATION_INTENT_COMMIT_WORD_OFFSET, ALLOCATION_INTENT_LOGICAL_INDICES,
+        AllocationIntentRecord, EXTENT_ENTRY_LOGICAL_OFFSET, EXTENT_ENTRY_RANGE_OFFSET,
         EXTENT_ENTRY_TARGET_OFFSET, EXTENT_NODE_ENTRY_CAPACITY,
         EXTENT_NODE_LEVEL_COUNT_FLAGS_OFFSET, EXTENT_NODE_RIGHT_SIBLING_OFFSET, ExtentDataRef,
         ExtentMutationPhase, ExtentNodeRecord, ExtentRecordEntry, INODE_BLOCK_COUNT_OFFSET,
         INODE_EXTENT_ROOT_OFFSET, INODE_FILE_SIZE_OFFSET, INODE_GENERATION_OFFSET, InodeRecord,
-        PENDING_EXTENT_MUTATION_STATE_OFFSET, PendingExtentMutationRecord,
+        LatestCopyRecord, PENDING_EXTENT_MUTATION_STATE_OFFSET, PendingExtentMutationRecord,
         PersistentMetadataHeader, PersistentMetadataKind, PersistentMetadataRecord,
         PersistentObjectRef, extent_entry_field_offset,
     },
@@ -441,7 +439,6 @@ pub(crate) struct Rnvpc {
     // Completion checks this inode-sharded directory instead of `state`.
     pending_extent_index: PendingExtentIndex,
     redirects: RedirectDirectory,
-    baseline_generations: BaselineGenerationMap,
     recovered_pcache: Mutex<Option<recover::RecoveredPcacheCatalog>>,
     objects: ObjectTable,
     // Diagnostic total only. Admission/freeing uses the slot-protected pins.
@@ -454,7 +451,7 @@ pub(crate) struct Rnvpc {
     #[cfg(ktest)]
     migration_claim_leaf_reads: AtomicU64,
     #[cfg(ktest)]
-    authoritative_metadata_reads: AtomicU64,
+    latest_metadata_reads: AtomicU64,
     #[cfg(ktest)]
     extent_tree_lookups: AtomicU64,
     high_water_wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -493,7 +490,6 @@ pub(crate) struct ClaimedMigrationPage {
 
 #[cfg(ktest)]
 pub(crate) struct ClaimedRedirectRange {
-    pub(crate) baseline_token: BaselineRangeToken,
     pub(crate) pages: Vec<ClaimedRedirectPage>,
 }
 
@@ -502,7 +498,6 @@ pub(crate) struct ClaimedRedirectPage {
     pub(crate) key: PageKey,
     pub(crate) handle: DescriptorHandle,
     pub(crate) pin: PinnedDataPage,
-    pub(crate) baseline_generation: u64,
 }
 
 pub(crate) struct ClaimedDirtyExtent {
@@ -515,13 +510,11 @@ pub(crate) struct ClaimedDirtyExtent {
     slot_len: usize,
     generation: u64,
     leases: Mutex<ClaimedDirtyExtentLeases>,
-    pub(crate) baseline_token: Arc<BaselineRangeToken>,
 }
 
 struct ClaimedDirtyExtentLeases {
     logical_lease: Option<MigrationExtentLease>,
     slot_lease: Option<NvSlotRangeLease>,
-    baseline_claim: Option<BaselineRangeClaim>,
 }
 
 impl ClaimedDirtyExtent {
@@ -567,28 +560,20 @@ impl ClaimedDirtyExtent {
     }
 
     pub(crate) fn complete_success(&self) -> Result<()> {
-        let (logical, baseline) = {
+        let logical = {
             let mut leases = self.leases.lock();
             if leases.slot_lease.is_some() {
                 return_errno_with_message!(Errno::EBUSY, "physical migration lease is active");
             }
-            let logical = leases
+            leases
                 .logical_lease
                 .take()
-                .ok_or_else(|| Error::new(Errno::ESTALE))?;
-            let baseline = leases
-                .baseline_claim
-                .take()
-                .ok_or_else(|| Error::new(Errno::ESTALE))?;
-            (logical, baseline)
+                .ok_or_else(|| Error::new(Errno::ESTALE))?
         };
         if let Err(error) = self.pool.redirects.complete_extent(&logical) {
-            let mut leases = self.leases.lock();
-            leases.logical_lease = Some(logical);
-            leases.baseline_claim = Some(baseline);
+            self.leases.lock().logical_lease = Some(logical);
             return Err(error);
         }
-        self.pool.baseline_generations.release_range(baseline);
         note_data_page_lease_change();
         Ok(())
     }
@@ -596,17 +581,10 @@ impl ClaimedDirtyExtent {
 
 impl Drop for ClaimedDirtyExtent {
     fn drop(&mut self) {
-        let (baseline, slot, logical) = {
+        let (slot, logical) = {
             let mut leases = self.leases.lock();
-            (
-                leases.baseline_claim.take(),
-                leases.slot_lease.take(),
-                leases.logical_lease.take(),
-            )
+            (leases.slot_lease.take(), leases.logical_lease.take())
         };
-        if let Some(claim) = baseline {
-            self.pool.baseline_generations.release_range(claim);
-        }
         if let Some(lease) = slot {
             let _ = self.pool.objects.release_migration_range(lease);
         }
@@ -701,7 +679,7 @@ impl<T: PersistentMetadataRecord> Deref for BoxedMetadataRecord<T> {
 impl Rnvpc {
     /// Three persistent pages represent one resident group. Reserving sixteen
     /// metadata pages per cache entry leaves replacement headroom and most of
-    /// the metadata reserve for inode and extent authority.
+    /// the metadata reserve for inode and extent latest_copy.
     pub(crate) fn allocation_group_cache_limit(&self) -> usize {
         (self.config.meta_reserve_pages() / 16).max(1)
     }
@@ -809,7 +787,6 @@ impl Rnvpc {
             repair_workspace: Mutex::new(RepairWorkspace::new(config.meta_reserve_pages())),
             pending_extent_index: PendingExtentIndex::new(),
             redirects: RedirectDirectory::new()?,
-            baseline_generations: BaselineGenerationMap::new()?,
             recovered_pcache: Mutex::new(None),
             allocation: AllocationState::new(config)?,
             state: SpinLock::new(PoolState {
@@ -828,7 +805,7 @@ impl Rnvpc {
             #[cfg(ktest)]
             migration_claim_leaf_reads: AtomicU64::new(0),
             #[cfg(ktest)]
-            authoritative_metadata_reads: AtomicU64::new(0),
+            latest_metadata_reads: AtomicU64::new(0),
             #[cfg(ktest)]
             extent_tree_lookups: AtomicU64::new(0),
             high_water_wake,
@@ -870,8 +847,8 @@ impl Rnvpc {
     }
 
     #[cfg(ktest)]
-    pub(crate) fn authoritative_metadata_reads(&self) -> u64 {
-        self.authoritative_metadata_reads.load(Ordering::Acquire)
+    pub(crate) fn latest_metadata_reads(&self) -> u64 {
+        self.latest_metadata_reads.load(Ordering::Acquire)
     }
 
     #[cfg(ktest)]
@@ -936,9 +913,9 @@ impl Rnvpc {
             redirect_extents,
         } = recovered;
         for record in &redirect_extents {
-            match record.authority()? {
-                NvRedirectAuthority::NvAuthoritative => {}
-                NvRedirectAuthority::SsdAuthoritativePendingFree => {
+            match record.latest_copy()? {
+                NvRedirectLatestCopy::LatestOnNv => {}
+                NvRedirectLatestCopy::LatestOnSsdPendingFree => {
                     if record.logical_range()?.any(|logical| {
                         data.selected.contains_key(&PageKey::new(
                             record.fs_id(),
@@ -994,7 +971,7 @@ impl Rnvpc {
         )?;
         for record in redirect_extents
             .iter()
-            .filter(|record| record.authority().ok() == Some(NvRedirectAuthority::NvAuthoritative))
+            .filter(|record| record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnNv))
         {
             let entry = Arc::new(DirtyNvExtentEntry::new(*record)?);
             let slots = entry.nv_slot_range();
@@ -1084,7 +1061,7 @@ impl Rnvpc {
             persist.clear_frames(&slots, None)?;
         }
         for record in redirect_extents.iter().filter(|record| {
-            record.authority().ok() == Some(NvRedirectAuthority::SsdAuthoritativePendingFree)
+            record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnSsdPendingFree)
         }) {
             let head = usize::try_from(record.nv_slot_start())
                 .map_err(|_| Error::new(Errno::EOVERFLOW))?;
@@ -1557,7 +1534,7 @@ impl Rnvpc {
     /// Changes runtime state for a page owned by the redirect directory.
     ///
     /// Unlike [`Self::transition_data_page`], this does not duplicate the
-    /// state into the legacy `PageIndex`; redirect handles are authoritative.
+    /// state into the legacy `PageIndex`; redirect handles are current.
     pub(crate) fn transition_redirect_data_page(
         &self,
         id: NvPageId,
@@ -2996,7 +2973,7 @@ impl Rnvpc {
             usize::try_from(locator.leaf_slot()).map_err(|_| Error::new(Errno::EOVERFLOW))?,
         )?;
         let leaf_ref = self.persistent_metadata_ref(frame)?;
-        let leaf = self.read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)?;
+        let leaf = self.read_latest_metadata::<ExtentNodeRecord>(leaf_ref)?;
         let entry = leaf.entry(locator.entry_index())?;
         let forward_matches = match entry.data_ref()? {
             ExtentDataRef::Nv(_) => {
@@ -3032,7 +3009,7 @@ impl Rnvpc {
             usize::try_from(locator.leaf_slot()).map_err(|_| Error::new(Errno::EOVERFLOW))?,
         )?;
         let leaf_ref = self.persistent_metadata_ref(frame)?;
-        let leaf = self.read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)?;
+        let leaf = self.read_latest_metadata::<ExtentNodeRecord>(leaf_ref)?;
         let entry = leaf.entry(locator.entry_index())?;
         if leaf.level() != 0
             || entry.nv_slot_at(expected_key.page_index)? != reference.slot_plus_one()
@@ -3077,7 +3054,7 @@ impl Rnvpc {
             usize::try_from(first_locator.leaf_slot()).map_err(|_| Error::new(Errno::EOVERFLOW))?,
         )?;
         let leaf_ref = self.persistent_metadata_ref(frame)?;
-        let leaf = self.read_authoritative_metadata_boxed::<ExtentNodeRecord>(leaf_ref)?;
+        let leaf = self.read_latest_metadata_boxed::<ExtentNodeRecord>(leaf_ref)?;
         #[cfg(ktest)]
         self.migration_claim_leaf_reads
             .fetch_add(1, Ordering::Relaxed);
@@ -3269,7 +3246,7 @@ impl Rnvpc {
             if self.persistent_metadata_kind(reference)? != PersistentMetadataKind::ExtentNode {
                 continue;
             }
-            let node = self.read_authoritative_metadata::<ExtentNodeRecord>(reference)?;
+            let node = self.read_latest_metadata::<ExtentNodeRecord>(reference)?;
             if node.level() == 0
                 && node.entries()?.iter().any(|entry| {
                     matches!(entry.data_ref(), Ok(ExtentDataRef::Nv(_)))
@@ -3445,7 +3422,7 @@ impl Rnvpc {
     }
 
     /// Enumerates fixed roots, including recovered inodes not yet accessed by VFS.
-    /// Refuse changing authority schemes while this pool still owns the filesystem.
+    /// Refuse changing source of truth schemes while this pool still owns the filesystem.
     pub(crate) fn validate_fs_mode(&self, fs_id: u64, uses_wal: Option<bool>) -> Result<()> {
         for reference in self.committed_metadata_refs() {
             let key = self.persistent_metadata_key(reference)?;
@@ -3537,7 +3514,7 @@ impl Rnvpc {
             return Ok(None);
         };
         let record = self
-            .read_authoritative_metadata::<InodeRecord>(reference)
+            .read_latest_metadata::<InodeRecord>(reference)
             .map_err(|_| Error::new(Errno::EUCLEAN))?;
         if record.header().fs_id() != fs_id || record.header().inode() != inode {
             return_errno_with_message!(Errno::EUCLEAN, "fixed inode root identity mismatch");
@@ -3559,7 +3536,7 @@ impl Rnvpc {
         {
             return_errno_with_message!(Errno::EEXIST, "fixed inode root already exists");
         }
-        self.persist_authoritative_metadata(key, record, fault)
+        self.persist_latest_metadata(key, record, fault)
     }
 
     /// Persists a new image into an inode's existing NVBH without changing its
@@ -3662,7 +3639,7 @@ impl Rnvpc {
         if publication.fs_id != key.fs_id || publication.inode != key.inode {
             return_errno_with_message!(Errno::EPERM, "inode root update lacks publication right");
         }
-        self.read_authoritative_metadata_boxed::<ExtentNodeRecord>(new_root)?;
+        self.read_latest_metadata_boxed::<ExtentNodeRecord>(new_root)?;
         {
             let mut state = self.objects.lock_checked(frame.index())?;
             let object = state
@@ -3733,8 +3710,8 @@ impl Rnvpc {
         if publication.fs_id != key.fs_id || publication.inode != key.inode {
             return_errno_with_message!(Errno::EPERM, "inode root repair lacks publication right");
         }
-        self.read_authoritative_metadata_boxed::<ExtentNodeRecord>(old_root)?;
-        self.read_authoritative_metadata_boxed::<ExtentNodeRecord>(new_root)?;
+        self.read_latest_metadata_boxed::<ExtentNodeRecord>(old_root)?;
+        self.read_latest_metadata_boxed::<ExtentNodeRecord>(new_root)?;
 
         {
             let mut state = self.objects.lock_checked(frame.index())?;
@@ -4086,7 +4063,7 @@ impl Rnvpc {
     /// The descriptor, slot, and allocation sequence remain unchanged. The
     /// caller must serialize semantic field ordering; this primitive only
     /// provides exclusive access and the content-persist/fence boundary.
-    pub(crate) fn update_authoritative_metadata_in_place<T>(
+    pub(crate) fn update_latest_metadata_in_place<T>(
         self: &Arc<Self>,
         publication: &PublicationGuard,
         current: PersistentObjectRef,
@@ -4094,7 +4071,7 @@ impl Rnvpc {
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         record.validate_record()?;
         let (frame, key) = self.metadata_identity(current)?;
@@ -4108,7 +4085,7 @@ impl Rnvpc {
                 "metadata update lacks the inode publication right"
             );
         }
-        self.update_authoritative_metadata_in_place_inner(
+        self.update_latest_metadata_in_place_inner(
             frame,
             current,
             record,
@@ -4119,7 +4096,7 @@ impl Rnvpc {
 
     /// Updates a typed metadata object while holding its semantic mutation
     /// guard, independent of inode publication ownership.
-    pub(crate) fn update_authoritative_metadata_with_guard<T>(
+    pub(crate) fn update_latest_metadata_with_guard<T>(
         self: &Arc<Self>,
         guard: &MetadataMutationGuard,
         current: PersistentObjectRef,
@@ -4127,7 +4104,7 @@ impl Rnvpc {
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         let profile_leaf = LATENCY_ENABLED
             && matches!(
@@ -4142,7 +4119,7 @@ impl Rnvpc {
         if profile_leaf {
             LATENCY_STATS.leaf_update_validate.record_since(started);
         }
-        self.update_authoritative_metadata_in_place_inner(frame, current, record, fault, None)
+        self.update_latest_metadata_in_place_inner(frame, current, record, fault, None)
     }
 
     /// Commits one extent target with a single aligned 8-byte persistent store.
@@ -4441,7 +4418,7 @@ impl Rnvpc {
         result.map(|_| current)
     }
 
-    fn update_authoritative_metadata_in_place_inner<T>(
+    fn update_latest_metadata_in_place_inner<T>(
         self: &Arc<Self>,
         frame: NvFrameId,
         current: PersistentObjectRef,
@@ -4450,7 +4427,7 @@ impl Rnvpc {
         publication_role: Option<PublicationRole>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         // Guarded extent-node updates are completion's leaf path; foreground uses publication.
         let profile_leaf = LATENCY_ENABLED
@@ -4563,16 +4540,16 @@ impl Rnvpc {
         self.decode_metadata_pin(self.pin_persistent_metadata(reference)?)
     }
 
-    /// Persists the first version of an authoritative EXT4 metadata object and
+    /// Persists the first version of an current EXT4 metadata object and
     /// returns its generation-checked NV identity.
-    pub(crate) fn persist_authoritative_metadata<T>(
+    pub(crate) fn persist_latest_metadata<T>(
         self: &Arc<Self>,
         key: PageKey,
         record: &T,
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         let (frame, _) = self.persist_metadata_record_inner(key, record, fault, false, None)?;
         self.persistent_metadata_ref(frame)
@@ -4580,51 +4557,49 @@ impl Rnvpc {
 
     /// CoW-replaces exactly `current`; a reference to any older generation is
     /// rejected with `ESTALE` instead of silently replacing the latest object.
-    pub(crate) fn replace_authoritative_metadata<T>(
+    pub(crate) fn replace_latest_metadata<T>(
         self: &Arc<Self>,
         current: PersistentObjectRef,
         record: &T,
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         let (_, key) = self.metadata_identity(current)?;
-        let _ = self.read_authoritative_metadata::<T>(current)?;
+        let _ = self.read_latest_metadata::<T>(current)?;
         let (frame, _) =
             self.persist_metadata_record_inner(key, record, fault, true, Some(current))?;
         self.persistent_metadata_ref(frame)
     }
 
-    /// Reads an authoritative object by stable NV identity, never by logical
+    /// Reads an current object by stable NV identity, never by logical
     /// key or a cached `NvFrameId`.
-    pub(crate) fn read_authoritative_metadata<T>(
+    pub(crate) fn read_latest_metadata<T>(
         self: &Arc<Self>,
         reference: PersistentObjectRef,
     ) -> Result<T>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         #[cfg(ktest)]
-        self.authoritative_metadata_reads
-            .fetch_add(1, Ordering::Relaxed);
+        self.latest_metadata_reads.fetch_add(1, Ordering::Relaxed);
         self.decode_metadata_pin(self.pin_persistent_metadata(reference)?)
     }
 
-    pub(crate) fn read_authoritative_metadata_boxed<T>(
+    pub(crate) fn read_latest_metadata_boxed<T>(
         self: &Arc<Self>,
         reference: PersistentObjectRef,
     ) -> Result<BoxedMetadataRecord<T>>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         #[cfg(ktest)]
-        self.authoritative_metadata_reads
-            .fetch_add(1, Ordering::Relaxed);
+        self.latest_metadata_reads.fetch_add(1, Ordering::Relaxed);
         self.decode_metadata_pin_boxed(self.pin_persistent_metadata(reference)?)
     }
 
-    pub(crate) fn persist_authoritative_metadata_range(
+    pub(crate) fn persist_latest_metadata_range(
         self: &Arc<Self>,
         reference: PersistentObjectRef,
         offset: usize,
@@ -4671,8 +4646,65 @@ impl Rnvpc {
         result
     }
 
-    pub(crate) fn finish_authoritative_metadata_range_persist(&self) -> Result<()> {
+    pub(crate) fn finish_latest_metadata_range_persist(&self) -> Result<()> {
         self.backend.fence()
+    }
+
+    pub(crate) fn allocation_intent_commit_word(
+        &self,
+        reference: PersistentObjectRef,
+    ) -> Result<u64> {
+        let (frame, key) = self.metadata_identity(reference)?;
+        if !ALLOCATION_INTENT_LOGICAL_INDICES.contains(&key.page_index) {
+            return_errno_with_message!(Errno::EINVAL, "metadata is not an allocation intent");
+        }
+        self.read_metadata_page_value(frame, ALLOCATION_INTENT_COMMIT_WORD_OFFSET)
+    }
+
+    pub(crate) fn deactivate_allocation_intent(
+        self: &Arc<Self>,
+        reference: PersistentObjectRef,
+        transaction_generation: u64,
+    ) -> Result<()> {
+        let commit_word = self.allocation_intent_commit_word(reference)?;
+        if !AllocationIntentRecord::commit_word_is_active(commit_word)?
+            || AllocationIntentRecord::generation_from_commit_word(commit_word)
+                != transaction_generation
+        {
+            return_errno_with_message!(Errno::ESTALE, "allocation intent generation changed");
+        }
+        let inactive_commit_word = transaction_generation.to_ne_bytes();
+        self.persist_latest_metadata_range(
+            reference,
+            ALLOCATION_INTENT_COMMIT_WORD_OFFSET,
+            &inactive_commit_word,
+        )
+        .map_err(|failure| failure.into_error())?;
+        self.finish_latest_metadata_range_persist()
+    }
+
+    pub(crate) fn deactivate_allocation_intent_if_active(
+        self: &Arc<Self>,
+        reference: PersistentObjectRef,
+        transaction_generation: u64,
+    ) -> Result<()> {
+        let commit_word = self.allocation_intent_commit_word(reference)?;
+        if !AllocationIntentRecord::commit_word_is_active(commit_word)? {
+            return Ok(());
+        }
+        if AllocationIntentRecord::generation_from_commit_word(commit_word)
+            != transaction_generation
+        {
+            return_errno_with_message!(Errno::ESTALE, "allocation intent generation changed");
+        }
+        let inactive_commit_word = transaction_generation.to_ne_bytes();
+        self.persist_latest_metadata_range(
+            reference,
+            ALLOCATION_INTENT_COMMIT_WORD_OFFSET,
+            &inactive_commit_word,
+        )
+        .map_err(|failure| failure.into_error())?;
+        self.finish_latest_metadata_range_persist()
     }
 
     fn validate_metadata_identity<T>(key: PageKey, record: &T) -> Result<()>

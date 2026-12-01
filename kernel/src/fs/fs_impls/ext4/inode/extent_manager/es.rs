@@ -71,7 +71,7 @@ struct EsInner {
     /// Entries are pairwise disjoint — [`EsCache::record`] removes every
     /// overlapping entry before inserting — so a range scan is unambiguous.
     map: BTreeMap<Iblock, Extent>,
-    /// Authoritative delayed ownership; never evicted with mapping facts.
+    /// Current delayed ownership; never evicted with mapping facts.
     delayed: BTreeMap<Iblock, Iblock>,
     delayed_count: u64,
     rnvpce_generation: Option<u64>,

@@ -15,7 +15,7 @@ use super::{
     backend::NvMemoryBackend,
     config::{NvSimMode, RnvpcConfig},
     data_page::DataPageState,
-    descriptor::{NvDescriptor, NvObjectState, NvRedirectAuthority},
+    descriptor::{NvDescriptor, NvObjectState, NvRedirectLatestCopy},
     dram::{DramNvBackend, DramNvImage},
     extent_mutation::ExtentMutation,
     fault::{FaultPoint, FaultSpec},
@@ -24,25 +24,78 @@ use super::{
     index::PageKey,
     layout::{commit_offset, descriptor_offset},
     metadata::{
-        ExtentDataRef, ExtentMutationPhase, ExtentNodeRecord, ExtentRecordEntry, InodeRecord,
-        PENDING_EXTENT_MUTATION_LOGICAL_INDEX, PendingExtentMutationRecord, PersistentObjectRef,
+        AllocationIntentRange, AllocationIntentRecord, ExtentDataRef, ExtentMutationPhase,
+        ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX,
+        PendingExtentMutationRecord, PersistentObjectRef,
     },
     redirect_index::{DescriptorHandle, NvExtentEntryState},
     write_transaction::{
-        AuthoritySnapshot, RangeWriteBatch, RangeWritePage, SsdBaselineExtent, SsdMigrationPage,
-        WriteAllocation, WriteExtent, allocation_record_count, authoritative_inode_state,
-        bootstrap_inode_authority, commit_range_write, consume_ssd_capacity_locked,
-        current_page_mapping, mapped_nv_page_ref, plan_range_write, plan_range_write_from_inode,
-        plan_range_write_from_inode_with_ssd_route, publish_ssd_baseline_batch,
-        publish_ssd_baseline_extent, publish_ssd_baseline_extents, range_write_new_pages,
-        reserve_ssd_capacity, space_reservation, test_release_migration_credit_with,
-        visit_ssd_extents,
+        InodeLatestCopySnapshot, RangeWriteBatch, RangeWritePage, SsdBaselineExtent,
+        SsdMigrationPage, WriteAllocation, WriteExtent, allocation_record_count,
+        bootstrap_inode_latest_copy, commit_range_write, consume_ssd_capacity_locked,
+        current_page_mapping, latest_inode_state, mapped_nv_page_ref, plan_range_write,
+        plan_range_write_from_inode, plan_range_write_from_inode_with_ssd_route,
+        publish_ssd_baseline_batch, publish_ssd_baseline_extent, publish_ssd_baseline_extents,
+        range_write_new_pages, reserve_ssd_capacity, space_reservation,
+        test_release_migration_credit_with, visit_ssd_extents,
     },
 };
 use crate::prelude::*;
 
 const ALLOCATION_TEST_FS_ID: u64 = 0xa110_ca7e;
 const ALLOCATION_TEST_GROUP: u32 = 7;
+
+#[ktest]
+fn allocation_intent_slots_survive_restart_and_stale_transaction_is_closed() {
+    const FS_ID: u64 = 0xa110_1e17;
+    const INODE: u64 = 71;
+    let (image, config, pool) = restartable_pool(32);
+    bootstrap_inode_latest_copy(
+        pool.clone(),
+        FS_ID,
+        INODE,
+        &InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap(),
+        None,
+    )
+    .unwrap();
+    let references = {
+        let mutation = ExtentMutation::new(pool.clone(), FS_ID, INODE).unwrap();
+        let references = mutation.open_or_create_allocation_intents(1).unwrap();
+        mutation
+            .publish_allocation_intent(
+                references,
+                2,
+                &[AllocationIntentRange::new(3, 4096, 8).unwrap()],
+            )
+            .unwrap();
+        references
+    };
+    drop(pool);
+    image.simulate_crash();
+
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    let reopened = ExtentMutation::new(recovered.clone(), FS_ID, INODE)
+        .unwrap()
+        .open_or_create_allocation_intents(3)
+        .unwrap();
+    assert_eq!(reopened, references);
+    assert!(reopened.into_iter().all(|reference| {
+        !recovered
+            .read_latest_metadata::<AllocationIntentRecord>(reference)
+            .unwrap()
+            .is_active()
+            .unwrap()
+    }));
+
+    let mutation = ExtentMutation::new(recovered, FS_ID, INODE).unwrap();
+    mutation
+        .publish_allocation_intent(
+            reopened,
+            4,
+            &[AllocationIntentRange::new(4, 8192, 4).unwrap()],
+        )
+        .unwrap();
+}
 
 fn allocation_test_image(generation: u64, fill: u8, free_blocks: u32) -> AllocationGroupImage {
     let mut bitmap = [0u8; PAGE_SIZE];
@@ -213,7 +266,7 @@ fn rnvpce_allocation_bitmap_updates_only_touched_words_and_keeps_chunk_refs() {
         .resident_chunk_refs(ALLOCATION_TEST_FS_ID, ALLOCATION_TEST_GROUP)
         .unwrap();
     let before = backend.stats();
-    let reads = pool.authoritative_metadata_reads();
+    let reads = pool.latest_metadata_reads();
 
     let mut bitmap = *image.bitmap();
     bitmap[8] = 0xff;
@@ -229,7 +282,7 @@ fn rnvpce_allocation_bitmap_updates_only_touched_words_and_keeps_chunk_refs() {
 
     assert_eq!(backend.stats().persist_bytes - before.persist_bytes, 8);
     assert_eq!(
-        pool.authoritative_metadata_reads() - reads,
+        pool.latest_metadata_reads() - reads,
         0,
         "stable chunk refs must avoid full-page validation reads on the hot path"
     );
@@ -428,7 +481,7 @@ fn rnvpce_stale_allocation_snapshot_is_not_reported_as_corruption() {
 }
 
 #[ktest]
-fn rnvpce_allocation_authority_handoff_requires_exact_generation() {
+fn rnvpce_latest_copy_handoff_requires_exact_generation() {
     let config = RnvpcConfig::from_bytes(
         Some(32 * PAGE_SIZE),
         Some(16 * PAGE_SIZE),
@@ -453,7 +506,7 @@ fn rnvpce_allocation_authority_handoff_requires_exact_generation() {
 
     assert_eq!(
         cache
-            .finish_authority_handoff(
+            .finish_latest_copy_handoff(
                 ALLOCATION_TEST_FS_ID + 1,
                 ALLOCATION_TEST_GROUP,
                 first.generation() + 1,
@@ -463,7 +516,7 @@ fn rnvpce_allocation_authority_handoff_requires_exact_generation() {
         Errno::ESTALE
     );
     cache
-        .finish_authority_handoff(
+        .finish_latest_copy_handoff(
             ALLOCATION_TEST_FS_ID + 1,
             ALLOCATION_TEST_GROUP,
             first.generation(),
@@ -1030,9 +1083,7 @@ fn fair_sibling_relink_accepts_existing_slot_plus_one() {
     )
     .expect("a FAIR split must relink a node that already has a right sibling");
 
-    let left = pool
-        .read_authoritative_metadata::<ExtentNodeRecord>(left)
-        .unwrap();
+    let left = pool.read_latest_metadata::<ExtentNodeRecord>(left).unwrap();
     assert_eq!(left.right_sibling_slot(), Some(new_right.slot_plus_one()));
 }
 
@@ -1044,7 +1095,7 @@ fn rnvpce_random_overwrites_leave_baseline_leaf_unchanged() {
     const SSD_START: u64 = 50_000;
     let (_image, _config, pool) = restartable_pool(512);
     let initial = [ExtentRecordEntry::leaf(0, FILE_PAGES as u32, SSD_START, false).unwrap()];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &initial,
         FILE_PAGES * PAGE_SIZE as u64,
@@ -1053,13 +1104,13 @@ fn rnvpce_random_overwrites_leave_baseline_leaf_unchanged() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let inode_before = pool.fixed_inode_ref(FS_ID, INODE).unwrap().unwrap();
     let record_before = pool
-        .read_authoritative_metadata::<InodeRecord>(inode_before)
+        .read_latest_metadata::<InodeRecord>(inode_before)
         .unwrap();
     let root_before = pool
-        .read_authoritative_metadata_boxed::<ExtentNodeRecord>(record_before.extent_root())
+        .read_latest_metadata_boxed::<ExtentNodeRecord>(record_before.extent_root())
         .unwrap();
 
     for iteration in 0..300u64 {
@@ -1107,10 +1158,10 @@ fn rnvpce_random_overwrites_leave_baseline_leaf_unchanged() {
     }
     let inode_after = pool.fixed_inode_ref(FS_ID, INODE).unwrap().unwrap();
     let record_after = pool
-        .read_authoritative_metadata::<InodeRecord>(inode_after)
+        .read_latest_metadata::<InodeRecord>(inode_after)
         .unwrap();
     let root_after = pool
-        .read_authoritative_metadata_boxed::<ExtentNodeRecord>(record_after.extent_root())
+        .read_latest_metadata_boxed::<ExtentNodeRecord>(record_after.extent_root())
         .unwrap();
     assert_eq!(inode_after, inode_before);
     assert_eq!(record_after.header().generation(), 1);
@@ -1124,7 +1175,7 @@ fn fair_split_normalizes_fast_slot_order() {
     const SSD_START: u64 = 50_000;
     let (_image, _config, pool) = restartable_pool(512);
     let initial = [ExtentRecordEntry::leaf(0, 300, SSD_START, false).unwrap()];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &initial,
         300 * PAGE_SIZE as u64,
@@ -1133,7 +1184,7 @@ fn fair_split_normalizes_fast_slot_order() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
 
     let mut logicals: Vec<u64> = (2..=162).step_by(2).collect();
     logicals.extend([1, 164]);
@@ -1410,7 +1461,7 @@ fn rnvpce_redirect_io_middle_page_overwrite_keeps_extent_tree_bytes_unchanged() 
     let pool = test_pool(32, 8, 24, None);
     let baseline = ExtentRecordEntry::leaf(0, 8, 20_000, false).unwrap();
     let baselines = [baseline];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &baselines,
         8 * PAGE_SIZE as u64,
@@ -1419,10 +1470,11 @@ fn rnvpce_redirect_io_middle_page_overwrite_keeps_extent_tree_bytes_unchanged() 
         0,
     )
     .unwrap();
-    let authority = bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let latest_copy =
+        bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let before = pool
         .read_metadata_record::<ExtentNodeRecord>(
-            NvFrameId::try_from(authority.extent_root().slot().unwrap() as usize).unwrap(),
+            NvFrameId::try_from(latest_copy.extent_root().slot().unwrap() as usize).unwrap(),
         )
         .unwrap();
     let spans = [RangeWritePage::new(4, 20_004, 0, PAGE_SIZE, false).unwrap()];
@@ -1450,7 +1502,7 @@ fn rnvpce_redirect_io_middle_page_overwrite_keeps_extent_tree_bytes_unchanged() 
     .unwrap();
     let after = pool
         .read_metadata_record::<ExtentNodeRecord>(
-            NvFrameId::try_from(authority.extent_root().slot().unwrap() as usize).unwrap(),
+            NvFrameId::try_from(latest_copy.extent_root().slot().unwrap() as usize).unwrap(),
         )
         .unwrap();
     assert_eq!(before, after);
@@ -1519,7 +1571,7 @@ fn rnvpce_redirect_io_128k_overwrite_publishes_one_redirect_range() {
     let pool = test_pool(64, 8, 56, None);
     let baseline = ExtentRecordEntry::leaf(0, 32, 40_000, false).unwrap();
     let baselines = [baseline];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &baselines,
         32 * PAGE_SIZE as u64,
@@ -1528,7 +1580,7 @@ fn rnvpce_redirect_io_128k_overwrite_publishes_one_redirect_range() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let spans = (0..32)
         .map(|page| RangeWritePage::new(page, 40_000 + page, 0, PAGE_SIZE, false).unwrap())
         .collect::<Vec<_>>();
@@ -1611,11 +1663,11 @@ fn rnvpce_redirect_newer_than_inode_generation_is_ignored() {
     const INODE: u64 = 44;
     let (image, config, pool) = restartable_pool(16);
     let baseline = [ExtentRecordEntry::leaf(0, 1, 41_000, false).unwrap()];
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         pool.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             1,
             &baseline,
             PAGE_SIZE as u64,
@@ -1710,8 +1762,8 @@ fn rnvpce_initial_range_capacity_count_does_not_reread_extent_tree() {
     const FS_ID: u64 = 0xa20a;
     const INODE: u64 = 49;
     let pool = test_pool(64, 8, 56, None);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let spans = (0..32)
         .map(|page| RangeWritePage::new(page, 0, 0, PAGE_SIZE, true).unwrap())
         .collect::<Vec<_>>();
@@ -1726,39 +1778,40 @@ fn rnvpce_initial_range_capacity_count_does_not_reread_extent_tree() {
         (PAGE_SIZE / 512) as u64,
     )
     .unwrap();
-    let reads = pool.authoritative_metadata_reads();
+    let reads = pool.latest_metadata_reads();
 
     assert_eq!(
         range_write_new_pages(&pool, FS_ID, INODE, &request).unwrap(),
         32
     );
     assert!(
-        pool.authoritative_metadata_reads() - reads <= 3,
+        pool.latest_metadata_reads() - reads <= 3,
         "range capacity planning scaled with the 32 member pages"
     );
 }
 
 #[ktest]
-fn rnvpce_cached_inode_authority_reads_record_once() {
+fn rnvpce_cached_latest_inode_reads_record_once() {
     const FS_ID: u64 = 0xa209;
     const INODE: u64 = 48;
     let pool = test_pool(32, 8, 24, None);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    let authority = bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
-    let reads = pool.authoritative_metadata_reads();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    let latest_copy =
+        bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let reads = pool.latest_metadata_reads();
     let notifications = pool.metadata_pin_notifications();
 
     let loaded = pool
-        .read_fixed_inode(FS_ID, INODE, Some(authority.inode()))
+        .read_fixed_inode(FS_ID, INODE, Some(latest_copy.inode()))
         .unwrap()
         .unwrap();
 
-    assert_eq!(loaded.reference(), authority.inode());
+    assert_eq!(loaded.reference(), latest_copy.inode());
     let record = loaded.record();
     assert_eq!(record.header().fs_id(), FS_ID);
     assert_eq!(record.header().inode(), INODE);
     assert_eq!(
-        pool.authoritative_metadata_reads() - reads,
+        pool.latest_metadata_reads() - reads,
         1,
         "a stable fixed-inode reference must decode its record only once"
     );
@@ -1770,26 +1823,27 @@ fn rnvpce_cached_inode_authority_reads_record_once() {
 }
 
 #[ktest]
-fn rnvpce_range_plan_reuses_loaded_inode_authority() {
+fn rnvpce_range_plan_reuses_loaded_latest_inode() {
     const FS_ID: u64 = 0xa20c;
     const INODE: u64 = 51;
     let pool = test_pool(32, 8, 24, None);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    let authority = bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    let latest_copy =
+        bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let loaded = pool
-        .read_fixed_inode(FS_ID, INODE, Some(authority.inode()))
+        .read_fixed_inode(FS_ID, INODE, Some(latest_copy.inode()))
         .unwrap()
         .unwrap();
-    let reads = pool.authoritative_metadata_reads();
+    let reads = pool.latest_metadata_reads();
 
     let plan =
         plan_range_write_from_inode(&pool, FS_ID, INODE, 0, PAGE_SIZE, 0, loaded.record()).unwrap();
 
     assert_eq!(plan.inode_generation, 1);
     assert_eq!(
-        pool.authoritative_metadata_reads() - reads,
+        pool.latest_metadata_reads() - reads,
         1,
-        "a loaded inode authority must not be decoded again while planning"
+        "a loaded inode source of truth must not be decoded again while planning"
     );
 }
 
@@ -1798,8 +1852,8 @@ fn rnvpce_initial_range_commit_does_not_revalidate_each_page() {
     const FS_ID: u64 = 0xa20b;
     const INODE: u64 = 50;
     let pool = test_pool(64, 8, 56, None);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let spans = (0..32)
         .map(|page| RangeWritePage::new(page, 50_000 + page, 0, PAGE_SIZE, true).unwrap())
         .collect::<Vec<_>>();
@@ -1873,11 +1927,11 @@ fn rnvpce_range_write_plan() {
 
     let contiguous = test_pool(128, 32, 96, None);
     let contiguous_extents = [ExtentRecordEntry::leaf(0, 32, 40_000, false).unwrap()];
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         contiguous.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             7,
             &contiguous_extents,
             32 * PAGE_SIZE as u64,
@@ -1942,11 +1996,11 @@ fn rnvpce_range_write_plan() {
         ExtentRecordEntry::leaf(8, 8, 60_000, false).unwrap(),
         ExtentRecordEntry::leaf(20, 4, 70_000, true).unwrap(),
     ];
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         discontinuous.clone(),
         FS_ID,
         INODE + 1,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             3,
             &discontinuous_extents,
             24 * PAGE_SIZE as u64,
@@ -1997,11 +2051,11 @@ fn rnvpce_range_write_plan() {
     );
 
     let empty = test_pool(64, 16, 48, None);
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         empty.clone(),
         FS_ID,
         INODE + 4,
-        &AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap(),
+        &InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap(),
         None,
     )
     .unwrap();
@@ -2028,11 +2082,11 @@ fn rnvpce_range_write_plan() {
 
     let dirty = test_pool(128, 32, 96, None);
     let dirty_extents = [ExtentRecordEntry::leaf(0, 16, 80_000, false).unwrap()];
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         dirty.clone(),
         FS_ID,
         INODE + 2,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             4,
             &dirty_extents,
             16 * PAGE_SIZE as u64,
@@ -2107,11 +2161,11 @@ fn rnvpce_range_write_plan() {
 
     let large = test_pool(256, 64, 192, None);
     let large_extents = [ExtentRecordEntry::leaf(0, 129, 90_000, false).unwrap()];
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         large.clone(),
         FS_ID,
         INODE + 3,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             5,
             &large_extents,
             129 * PAGE_SIZE as u64,
@@ -2169,8 +2223,8 @@ fn dirty_nv_entry_foreground_publishes_one_triple_contiguous_entry() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        persisted.authority().unwrap(),
-        NvRedirectAuthority::NvAuthoritative
+        persisted.latest_copy().unwrap(),
+        NvRedirectLatestCopy::LatestOnNv
     );
     assert_eq!(persisted.logical_range().unwrap(), 0..32);
 }
@@ -2255,7 +2309,7 @@ fn partial_overwrite_redirects_whole_pages_without_splitting_ssd_extent() {
     const SSD_START: u64 = 100_000;
     let pool = test_pool(24, 4, 20, None);
     let baseline = [ExtentRecordEntry::leaf(0, 4, SSD_START, false).unwrap()];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &baseline,
         (4 * PAGE_SIZE) as u64,
@@ -2264,7 +2318,7 @@ fn partial_overwrite_redirects_whole_pages_without_splitting_ssd_extent() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let pages = [
         RangeWritePage::new(1, SSD_START + 1, 0, PAGE_SIZE, false).unwrap(),
         RangeWritePage::new(2, SSD_START + 2, 0, PAGE_SIZE / 2, false).unwrap(),
@@ -2340,7 +2394,7 @@ fn rnvpce_existing_nv_entry_overwrite_reuses_owned_pages() {
     const SSD_START: u64 = 110_000;
     let pool = test_pool(16, 2, 14, None);
     let baseline = [ExtentRecordEntry::leaf(0, 2, SSD_START, false).unwrap()];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &baseline,
         (2 * PAGE_SIZE) as u64,
@@ -2349,7 +2403,7 @@ fn rnvpce_existing_nv_entry_overwrite_reuses_owned_pages() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let pages = [
         RangeWritePage::new(0, SSD_START, 0, PAGE_SIZE, false).unwrap(),
         RangeWritePage::new(1, SSD_START + 1, 0, PAGE_SIZE, false).unwrap(),
@@ -2434,11 +2488,11 @@ fn rnvpce_publication_uncertainty_blocks_existing_nv_overwrite() {
     const INODE: u64 = 86;
     const SSD_BLOCK: u64 = 111_000;
     let pool = test_pool(16, 2, 14, None);
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         pool.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             1,
             &[ExtentRecordEntry::leaf(0, 1, SSD_BLOCK, false).unwrap()],
             PAGE_SIZE as u64,
@@ -2997,8 +3051,6 @@ fn rnvpce_redirect_claim_claims_32_pages_with_one_range_snapshot() {
     let claimed = pool.claim_redirect_range(&snapshot, 32).unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].pages.len(), 32);
-    assert_eq!(claimed[0].baseline_token.logical_start, 0);
-    assert_eq!(claimed[0].baseline_token.generations, vec![0; 32]);
 }
 
 #[allow(dead_code)]
@@ -3066,51 +3118,6 @@ fn rnvpce_redirect_claim_reads_no_extent_leaf() {
 }
 
 #[allow(dead_code)]
-fn rnvpce_redirect_completion_older_bio_owns_page_key_until_release() {
-    const KEY: PageKey = PageKey::new(0xa209, 49, 0);
-    let pool = test_pool(8, 1, 7, None);
-    publish_test_redirect_range(&pool, KEY.fs_id, KEY.inode, 1);
-    let old_snapshot = pool.dirty_redirect_ranges(KEY.fs_id, 1).remove(0);
-    let old_claim = pool.claim_redirect_range(&old_snapshot, 1).unwrap();
-    assert_eq!(old_claim[0].pages.len(), 1);
-
-    let replacement = staged_redirect_page(&pool, 0xf1);
-    pool.publish_redirect_batch(&[(replacement, KEY, 60_000)], None)
-        .unwrap();
-    let new_snapshot = pool.dirty_redirect_ranges(KEY.fs_id, 1).remove(0);
-    assert!(
-        pool.claim_redirect_range(&new_snapshot, 1)
-            .unwrap()
-            .is_empty(),
-        "new generation must not submit while the old SSD BIO owns PageKey"
-    );
-    pool.release_baseline_migration(KEY);
-    assert_eq!(
-        pool.claim_redirect_range(&new_snapshot, 1)
-            .unwrap()
-            .iter()
-            .map(|range| range.pages.len())
-            .sum::<usize>(),
-        1
-    );
-}
-
-#[allow(dead_code)]
-fn rnvpce_redirect_completion_detects_baseline_generation_change() {
-    const FS_ID: u64 = 0xa20a;
-    let pool = test_pool(8, 1, 7, None);
-    publish_test_redirect_range(&pool, FS_ID, 50, 1);
-    let snapshot = pool.dirty_redirect_ranges(FS_ID, 1).remove(0);
-    let claimed = pool.claim_redirect_range(&snapshot, 1).unwrap();
-    assert!(pool.validate_baseline_token(&claimed[0].baseline_token));
-    let key = claimed[0].pages[0].key;
-    assert!(pool.begin_baseline_mutation(&[key]).is_err());
-    pool.release_baseline_migration(key);
-    pool.advance_baseline_generation(FS_ID, 50, 0, 1).unwrap();
-    assert!(!pool.validate_baseline_token(&claimed[0].baseline_token));
-}
-
-#[allow(dead_code)]
 fn rnvpce_redirect_io_write_during_old_writeback_publishes_cow_generation() {
     const KEY: PageKey = PageKey::new(0xa204, 44, 5);
     let pool = test_pool(12, 1, 11, None);
@@ -3154,7 +3161,6 @@ fn rnvpce_old_migration_target_cannot_mutate_new_redirect() {
     assert_eq!(pool.redirect_lookup(KEY), Some(new));
     assert!(!new.migration_target);
     drop(claimed.remove(0));
-    pool.release_baseline_migration(KEY);
 }
 
 #[ktest]
@@ -3268,7 +3274,7 @@ fn rnvpce_recovery_rejects_equal_data_versions() {
 }
 
 #[ktest]
-fn rnvpce_recovery_keeps_all_redirect_states_authoritative() {
+fn rnvpce_recovery_keeps_all_redirect_latest_copy_states() {
     let (image, config, pool) = restartable_pool(8);
     drop(pool);
     for (slot, state) in [
@@ -3393,8 +3399,8 @@ struct ClaimedExtentFixture {
 
 fn claimed_extent_fixture(fs_id: u64, inode: u64, target: u64) -> ClaimedExtentFixture {
     let (_image, _config, pool) = restartable_pool(16);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), fs_id, inode, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), fs_id, inode, &snapshot, None).unwrap();
     let pages = [RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap()];
     let request =
         RangeWriteBatch::new(2, 0, PAGE_SIZE, &[], &pages, 0, 0, (PAGE_SIZE / 512) as u64).unwrap();
@@ -3635,8 +3641,7 @@ fn rnvpce_pending_mark_update_and_reclaim_wait_for_completion_reader() {
         let late_state_thread = late_state.clone();
         let late_reader = crate::thread::kernel_thread::ThreadOptions::new(move || {
             late_state_thread.store(1, Ordering::Release);
-            let result =
-                late_pool.read_authoritative_metadata::<PendingExtentMutationRecord>(reference);
+            let result = late_pool.read_latest_metadata::<PendingExtentMutationRecord>(reference);
             if reclaim {
                 assert_eq!(result.unwrap_err().error(), Errno::ESTALE);
             } else {
@@ -3660,7 +3665,7 @@ fn rnvpce_pending_mark_update_and_reclaim_wait_for_completion_reader() {
             assert!(pool.current_metadata_ref(key).is_none());
         } else {
             assert_eq!(
-                pool.read_authoritative_metadata::<PendingExtentMutationRecord>(reference)
+                pool.read_latest_metadata::<PendingExtentMutationRecord>(reference)
                     .unwrap()
                     .phase()
                     .unwrap(),
@@ -3715,8 +3720,8 @@ fn rnvpce_foreground_batch_updates_each_leaf_once() {
     const FS_ID: u64 = 0x9920;
     const INODE: u64 = 30;
     let (_image, _config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let pages = [
         RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap(),
         RangeWritePage::new(1, 0, 0, PAGE_SIZE, true).unwrap(),
@@ -3753,7 +3758,7 @@ fn rnvpce_foreground_batch_updates_each_leaf_once() {
         .persistent_metadata_ref(NvFrameId::try_from(first_reverse.leaf_slot() as usize).unwrap())
         .unwrap();
     let leaf = pool
-        .read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)
+        .read_latest_metadata::<ExtentNodeRecord>(leaf_ref)
         .unwrap();
     let entries = leaf.entries().unwrap();
     assert_eq!(entries.len(), 1);
@@ -3775,7 +3780,7 @@ fn rnvpce_existing_baseline_overwrite_uses_no_extent_update_session() {
     const SSD_START: u64 = 70_000;
     let (image, config, pool) = restartable_pool(32);
     let initial = [ExtentRecordEntry::leaf(0, FILE_PAGES as u32, SSD_START, false).unwrap()];
-    let snapshot = AuthoritySnapshot::new(
+    let snapshot = InodeLatestCopySnapshot::new(
         1,
         &initial,
         FILE_PAGES * PAGE_SIZE as u64,
@@ -3784,7 +3789,7 @@ fn rnvpce_existing_baseline_overwrite_uses_no_extent_update_session() {
         0,
     )
     .unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let inode_before = pool.fixed_inode_ref(FS_ID, INODE).unwrap().unwrap();
 
     let pages = [
@@ -3822,7 +3827,7 @@ fn rnvpce_existing_baseline_overwrite_uses_no_extent_update_session() {
         Some(inode_before)
     );
     assert_eq!(
-        authoritative_inode_state(&pool, FS_ID, INODE)
+        latest_inode_state(&pool, FS_ID, INODE)
             .unwrap()
             .unwrap()
             .generation(),
@@ -3853,7 +3858,7 @@ fn rnvpce_existing_baseline_overwrite_uses_no_extent_update_session() {
         Some(inode_before)
     );
     assert_eq!(
-        authoritative_inode_state(&recovered, FS_ID, INODE)
+        latest_inode_state(&recovered, FS_ID, INODE)
             .unwrap()
             .unwrap()
             .generation(),
@@ -3881,8 +3886,8 @@ fn rnvpce_new_ssd_baseline_is_published_as_one_dirty_extent() {
     const EXTENT_PAGES: u32 = 32;
     const SSD_START: u64 = 90_000;
     let (_image, _config, pool) = restartable_pool(128);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let field_updates = pool.extent_field_update_sessions();
 
     publish_ssd_baseline_extent(&pool, FS_ID, INODE, LOGICAL_START, EXTENT_PAGES, SSD_START)
@@ -3920,7 +3925,7 @@ fn rnvpce_new_ssd_baseline_is_published_as_one_dirty_extent() {
     assert_eq!(extents[0].length(), EXTENT_PAGES * 2);
     assert_eq!(pool.extent_field_update_sessions() - field_updates, 2);
     assert_eq!(
-        authoritative_inode_state(&pool, FS_ID, INODE)
+        latest_inode_state(&pool, FS_ID, INODE)
             .unwrap()
             .unwrap()
             .generation(),
@@ -3934,8 +3939,8 @@ fn rnvpce_ready_dirty_extents_share_one_baseline_session() {
     const FS_ID: u64 = 0x992a;
     const INODE: u64 = 40;
     let (_image, _config, pool) = restartable_pool(128);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let field_updates = pool.extent_field_update_sessions();
     let extents = [
         SsdBaselineExtent::new(0, 4, 100_000).unwrap(),
@@ -3954,7 +3959,7 @@ fn rnvpce_ready_dirty_extents_share_one_baseline_session() {
     assert_eq!(mappings, vec![(0, 4, 100_000), (8, 4, 200_000)]);
     assert_eq!(pool.extent_field_update_sessions() - field_updates, 2);
     assert_eq!(
-        authoritative_inode_state(&pool, FS_ID, INODE)
+        latest_inode_state(&pool, FS_ID, INODE)
             .unwrap()
             .unwrap()
             .generation(),
@@ -3968,8 +3973,8 @@ fn rnvpce_checkpoint_visits_each_split_baseline_once() {
     const INODE: u64 = 38;
     const EXTENTS: u64 = 512;
     let (_image, _config, pool) = restartable_pool(4096);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
 
     for first in (0..EXTENTS).step_by(32) {
         let mappings = (first..(first + 32).min(EXTENTS))
@@ -4019,8 +4024,8 @@ fn rnvpce_batch_migration_updates_leaf_targets_in_place() {
     const FS_ID: u64 = 0x9921;
     const INODE: u64 = 31;
     let (_image, _config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let pages = [
         RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap(),
         RangeWritePage::new(1, 0, 0, PAGE_SIZE, true).unwrap(),
@@ -4089,7 +4094,7 @@ fn rnvpce_batch_migration_updates_leaf_targets_in_place() {
         .persistent_metadata_ref(NvFrameId::try_from(reverse.leaf_slot() as usize).unwrap())
         .unwrap();
     let before = pool
-        .read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)
+        .read_latest_metadata::<ExtentNodeRecord>(leaf_ref)
         .unwrap()
         .header()
         .generation();
@@ -4130,7 +4135,7 @@ fn rnvpce_batch_migration_updates_leaf_targets_in_place() {
         "claimed extent completion must use its reverse locator instead of routing from root"
     );
     let after = pool
-        .read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)
+        .read_latest_metadata::<ExtentNodeRecord>(leaf_ref)
         .unwrap()
         .header()
         .generation();
@@ -4139,7 +4144,7 @@ fn rnvpce_batch_migration_updates_leaf_targets_in_place() {
         "target-word updates must not rewrite the leaf"
     );
     let migrated = pool
-        .read_authoritative_metadata::<ExtentNodeRecord>(leaf_ref)
+        .read_latest_metadata::<ExtentNodeRecord>(leaf_ref)
         .unwrap();
     let entries = migrated.entries().unwrap();
     assert_eq!(entries.len(), 1);
@@ -4208,8 +4213,8 @@ fn rnvpce_extent_completion_rejects_fragmented_targets_as_one_unit() {
     const FS_ID: u64 = 0x9927;
     const INODE: u64 = 37;
     let (_image, _config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
     let pages = [
         RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap(),
         RangeWritePage::new(1, 0, 0, PAGE_SIZE, true).unwrap(),
@@ -4268,7 +4273,7 @@ fn rnvpce_extent_completion_rejects_fragmented_targets_as_one_unit() {
             mapped_nv_page_ref(&pool, FS_ID, INODE, logical)
                 .unwrap()
                 .is_some(),
-            "a fragmented target run must leave the complete NV extent authoritative"
+            "a fragmented target run must leave the complete NV extent current"
         );
     }
     drop(evictions);
@@ -4279,8 +4284,8 @@ fn rnvpce_completion_batches_credit_and_ledger_across_extents() {
     const FS_ID: u64 = 0x9933;
     const INODE: u64 = 43;
     let (_image, _config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
 
     for (generation, logical) in [(2, 0), (3, 2)] {
         let pages = [RangeWritePage::new(logical, 0, 0, PAGE_SIZE, true).unwrap()];
@@ -4357,8 +4362,8 @@ fn rnvpce_candidate_claim_reads_shared_leaf_once() {
     const FS_ID: u64 = 0x9934;
     const INODE: u64 = 44;
     let (_image, _config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
 
     for (generation, logical) in [(2, 0), (3, 2)] {
         let pages = [RangeWritePage::new(logical, 0, 0, PAGE_SIZE, true).unwrap()];
@@ -4408,9 +4413,10 @@ fn rnvpce_recovery_rebuilds_redirects_without_reverse_edges() {
     const FS_ID: u64 = 0x9925;
     const INODE: u64 = 35;
     let (image, config, pool) = restartable_pool(32);
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    let authority = bootstrap_inode_authority(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
-    let fixed = authority.inode();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    let latest_copy =
+        bootstrap_inode_latest_copy(pool.clone(), FS_ID, INODE, &snapshot, None).unwrap();
+    let fixed = latest_copy.inode();
     let pages = [
         RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap(),
         RangeWritePage::new(1, 0, 0, PAGE_SIZE, true).unwrap(),
@@ -4455,7 +4461,7 @@ fn rnvpce_recovery_rebuilds_redirects_without_reverse_edges() {
         recovered.fixed_inode_ref(FS_ID, INODE).unwrap(),
         Some(fixed)
     );
-    let state = authoritative_inode_state(&recovered, FS_ID, INODE)
+    let state = latest_inode_state(&recovered, FS_ID, INODE)
         .unwrap()
         .unwrap();
     assert_eq!(state.file_size(), input.len() as u64);
@@ -4505,11 +4511,11 @@ fn rnvpce_short_copy_retains_unused_physical_allocation_ownership() {
     const INODE: u64 = 36;
     const SSD_START: u64 = 130_000;
     let pool = test_pool(32, 8, 24, None);
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         pool.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap(),
+        &InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap(),
         None,
     )
     .unwrap();
@@ -4550,12 +4556,24 @@ fn rnvpce_short_copy_retains_unused_physical_allocation_ownership() {
         SSD_START + 2
     );
     assert_eq!(committed.unused_allocations()[0].block_count(), 1);
-    assert_eq!(committed.allocation_records().len(), 1);
-    assert_eq!(allocation_record_count(&pool), 1);
-    for reference in committed.allocation_records() {
-        pool.reclaim_committed_metadata(*reference).unwrap();
-    }
+    assert!(committed.allocation_records().is_empty());
     assert_eq!(allocation_record_count(&pool), 0);
+    let (intent, generation) = committed.allocation_intent().unwrap();
+    assert!(
+        pool.read_latest_metadata::<AllocationIntentRecord>(intent)
+            .unwrap()
+            .is_active()
+            .unwrap()
+    );
+    pool.deactivate_allocation_intent(intent, generation)
+        .unwrap();
+    assert!(
+        !pool
+            .read_latest_metadata::<AllocationIntentRecord>(intent)
+            .unwrap()
+            .is_active()
+            .unwrap()
+    );
 }
 
 #[ktest]
@@ -4565,11 +4583,11 @@ fn rnvpce_adjacent_overwrite_syscalls_extend_one_redirect_entry() {
     const FILE_PAGES: u64 = 8;
     const SSD_START: u64 = 72_000;
     let (image, config, pool) = restartable_pool(32);
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         pool.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             1,
             &[ExtentRecordEntry::leaf(0, FILE_PAGES as u32, SSD_START, false).unwrap()],
             FILE_PAGES * PAGE_SIZE as u64,
@@ -4646,11 +4664,11 @@ fn rnvpce_failed_inode_publication_keeps_redirect_invisible() {
     const INODE: u64 = 37;
     const SSD_BLOCK: u64 = 131_000;
     let (image, config, pool) = restartable_pool(16);
-    bootstrap_inode_authority(
+    bootstrap_inode_latest_copy(
         pool.clone(),
         FS_ID,
         INODE,
-        &AuthoritySnapshot::new(
+        &InodeLatestCopySnapshot::new(
             1,
             &[ExtentRecordEntry::leaf(0, 1, SSD_BLOCK, false).unwrap()],
             PAGE_SIZE as u64,
@@ -4722,15 +4740,15 @@ fn rnvpce_failed_inode_publication_keeps_redirect_invisible() {
 }
 
 #[cfg(any())]
-fn rnvpce_batch_migration_crash_recovers_authoritative_forward_graph() {
+fn rnvpce_batch_migration_crash_recovers_latest_forward_graph() {
     use super::fault::FaultPoint;
     for phase in 0..5 {
         ostd::early_println!("NVPAGE_CRASH_PHASE {}", phase);
         let (image, config, pool) = restartable_pool(48);
         let fs_id = 0x9930 + phase;
         let inode = 51;
-        let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-        bootstrap_inode_authority(pool.clone(), fs_id, inode, &snapshot, None).unwrap();
+        let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+        bootstrap_inode_latest_copy(pool.clone(), fs_id, inode, &snapshot, None).unwrap();
         let pages = [
             RangeWritePage::new(0, 0, 0, PAGE_SIZE, true).unwrap(),
             RangeWritePage::new(1, 0, 0, PAGE_SIZE, true).unwrap(),

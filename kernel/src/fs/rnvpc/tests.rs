@@ -17,7 +17,7 @@ use super::{
     frame::Rnvpc,
     id::{NvFrameId, NvPageId},
     index::{PageKey, ReverseExtentRef},
-    metadata::{ExtentNodeRecord, ExtentRecordEntry, PersistentObjectRef},
+    metadata::{AllocationIntentRange, ExtentNodeRecord, ExtentRecordEntry, PersistentObjectRef},
     write_transaction::{consume_ssd_capacity, reserve_ssd_capacity, space_reservation},
 };
 use crate::prelude::*;
@@ -39,6 +39,61 @@ fn test_pool(
     let backend: Arc<dyn NvMemoryBackend> =
         Arc::new(DramNvBackend::allocate_with_chunk_pages(config, 2).unwrap());
     Arc::new(Rnvpc::new(backend, config, wake).unwrap())
+}
+
+#[ktest]
+fn allocation_intent_slots_are_stable_across_transactions() {
+    let pool = test_pool(64, 32, 32, None);
+    let first = {
+        let mutation = ExtentMutation::new(pool.clone(), 1, 7).unwrap();
+        mutation.open_or_create_allocation_intents(1).unwrap()
+    };
+    assert_eq!(pool.committed_metadata_of(1, 7).len(), 2);
+
+    let second = {
+        let mutation = ExtentMutation::new(pool.clone(), 1, 7).unwrap();
+        mutation.open_or_create_allocation_intents(2).unwrap()
+    };
+    assert_eq!(first, second);
+    assert_eq!(pool.committed_metadata_of(1, 7).len(), 2);
+}
+
+#[ktest]
+fn allocation_intent_hot_path_does_not_decode_the_full_record() {
+    let pool = test_pool(64, 32, 32, None);
+    let mutation = ExtentMutation::new(pool.clone(), 1, 8).unwrap();
+    let references = mutation.open_or_create_allocation_intents(1).unwrap();
+    let reads = pool.latest_metadata_reads();
+
+    let selected = mutation
+        .publish_allocation_intent(
+            references,
+            2,
+            &[AllocationIntentRange::new(3, 4096, 8).unwrap()],
+        )
+        .unwrap();
+    mutation.deactivate_allocation_intent(selected, 2).unwrap();
+
+    assert_eq!(pool.latest_metadata_reads(), reads);
+}
+
+#[ktest]
+fn aborted_allocation_intent_can_be_reused_by_same_generation() {
+    let pool = test_pool(64, 32, 32, None);
+    let mutation = ExtentMutation::new(pool.clone(), 1, 9).unwrap();
+    let references = mutation.open_or_create_allocation_intents(1).unwrap();
+    let range = AllocationIntentRange::new(3, 4096, 8).unwrap();
+    let selected = mutation
+        .publish_allocation_intent(references, 2, &[range])
+        .unwrap();
+
+    pool.deactivate_allocation_intent_if_active(selected, 2)
+        .unwrap();
+    pool.deactivate_allocation_intent_if_active(selected, 2)
+        .unwrap();
+    mutation
+        .publish_allocation_intent(references, 2, &[range])
+        .unwrap();
 }
 
 #[ktest]
@@ -575,9 +630,7 @@ fn install_claimable_nv_extent(
         &[entry],
     )
     .unwrap();
-    let leaf_ref = pool
-        .persist_authoritative_metadata(key, &leaf, None)
-        .unwrap();
+    let leaf_ref = pool.persist_latest_metadata(key, &leaf, None).unwrap();
     let locator = ReverseExtentRef::new(leaf_ref.slot().unwrap(), 0).unwrap();
     for reference in &references {
         pool.install_reverse(*reference, locator).unwrap();
@@ -649,9 +702,7 @@ fn rnvpce_extent_node_update_waits_for_a_transient_reader() {
         &[ExtentRecordEntry::leaf(0, 1, 10_000, false).unwrap()],
     )
     .unwrap();
-    let node_ref = pool
-        .persist_authoritative_metadata(key, &first, None)
-        .unwrap();
+    let node_ref = pool.persist_latest_metadata(key, &first, None).unwrap();
     let frame = NvFrameId::try_from(node_ref.slot().unwrap() as usize).unwrap();
     let reader = pool.pin_frame(frame).unwrap();
     let second = ExtentNodeRecord::new(
@@ -671,12 +722,8 @@ fn rnvpce_extent_node_update_waits_for_a_transient_reader() {
     let updater = crate::thread::kernel_thread::ThreadOptions::new(move || {
         let publication = updater_pool.begin_publication_for(FS_ID, INODE).unwrap();
         updater_state.store(1, Ordering::Release);
-        let result = updater_pool.update_authoritative_metadata_in_place(
-            &publication,
-            node_ref,
-            &second,
-            None,
-        );
+        let result =
+            updater_pool.update_latest_metadata_in_place(&publication, node_ref, &second, None);
         updater_state.store(if result.is_ok() { 2 } else { 3 }, Ordering::Release);
     })
     .spawn();
@@ -696,7 +743,7 @@ fn rnvpce_extent_node_update_waits_for_a_transient_reader() {
     updater.join();
     assert_eq!(state.load(Ordering::Acquire), 2);
     assert_eq!(
-        pool.read_authoritative_metadata::<ExtentNodeRecord>(node_ref)
+        pool.read_latest_metadata::<ExtentNodeRecord>(node_ref)
             .unwrap(),
         second
     );
@@ -720,9 +767,7 @@ fn rnvpce_extent_node_writer_intent_blocks_new_readers() {
         &[ExtentRecordEntry::leaf(0, 1, 10_000, false).unwrap()],
     )
     .unwrap();
-    let node_ref = pool
-        .persist_authoritative_metadata(key, &first, None)
-        .unwrap();
+    let node_ref = pool.persist_latest_metadata(key, &first, None).unwrap();
     let frame = NvFrameId::try_from(node_ref.slot().unwrap() as usize).unwrap();
     let existing_reader = pool.pin_frame(frame).unwrap();
     let second = ExtentNodeRecord::new(
@@ -742,12 +787,8 @@ fn rnvpce_extent_node_writer_intent_blocks_new_readers() {
     let writer = crate::thread::kernel_thread::ThreadOptions::new(move || {
         let publication = writer_pool.begin_publication_for(FS_ID, INODE).unwrap();
         observed_writer_state.store(1, Ordering::Release);
-        let result = writer_pool.update_authoritative_metadata_in_place(
-            &publication,
-            node_ref,
-            &second,
-            None,
-        );
+        let result =
+            writer_pool.update_latest_metadata_in_place(&publication, node_ref, &second, None);
         observed_writer_state.store(if result.is_ok() { 2 } else { 3 }, Ordering::Release);
     })
     .spawn();
@@ -984,9 +1025,7 @@ fn rnvpce_metadata_mutation_guard_wakes_a_waiting_leaf_mutator() {
         &[],
     )
     .unwrap();
-    let reference = pool
-        .persist_authoritative_metadata(key, &leaf, None)
-        .unwrap();
+    let reference = pool.persist_latest_metadata(key, &leaf, None).unwrap();
     let held = pool.lock_metadata_mutation(reference).unwrap();
 
     let state = Arc::new(AtomicUsize::new(0));

@@ -15,7 +15,7 @@
 //! Phase 9.
 //!
 //! The design and staged plan live in the project workspace under `stages/`;
-//! the authoritative technical scheme is `ext4_rebuild_report.md`.
+//! the current technical scheme is `ext4_rebuild_report.md`.
 
 // Set this module's log prefix for `ostd::log`.
 macro_rules! __log_prefix {

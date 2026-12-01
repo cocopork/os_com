@@ -77,7 +77,7 @@ impl RnvpcModeConfig {
         self.rtio
     }
 
-    /// Only rNVPCe keeps SSD allocation metadata authoritative in NVM and
+    /// Only rNVPCe keeps SSD allocation metadata current in NVM and
     /// therefore needs the allocation-group writeback worker.
     pub(crate) fn allocation_metadata_pager_enabled(self) -> bool {
         self.mode == RnvpcMode::RnvpcExtend && self.rtio
@@ -129,7 +129,7 @@ mod tests {
     use super::RnvpcModeConfig;
 
     #[ktest]
-    fn only_rnvpce_uses_authoritative_allocation_metadata_pager() {
+    fn only_rnvpce_uses_latest_allocation_metadata_pager() {
         let native = RnvpcModeConfig::resolve(false, false, false).unwrap();
         let rnvpc = RnvpcModeConfig::resolve(true, false, true).unwrap();
         let rnvpce = RnvpcModeConfig::resolve(false, true, true).unwrap();

@@ -269,7 +269,7 @@ impl BlockGroupDesc {
     /// guaranteed current: `get_write_access` seeds from the newest
     /// committed-but-un-checkpointed after-image of the block when the journal
     /// retains one, and from the device only once checkpoint has made it
-    /// authoritative again (see `UncheckpointedImage` in `journal/transaction.rs`).
+    /// current again (see `UncheckpointedImage` in `journal/transaction.rs`).
     /// Seeding straight from the device — which lags until checkpoint, and the
     /// commit thread runs asynchronously even under a single-threaded workload —
     /// would resurrect the *other* groups' stale counters in this block whenever
@@ -562,7 +562,7 @@ impl AllocationWritebackState {
         Some(!self.dirty)
     }
 
-    /// Preserves NVM authority when submission, I/O, or handoff fails.
+    /// Preserves NVM source of truth when submission, I/O, or handoff fails.
     pub(super) fn abort(&mut self, generation: u64) -> bool {
         if !self.is_writeback_generation(generation) {
             return false;
@@ -658,7 +658,7 @@ impl BlockGroup {
         self.allocation_gate.lock()
     }
 
-    /// Returns a complete NVM-authoritative block-allocation image without I/O.
+    /// Returns a complete NVM-latest block-allocation image without I/O.
     #[cfg(ktest)]
     pub(super) fn allocation_image(&self, generation: u64) -> Result<AllocationGroupImage> {
         let _allocation = self.allocation_gate.lock();
@@ -820,8 +820,8 @@ impl BlockGroup {
         Ok((allocation, bits, words))
     }
 
-    /// Installs an NVM-authoritative block bitmap without accessing the device.
-    pub(super) fn install_authoritative_allocation_image(
+    /// Installs an NVM-latest block bitmap without accessing the device.
+    pub(super) fn install_latest_allocation_image(
         &self,
         image: &AllocationGroupImage,
     ) -> Result<()> {
@@ -861,7 +861,7 @@ impl BlockGroup {
     }
 
     /// Validates that an already-published migration target was allocated in
-    /// the NVM-authoritative bitmap before its descriptor became durable.
+    /// the NVM-latest bitmap before its descriptor became durable.
     pub(super) fn validate_recovered_block(&self, block: Ext4Bid) -> Result<()> {
         if block < self.first_block || block > self.last_block {
             return_errno_with_message!(Errno::EINVAL, "recovered block belongs to another group");
@@ -876,7 +876,7 @@ impl BlockGroup {
         if !metadata.block_bitmap.is_allocated(bit) {
             return_errno_with_message!(
                 Errno::EUCLEAN,
-                "migration target is free in NVM allocation authority"
+                "migration target is free in NVM allocation source of truth"
             );
         }
         let free_blocks = u32::from(metadata.block_bitmap.free_count());
@@ -1173,7 +1173,7 @@ impl BlockGroup {
     /// `extent-leaf-stale-read-window` for the inode table (the live `Arc` a
     /// pinned inode holds in the cache was the only prior guard; this closes the
     /// read path itself). `journal` is `None` on a non-journaled volume, where
-    /// the device is authoritative and the funnel reads it directly.
+    /// the device is current and the funnel reads it directly.
     ///
     /// The fixed `size_of::<RawInode>()` (256-byte) read window never runs past
     /// the block: mount admission requires a power-of-two `s_inode_size` that both
@@ -1444,7 +1444,7 @@ impl BlockGroup {
         metadata.desc.free_blocks_count = new_free;
         self.refresh_allocation_summary(&mut metadata);
         // First data allocation into a lazily-initialized group: the reconstructed
-        // in-memory bitmap is now authoritative, so drop BLOCK_UNINIT (persisted by
+        // in-memory bitmap is now current, so drop BLOCK_UNINIT (persisted by
         // `patch_into` below). A later mount must then read the real bitmap rather
         // than re-reconstruct a prefix over blocks we have already handed out.
         if metadata.desc.is_block_uninit() {
@@ -1799,7 +1799,7 @@ impl BlockGroup {
         // the group's backup superblock/GDT blocks as "free". Reconstruct the
         // bitmap from the group layout instead: such a group holds no data, so its
         // only used blocks are the fixed metadata/backup overhead at the group
-        // start — a contiguous prefix whose length the descriptor's authoritative
+        // start — a contiguous prefix whose length the descriptor's current
         // free-block count gives us directly (Linux `ext4_init_block_bitmap`).
         if desc.is_block_uninit() {
             let overhead = group_size
@@ -1958,7 +1958,7 @@ mod tests {
         state.mark_dirty();
         assert!(
             !state.finish(first).unwrap(),
-            "redirtied metadata remains NVM-authoritative"
+            "redirtied metadata remains NVM-latest"
         );
         assert!(state.is_dirty());
         assert!(!state.is_writeback());
@@ -1966,7 +1966,7 @@ mod tests {
         let second = state.begin().unwrap();
         assert!(
             state.finish(second).unwrap(),
-            "an unmodified writeback may hand authority to SSD"
+            "an unmodified writeback may hand source of truth to SSD"
         );
         assert!(!state.is_dirty());
         assert!(!state.is_writeback());

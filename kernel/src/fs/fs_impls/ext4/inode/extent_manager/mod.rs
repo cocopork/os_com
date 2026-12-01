@@ -3,7 +3,7 @@
 //! Ext4 extent block-mapping engine — the inode's logical→physical block
 //! translation for reads, writes, allocation, and truncation.
 //!
-//! This replaces ext2's indirect-block tree. The authoritative state is one
+//! This replaces ext2's indirect-block tree. The current state is one
 //! [`ExtentTree`] per inode (the validated tree root + `i_blocks` accounting,
 //! defined in [`tree`]); [`ExtentManager`] wraps it in the position-③ lock
 //! (report §5.1), delegates every operation, and doubles as the `PageCache`
@@ -146,14 +146,14 @@ pub(super) enum HoleFill {
 }
 
 /// Maps an inode's logical blocks to physical blocks via its [`ExtentTree`],
-/// which owns the authoritative tree + `i_blocks` accounting.
+/// which owns the current tree + `i_blocks` accounting.
 ///
 /// Thin delegation over the tree: this type contributes the lock (position ③
 /// in the global order, report §5.1), the filesystem back-reference, and the
 /// `PageCache` backend surface — mirroring ext2's `InodeBlockManager` over
 /// `BlockPtrTree`.
 pub(super) struct ExtentManager {
-    /// The authoritative extent tree (the ③ "ExtentTree" lock).
+    /// The current extent tree (the ③ "ExtentTree" lock).
     state: RwMutex<ExtentTree>,
     /// Cached page count for the `PageCache` backend.
     npages: AtomicUsize,
@@ -1911,7 +1911,7 @@ mod tests {
         grow_to_depth_1(&f, &em);
 
         // Commit + checkpoint: the leaf's capture retires, the device becomes
-        // authoritative — the next mutation reuses the on-disk leaf in place
+        // current — the next mutation reuses the on-disk leaf in place
         // and must journal it itself.
         journal.flush_on_unmount().unwrap();
 

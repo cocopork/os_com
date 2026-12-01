@@ -162,7 +162,7 @@ struct NodeCacheInner {
     slots: [Option<Box<CachedNode>>; NODE_CACHE_SLOTS],
     /// Round-robin victim when every slot is full and none matches.
     victim: usize,
-    /// Authoritative nojournal after-images, independent of cache eviction.
+    /// Current nojournal after-images, independent of cache eviction.
     pending: BTreeMap<Ext4Bid, Box<[u8; BLOCK_SIZE]>>,
     batching: bool,
 }
@@ -5086,7 +5086,7 @@ mod tests {
 
         // Reads through the journal stations see the split tree…
         assert_matches_linear(&f, &tree, n * 2 + 4);
-        // …and after commit + checkpoint the device is authoritative and
+        // …and after commit + checkpoint the device is current and
         // still agrees.
         journal.flush_on_unmount().unwrap();
         assert_matches_linear(&f, &tree, n * 2 + 4);

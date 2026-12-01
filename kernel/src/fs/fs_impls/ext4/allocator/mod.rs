@@ -316,7 +316,7 @@ mod tests {
             rnvpce_reservation_waits_for_partial_or_dropped_claim,
             capacity_inflight_is_not_permanent_enospc,
             capacity_reservation_partial_drop_and_floor,
-            capacity_rnvpce_and_pending_free_share_authority,
+            capacity_rnvpce_and_pending_free_share_latest_copy_state,
         );
     }
 
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(capacity.state.lock().inflight, 0);
     }
 
-    fn capacity_rnvpce_and_pending_free_share_authority() {
+    fn capacity_rnvpce_and_pending_free_share_latest_copy_state() {
         let capacity = Capacity::new(100);
         capacity.reserve_rnvpce(60, 10, || 0).unwrap();
         let first = capacity.claim(40, 10, true, || 5).unwrap();

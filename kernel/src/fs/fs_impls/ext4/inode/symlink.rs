@@ -46,7 +46,7 @@ impl FastSymlinkTarget {
     }
 
     /// Returns the raw `i_block` words so the inline target can be written back
-    /// to disk (the descriptor still owns the authoritative `i_block`).
+    /// to disk (the descriptor still owns the current `i_block`).
     pub(super) fn block_ptrs(&self) -> [u32; RAW_BLOCK_PTRS_LEN] {
         self.block_ptrs
     }

@@ -360,7 +360,7 @@ impl Ext4 {
                     } else {
                         inode.reclaim_rnvpce_clean_dram(RECLAIM_BATCH - reclaimed)
                     };
-                    // SSD-authoritative Achilles cold reads are cached in the
+                    // SSD-latest Achilles cold reads are cached in the
                     // ordinary PageCache. Charge and reclaim those clean pages
                     // under the same resident budget as redirect-backed pages;
                     // otherwise RnvpcExtend silently bypasses the configured

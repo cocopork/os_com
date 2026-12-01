@@ -707,7 +707,7 @@ pub(crate) fn read_run_complete_fn(pages: Vec<LockedCachePage>) -> BioCompleteFn
 /// to its one page:
 ///
 /// Failed BIOs atomically re-dirty each page before clearing writeback. This
-/// keeps the authoritative bytes resident and charged to dirty pressure; the
+/// keeps the latest bytes resident and charged to dirty pressure; the
 /// caller receives the I/O error and decides when a retry is appropriate.
 pub(crate) fn write_run_complete_fn(pages: Vec<(usize, CachePage)>) -> BioCompleteFn {
     Box::new(move |status| {
@@ -777,7 +777,7 @@ impl<T: BlockAsPageCacheBackend> PageCacheBackend for T {
         // Device-owned DMA buffers are substantially cheaper than mapping a
         // freshly allocated cache frame for each cold miss. Copy into the
         // cache page on completion so the ordinary PageCache remains the
-        // authoritative hot-read path after this first read.
+        // latest-copy hot-read path after this first read.
         let bio_segment = BioSegment::alloc(1, BioDirection::FromDevice);
         let completed_data = bio_segment.clone();
 

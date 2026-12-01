@@ -18,17 +18,17 @@ const NV_DESCRIPTOR_MIGRATION_CREDIT_RELEASED: u16 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(crate) enum NvRedirectAuthority {
-    NvAuthoritative = 1,
-    SsdAuthoritativePendingFree = 2,
+pub(crate) enum NvRedirectLatestCopy {
+    LatestOnNv = 1,
+    LatestOnSsdPendingFree = 2,
 }
 
-impl NvRedirectAuthority {
+impl NvRedirectLatestCopy {
     fn from_u8(value: u8) -> Result<Self> {
         match value {
-            1 => Ok(Self::NvAuthoritative),
-            2 => Ok(Self::SsdAuthoritativePendingFree),
-            _ => return_errno_with_message!(Errno::EINVAL, "invalid NV redirect authority"),
+            1 => Ok(Self::LatestOnNv),
+            2 => Ok(Self::LatestOnSsdPendingFree),
+            _ => return_errno_with_message!(Errno::EINVAL, "invalid NV redirect latest_copy"),
         }
     }
 }
@@ -40,7 +40,7 @@ pub(crate) struct NvRedirectExtentRecord {
     magic: u64,
     version: u32,
     page_count: u16,
-    authority: u8,
+    latest_copy: u8,
     selector: u8,
     fs_id: u64,
     inode: u64,
@@ -64,7 +64,7 @@ impl NvRedirectExtentRecord {
         page_count: u16,
         nv_slot_start: u64,
         ssd_block_start: u64,
-        authority: NvRedirectAuthority,
+        latest_copy: NvRedirectLatestCopy,
     ) -> Result<Self> {
         Self::new_with_visibility(
             fs_id,
@@ -73,7 +73,7 @@ impl NvRedirectExtentRecord {
             page_count,
             nv_slot_start,
             ssd_block_start,
-            authority,
+            latest_copy,
             0,
         )
     }
@@ -86,7 +86,7 @@ impl NvRedirectExtentRecord {
         page_count: u16,
         nv_slot_start: u64,
         ssd_block_start: u64,
-        authority: NvRedirectAuthority,
+        latest_copy: NvRedirectLatestCopy,
         visibility_generation: u64,
     ) -> Result<Self> {
         if page_count == 0 {
@@ -106,7 +106,7 @@ impl NvRedirectExtentRecord {
             magic: NV_REDIRECT_EXTENT_MAGIC,
             version: NV_REDIRECT_EXTENT_VERSION,
             page_count,
-            authority: authority as u8,
+            latest_copy: latest_copy as u8,
             selector: 1,
             fs_id,
             inode,
@@ -141,7 +141,7 @@ impl NvRedirectExtentRecord {
             page_count,
             self.nv_slot_start,
             self.ssd_block_start,
-            self.authority()?,
+            self.latest_copy()?,
             self.visibility_generation,
         )
     }
@@ -167,8 +167,8 @@ impl NvRedirectExtentRecord {
         self.visibility_generation
     }
 
-    pub(crate) fn authority(&self) -> Result<NvRedirectAuthority> {
-        NvRedirectAuthority::from_u8(self.authority)
+    pub(crate) fn latest_copy(&self) -> Result<NvRedirectLatestCopy> {
+        NvRedirectLatestCopy::from_u8(self.latest_copy)
     }
 
     pub(crate) const fn selector_is_valid(&self) -> bool {
@@ -179,7 +179,7 @@ impl NvRedirectExtentRecord {
         self.magic == 0 && self.selector == 0
     }
 
-    pub(crate) fn with_authority(&self, authority: NvRedirectAuthority) -> Result<Self> {
+    pub(crate) fn with_latest_copy(&self, latest_copy: NvRedirectLatestCopy) -> Result<Self> {
         Self::new_with_visibility(
             self.fs_id,
             self.inode,
@@ -187,7 +187,7 @@ impl NvRedirectExtentRecord {
             self.page_count,
             self.nv_slot_start,
             self.ssd_block_start,
-            authority,
+            latest_copy,
             self.visibility_generation,
         )
     }
@@ -224,7 +224,7 @@ impl NvRedirectExtentRecord {
             self.page_count,
             self.nv_slot_start,
             self.ssd_block_start,
-            self.authority()?,
+            self.latest_copy()?,
             self.visibility_generation,
         )?;
         if self.magic != NV_REDIRECT_EXTENT_MAGIC
@@ -431,7 +431,7 @@ impl NvDescriptor {
         self.ssd_backing_block = target;
         self.flags |= NV_DESCRIPTOR_MIGRATION_TARGET;
         match self.state()? {
-            // Migration ownership is a DRAM range lease. Persistent authority
+            // Migration ownership is a DRAM range lease. Persistent latest_copy
             // stays NvDirty until exact SSD publication retires the redirect.
             NvObjectState::NvDirty | NvObjectState::NvWriteback => Ok(()),
             _ => return_errno_with_message!(Errno::EINVAL, "invalid migration target state"),

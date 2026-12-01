@@ -20,10 +20,11 @@ use super::{
     id::NvFrameId,
     index::PageKey,
     metadata::{
-        AuthoritativeMetadataRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
+        ALLOCATION_INTENT_COMMIT_WORD_OFFSET, ALLOCATION_INTENT_LOGICAL_INDICES,
+        AllocationIntentRange, AllocationIntentRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
         ExtentMutationOperation, ExtentMutationPhase, ExtentNodeRecord, ExtentRecordEntry,
-        InodeRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX, PendingExtentMutationRecord,
-        PersistentObjectRef,
+        InodeRecord, LatestCopyRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX,
+        PendingExtentMutationRecord, PersistentObjectRef,
     },
 };
 #[cfg(ktest)]
@@ -99,6 +100,81 @@ impl ExtentMutation {
         })
     }
 
+    /// Opens the two permanently indexed allocation-intent frames for this
+    /// inode, creating a missing frame only during inode-local initialization.
+    pub(crate) fn open_or_create_allocation_intents(
+        &self,
+        object_generation: u64,
+    ) -> Result<[PersistentObjectRef; 2]> {
+        let mut references = [PersistentObjectRef::NONE; 2];
+        for (slot, logical_index) in ALLOCATION_INTENT_LOGICAL_INDICES.into_iter().enumerate() {
+            let key = PageKey::new(self.fs_id, self.inode, logical_index);
+            let reference = match self.pool.current_metadata_ref(key) {
+                Some(reference) => {
+                    let _ = self
+                        .pool
+                        .read_latest_metadata::<AllocationIntentRecord>(reference)?;
+                    reference
+                }
+                None => {
+                    let record =
+                        AllocationIntentRecord::new(self.fs_id, self.inode, object_generation)?;
+                    self.pool.persist_latest_metadata(key, &record, None)?
+                }
+            };
+            references[slot] = reference;
+        }
+        Ok(references)
+    }
+
+    pub(crate) fn publish_allocation_intent(
+        &self,
+        references: [PersistentObjectRef; 2],
+        transaction_generation: u64,
+        ranges: &[AllocationIntentRange],
+    ) -> Result<PersistentObjectRef> {
+        let selected = usize::try_from(transaction_generation & 1)
+            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        let commit_word = self
+            .pool
+            .allocation_intent_commit_word(references[selected])?;
+        if AllocationIntentRecord::commit_word_is_active(commit_word)? {
+            return_errno_with_message!(Errno::EBUSY, "allocation intent cleanup is pending");
+        }
+        // The record header is immutable and was persisted when the stable
+        // frame was created. Only the payload below is copied into that frame.
+        let mut record = AllocationIntentRecord::new(self.fs_id, self.inode, 1)?;
+        record.prepare(transaction_generation, ranges)?;
+
+        self.pool
+            .persist_latest_metadata_range(
+                references[selected],
+                super::metadata::ALLOCATION_INTENT_PAYLOAD_OFFSET,
+                record.prepared_payload(),
+            )
+            .map_err(|failure| failure.into_error())?;
+        self.pool.finish_latest_metadata_range_persist()?;
+        record.activate(transaction_generation)?;
+        self.pool
+            .persist_latest_metadata_range(
+                references[selected],
+                ALLOCATION_INTENT_COMMIT_WORD_OFFSET,
+                &record.commit_word_bytes(),
+            )
+            .map_err(|failure| failure.into_error())?;
+        self.pool.finish_latest_metadata_range_persist()?;
+        Ok(references[selected])
+    }
+
+    pub(crate) fn deactivate_allocation_intent(
+        &self,
+        reference: PersistentObjectRef,
+        transaction_generation: u64,
+    ) -> Result<()> {
+        self.pool
+            .deactivate_allocation_intent(reference, transaction_generation)
+    }
+
     /// Creates an inode-owned control record or updates its existing NVBH.
     pub(crate) fn persist_or_update_control<T>(
         &self,
@@ -107,19 +183,17 @@ impl ExtentMutation {
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: AuthoritativeMetadataRecord,
+        T: LatestCopyRecord,
     {
         if key.fs_id != self.fs_id || key.inode != self.inode {
             return_errno_with_message!(Errno::EINVAL, "control record belongs to another inode");
         }
         match self.pool.current_metadata_ref(key) {
-            Some(current) => self.pool.update_authoritative_metadata_in_place(
-                &self.publication,
-                current,
-                record,
-                fault,
-            ),
-            None => self.pool.persist_authoritative_metadata(key, record, fault),
+            Some(current) => {
+                self.pool
+                    .update_latest_metadata_in_place(&self.publication, current, record, fault)
+            }
+            None => self.pool.persist_latest_metadata(key, record, fault),
         }
     }
 
@@ -175,7 +249,7 @@ impl ExtentMutation {
         pending?;
         let started = read_ns();
         let read_started = pp::now();
-        let leaf = pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(leaf_ref)?;
+        let leaf = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(leaf_ref)?;
         pp::NV_EXTENT_LEAF_READ.record_since(read_started, updates.len());
         LATENCY_STATS.leaf_detail_read.record_since(started);
         let started = read_ns();
@@ -279,7 +353,7 @@ impl ExtentMutation {
                 return Ok(());
             };
             let started = read_ns();
-            let result = pool.read_authoritative_metadata::<PendingExtentMutationRecord>(reference);
+            let result = pool.read_latest_metadata::<PendingExtentMutationRecord>(reference);
             LATENCY_STATS.leaf_pending_read.record_since(started);
             match result {
                 Ok(mark) => {
@@ -331,7 +405,7 @@ impl ExtentMutation {
             self.node_guards.borrow_mut().push((reference, guard));
         }
         self.pool
-            .read_authoritative_metadata_boxed::<ExtentNodeRecord>(reference)
+            .read_latest_metadata_boxed::<ExtentNodeRecord>(reference)
     }
 
     /// Persists a fresh node before any parent can reference it.
@@ -345,9 +419,7 @@ impl ExtentMutation {
         if key.fs_id != self.fs_id || key.inode != self.inode {
             return_errno_with_message!(Errno::EINVAL, "extent child key belongs to another inode");
         }
-        let reference = self
-            .pool
-            .persist_authoritative_metadata(key, child, fault)?;
+        let reference = self.pool.persist_latest_metadata(key, child, fault)?;
         Ok(InitializedExtentNode {
             reference,
             fs_id: self.fs_id,
@@ -623,7 +695,7 @@ impl ExtentMutation {
             new_child.reference,
             split_logical_block,
         )?;
-        let reference = self.pool.persist_authoritative_metadata(
+        let reference = self.pool.persist_latest_metadata(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -663,7 +735,7 @@ impl ExtentMutation {
         }
         let record = self
             .pool
-            .read_authoritative_metadata::<PendingExtentMutationRecord>(pending.reference)?;
+            .read_latest_metadata::<PendingExtentMutationRecord>(pending.reference)?;
         if record.phase()? != ExtentMutationPhase::Prepared
             || record.parent_logical_index() != pending.parent_key.page_index
             || record.old_parent() != pending.old_parent
@@ -684,7 +756,7 @@ impl ExtentMutation {
         // top-down path below uses repair images; this compatibility entry
         // point only advances the stable parent and then atomically advances
         // the already-persisted split mark.
-        let parent_reference = self.pool.update_authoritative_metadata_in_place(
+        let parent_reference = self.pool.update_latest_metadata_in_place(
             &self.publication,
             current_parent,
             replacement_parent,
@@ -719,7 +791,7 @@ impl ExtentMutation {
         };
         let mut record = self
             .pool
-            .read_authoritative_metadata::<PendingExtentMutationRecord>(reference)?;
+            .read_latest_metadata::<PendingExtentMutationRecord>(reference)?;
         let operation = record.operation()?;
         let parent_key = PageKey::new(self.fs_id, self.inode, record.parent_logical_index());
         let has_repair_images = !record.repair_child().is_none();
@@ -828,7 +900,7 @@ impl ExtentMutation {
     ) -> Result<(PersistentObjectRef, PersistentObjectRef)> {
         let record = self
             .pool
-            .read_authoritative_metadata::<PendingExtentMutationRecord>(pending.reference)?;
+            .read_latest_metadata::<PendingExtentMutationRecord>(pending.reference)?;
         if !pending.repair_child.is_none() {
             return self.complete_repairable_mutation(pending, record, clear_fault);
         }
@@ -900,7 +972,7 @@ impl ExtentMutation {
                 record.new_child(),
                 &repaired_entries,
             )?;
-            self.pool.update_authoritative_metadata_in_place(
+            self.pool.update_latest_metadata_in_place(
                 &self.publication,
                 current_old_child_ref,
                 &repaired,
@@ -954,7 +1026,7 @@ impl ExtentMutation {
                 self.right_sibling_ref(&current_parent)?,
                 &entries,
             )?;
-            self.pool.update_authoritative_metadata_in_place(
+            self.pool.update_latest_metadata_in_place(
                 &self.publication,
                 current_parent_ref,
                 &final_parent,
@@ -1124,7 +1196,7 @@ impl ExtentMutation {
                     record.new_child(),
                     &retained,
                 )?;
-                self.pool.update_authoritative_metadata_in_place(
+                self.pool.update_latest_metadata_in_place(
                     &self.publication,
                     record.old_child(),
                     &repaired,
@@ -2094,7 +2166,7 @@ impl ExtentMutation {
             split,
         )?
         .with_repair_refs(parent_image.reference, child_image.reference)?;
-        let mark_ref = self.pool.persist_authoritative_metadata(
+        let mark_ref = self.pool.persist_latest_metadata(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2159,7 +2231,7 @@ impl ExtentMutation {
             right.reference,
             split,
         )?;
-        let mark_ref = self.pool.persist_authoritative_metadata(
+        let mark_ref = self.pool.persist_latest_metadata(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2294,7 +2366,7 @@ impl ExtentMutation {
             right.reference,
             split.split_logical_block,
         )?;
-        let mark_ref = self.pool.persist_authoritative_metadata(
+        let mark_ref = self.pool.persist_latest_metadata(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2315,7 +2387,7 @@ impl ExtentMutation {
             right.reference,
             &retained,
         )?;
-        self.pool.update_authoritative_metadata_in_place(
+        self.pool.update_latest_metadata_in_place(
             &self.publication,
             old_root_ref,
             &repaired_old_root,
@@ -2386,7 +2458,7 @@ impl ExtentMutation {
             split.right.reference,
             split.split_logical_block,
         )?;
-        let mark_ref = self.pool.persist_authoritative_metadata(
+        let mark_ref = self.pool.persist_latest_metadata(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2813,7 +2885,7 @@ impl ExtentMutation {
         }
         let inode = self
             .pool
-            .read_authoritative_metadata::<InodeRecord>(current_inode)?;
+            .read_latest_metadata::<InodeRecord>(current_inode)?;
         if inode.header().fs_id() != self.fs_id
             || inode.header().inode() != self.inode
             || inode.extent_root() != expected_root
@@ -2844,7 +2916,7 @@ impl ExtentMutation {
     ) -> Result<PersistentObjectRef> {
         let inode = self
             .pool
-            .read_authoritative_metadata::<InodeRecord>(current_inode)?;
+            .read_latest_metadata::<InodeRecord>(current_inode)?;
         let generation = inode
             .header()
             .generation()
@@ -2877,7 +2949,7 @@ impl ExtentMutation {
         }
         let inode = self
             .pool
-            .read_authoritative_metadata::<InodeRecord>(current_inode)?;
+            .read_latest_metadata::<InodeRecord>(current_inode)?;
         if inode.header().fs_id() != self.fs_id
             || inode.header().inode() != self.inode
             || inode.extent_root() != expected_root

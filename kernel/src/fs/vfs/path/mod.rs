@@ -364,6 +364,7 @@ impl Path {
         }
 
         self.mount.sync()?;
+        self.mount.unmount()?;
 
         let parent_mount = self.mount.parent().unwrap().upgrade().unwrap();
         let child_mount = parent_mount.do_unmount(&mountpoint)?;

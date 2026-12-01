@@ -50,7 +50,7 @@ fn ext4_research_routes() {
         nv_route_rnvpce_batch_allocation_durability,
         nv_route_rnvpce_recovers_unflushed_target_bitmap,
         nv_route_rnvpce_recovery_prefers_nv_allocation_bitmap,
-        nv_route_rnvpce_sync_transfers_allocation_authority_to_ssd,
+        nv_route_rnvpce_sync_marks_allocation_latest_on_ssd,
         nv_route_rnvpce_sync_exports_contiguous_extent_once,
         nv_route_rnvpce_fragmented_batch_and_partial_rollback,
         nv_route_rnvpce_same_group_entries_submit_independently,
@@ -62,7 +62,7 @@ fn ext4_research_routes() {
         nv_route_rnvpc_wal_and_native_paths_remain_distinct,
         nv_route_busy_lease_read_and_partial_write_retry,
         nv_route_rnvpc_failed_allocation_flush_does_not_append_wal,
-        nv_route_mount_rejects_switching_persistent_authority,
+        nv_route_mount_rejects_switching_persistent_latest_copy_mode,
     );
 }
 
@@ -169,7 +169,7 @@ impl BlockDevice for QueueRecordingDisk {
 
 pub(super) fn cross_queue_fixture(uuid: u8) -> (Arc<Ext4>, Arc<QueueRecordingDisk>) {
     // These scenarios also run inside ext4_research_routes. Distinct mounts
-    // must not recover authority left by an earlier invocation in the same VM.
+    // must not recover source of truth left by an earlier invocation in the same VM.
     static NEXT_FIXTURE: AtomicUsize = AtomicUsize::new(0);
     let mut uuid = [uuid; 16];
     let invocation = (NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed) as u64).to_le_bytes();
@@ -306,16 +306,16 @@ fn assert_cross_queue_entry(
     ino: u32,
     state: crate::fs::rnvpc::redirect_index::NvExtentEntryState,
 ) {
-    use crate::fs::rnvpc::{descriptor::NvRedirectAuthority, index::PageKey};
+    use crate::fs::rnvpc::{descriptor::NvRedirectLatestCopy, index::PageKey};
 
     let entry = crate::fs::rnvpc::pool()
         .unwrap()
         .lookup_dirty_nv_entry(PageKey::new(fs.rnvpc_fs_id(), u64::from(ino), 0))
-        .expect("NV authority must survive until reclaim");
+        .expect("NV source of truth must survive until reclaim");
     assert_eq!(entry.state(), state, "inode {ino}");
     assert_eq!(
-        entry.record_snapshot().unwrap().authority().unwrap(),
-        NvRedirectAuthority::NvAuthoritative
+        entry.record_snapshot().unwrap().latest_copy().unwrap(),
+        NvRedirectLatestCopy::LatestOnNv
     );
 }
 
@@ -720,7 +720,7 @@ fn nv_route_rnvpce_first_write_publishes_ssd_baseline() {
         targets.push(mapping.ssd_block());
         assert!(
             has_native_redirect(pool, fixture.ext4.rnvpc_fs_id(), 11, logical),
-            "the NV redirect remains authoritative before migration completes"
+            "the NV redirect remains current before migration completes"
         );
     }
     assert!(targets.windows(2).all(|pair| pair[1] == pair[0] + 1));
@@ -946,7 +946,7 @@ fn nv_route_rnvpce_empty_round_skips_target_preparation() {
     assert_eq!(fixture.ext4.migrate_nv_round(64).unwrap(), 0);
 }
 
-fn nv_route_rnvpce_sync_transfers_allocation_authority_to_ssd() {
+fn nv_route_rnvpce_sync_marks_allocation_latest_on_ssd() {
     use crate::fs::rnvpc::allocation_metadata::AllocationMetadataCache;
 
     crate::fs::rnvpc::init_for_ext4_tests();
@@ -1622,7 +1622,7 @@ fn nv_route_rnvpc_failed_allocation_flush_does_not_append_wal() {
     assert_eq!(fixture.read_raw_inode(11).size_lo, 31);
 }
 
-fn nv_route_mount_rejects_switching_persistent_authority() {
+fn nv_route_mount_rejects_switching_persistent_latest_copy_mode() {
     crate::fs::rnvpc::init_for_ext4_tests();
     crate::time::clocks::init_for_ktest();
     for (uuid, mode, opposite) in [
@@ -1648,7 +1648,7 @@ fn nv_route_mount_rejects_switching_persistent_authority() {
                 .build();
             match result {
                 Err(error) => assert_eq!(error.error(), Errno::EINVAL),
-                Ok(_) => panic!("mount accepted incompatible persistent authority"),
+                Ok(_) => panic!("mount accepted incompatible persistent source of truth"),
             }
         }
     }
@@ -1773,7 +1773,7 @@ fn nv_route_rnvpce_batch_allocation_durability() {
     assert_eq!(output, bytes);
     assert_eq!(fixture.read_raw_inode(11).size_lo as usize, bytes.len());
     // Verify the exported native mappings against SSD bytes, not only the
-    // still-live NV authority used by inode.read_at above.
+    // still-live NV source of truth used by inode.read_at above.
     for index in 0..32 {
         let block = inode.data_block_of(index).unwrap();
         let mut page = [0u8; PAGE_SIZE];
@@ -1827,7 +1827,7 @@ fn nv_route_rnvpce_batch_allocation_durability() {
         assert_eq!(
             has_native_redirect(pool, failed.ext4.rnvpc_fs_id(), 11, index),
             true,
-            "failed completion flush must retain NV authority"
+            "failed completion flush must retain NV source of truth"
         );
         assert_eq!(
             crate::fs::rnvpc::write_transaction::current_page_mapping(
@@ -1840,7 +1840,7 @@ fn nv_route_rnvpce_batch_allocation_durability() {
             .unwrap()
             .ssd_block(),
             target,
-            "failed device flush keeps the prepublished baseline behind NV authority"
+            "failed device flush keeps the prepublished baseline behind NV source of truth"
         );
     }
     assert_eq!(failed.ext4.migrate_nv_round(64).unwrap(), 32);
@@ -2074,7 +2074,7 @@ fn nv_route_rnvpce_fragmented_batch_and_partial_rollback() {
     for logical in 0..8 {
         assert!(
             !has_native_redirect(pool, fixture.ext4.rnvpc_fs_id(), 11, logical as u64),
-            "fragmented per-page completion must reclaim NV authority"
+            "fragmented per-page completion must reclaim NV source of truth"
         );
         let mapping = crate::fs::rnvpc::write_transaction::current_page_mapping(
             pool,

@@ -713,7 +713,7 @@ pub(super) fn try_commit_transaction(
         // earlier. `commit_or_drain_tail`'s inline drain checkpoint runs
         // mid-commit; had these been published at `running.take()` time, the
         // drain would suppress OLDER transactions' after-images on the
-        // authority of a commit a crash could still erase, leaving the
+        // source of truth of a commit a crash could still erase, leaving the
         // device short of committed (fsync-acknowledged) metadata whose log
         // blocks the drain just retired. (jbd2 equivalently keeps a freed
         // buffer on the older checkpoint list until the freeing transaction

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! NVM-authoritative EXT4 block-allocation metadata.
+//! NVM-latest EXT4 block-allocation metadata.
 
 use core::ops::Range;
 
@@ -9,7 +9,7 @@ use super::{
     frame::Rnvpc,
     index::PageKey,
     metadata::{
-        AuthoritativeMetadataRecord, PersistentMetadataHeader, PersistentMetadataKind,
+        LatestCopyRecord, PersistentMetadataHeader, PersistentMetadataKind,
         PersistentMetadataRecord, PersistentObjectRef,
     },
 };
@@ -260,7 +260,7 @@ impl PersistentMetadataRecord for AllocationGroupDirectoryRecord {
     }
 }
 
-impl AuthoritativeMetadataRecord for AllocationGroupDirectoryRecord {}
+impl LatestCopyRecord for AllocationGroupDirectoryRecord {}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -390,7 +390,7 @@ impl PersistentMetadataRecord for AllocationBitmapChunkRecord {
     }
 }
 
-impl AuthoritativeMetadataRecord for AllocationBitmapChunkRecord {}
+impl LatestCopyRecord for AllocationBitmapChunkRecord {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AllocationGroupImage {
@@ -427,7 +427,7 @@ impl AllocationMetadataCache {
             .ok_or_else(|| Error::new(Errno::ENOENT))?;
         let directory = self
             .pool
-            .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(reference)?;
+            .read_latest_metadata::<AllocationGroupDirectoryRecord>(reference)?;
         if !directory.state()?.is_resident() {
             return_errno_with_message!(Errno::ESTALE, "allocation group is not resident");
         }
@@ -514,7 +514,7 @@ impl AllocationMetadataCache {
             }
             let record_offset =
                 core::mem::offset_of!(AllocationBitmapChunkRecord, data) + chunk_offset;
-            let result = self.pool.persist_authoritative_metadata_range(
+            let result = self.pool.persist_latest_metadata_range(
                 chunk_refs[chunk],
                 record_offset,
                 &words[cursor - byte_start..cursor - byte_start + len],
@@ -532,7 +532,7 @@ impl AllocationMetadataCache {
             cursor += len;
         }
         self.pool
-            .finish_authoritative_metadata_range_persist()
+            .finish_latest_metadata_range_persist()
             .map_err(AllocationRangePersistFailure::uncertain)
     }
 
@@ -570,12 +570,12 @@ impl AllocationMetadataCache {
         }
         let chunks = allocation_chunk_records(fs_id, group, image)?;
         let chunk_refs = [
-            self.pool.persist_authoritative_metadata(
+            self.pool.persist_latest_metadata(
                 allocation_metadata_key(fs_id, group, 1)?,
                 &chunks[0],
                 None,
             )?,
-            self.pool.persist_authoritative_metadata(
+            self.pool.persist_latest_metadata(
                 allocation_metadata_key(fs_id, group, 2)?,
                 &chunks[1],
                 None,
@@ -590,7 +590,7 @@ impl AllocationMetadataCache {
             chunk_refs,
         )?;
         self.pool
-            .persist_authoritative_metadata(directory_key, &directory, fault)
+            .persist_latest_metadata(directory_key, &directory, fault)
     }
 
     pub(crate) fn publish_update(
@@ -607,7 +607,7 @@ impl AllocationMetadataCache {
             .ok_or_else(|| Error::new(Errno::ENOENT))?;
         let current_directory = self
             .pool
-            .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(current_directory_ref)?;
+            .read_latest_metadata::<AllocationGroupDirectoryRecord>(current_directory_ref)?;
         if image.generation() <= current_directory.header().generation() {
             return_errno_with_message!(Errno::ESTALE, "allocation generation did not advance");
         }
@@ -622,18 +622,18 @@ impl AllocationMetadataCache {
             }
             [
                 self.pool
-                    .replace_authoritative_metadata(current_chunks[0], &chunks[0], None)?,
+                    .replace_latest_metadata(current_chunks[0], &chunks[0], None)?,
                 self.pool
-                    .replace_authoritative_metadata(current_chunks[1], &chunks[1], None)?,
+                    .replace_latest_metadata(current_chunks[1], &chunks[1], None)?,
             ]
         } else {
             [
-                self.pool.persist_authoritative_metadata(
+                self.pool.persist_latest_metadata(
                     allocation_metadata_key(fs_id, group, 1)?,
                     &chunks[0],
                     None,
                 )?,
-                self.pool.persist_authoritative_metadata(
+                self.pool.persist_latest_metadata(
                     allocation_metadata_key(fs_id, group, 2)?,
                     &chunks[1],
                     None,
@@ -650,7 +650,7 @@ impl AllocationMetadataCache {
         )?;
         let new_directory_ref =
             self.pool
-                .replace_authoritative_metadata(current_directory_ref, &directory, fault)?;
+                .replace_latest_metadata(current_directory_ref, &directory, fault)?;
         // Once the directory commit point selects the new chunks, the former
         // graph is no longer a recovery candidate. Reclaim it so repeated rTIO
         // batches consume a fixed three-frame working set per resident group.
@@ -677,7 +677,7 @@ impl AllocationMetadataCache {
         };
         let directory = self
             .pool
-            .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(directory_ref)?;
+            .read_latest_metadata::<AllocationGroupDirectoryRecord>(directory_ref)?;
         if !directory.state()?.is_resident() {
             return Ok(None);
         }
@@ -687,7 +687,7 @@ impl AllocationMetadataCache {
         }
         let first = self
             .pool
-            .read_authoritative_metadata::<AllocationBitmapChunkRecord>(chunk_refs[0])
+            .read_latest_metadata::<AllocationBitmapChunkRecord>(chunk_refs[0])
             .map_err(|_| {
                 Error::with_message(
                     Errno::EUCLEAN,
@@ -696,7 +696,7 @@ impl AllocationMetadataCache {
             })?;
         let second = self
             .pool
-            .read_authoritative_metadata::<AllocationBitmapChunkRecord>(chunk_refs[1])
+            .read_latest_metadata::<AllocationBitmapChunkRecord>(chunk_refs[1])
             .map_err(|_| {
                 Error::with_message(
                     Errno::EUCLEAN,
@@ -719,7 +719,7 @@ impl AllocationMetadataCache {
         let current = self.pool.current_metadata_ref(directory_key);
         let generation = current.map_or(Ok(1), |reference| {
             self.pool
-                .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(reference)?
+                .read_latest_metadata::<AllocationGroupDirectoryRecord>(reference)?
                 .header()
                 .generation()
                 .checked_add(1)
@@ -734,9 +734,9 @@ impl AllocationMetadataCache {
         Ok(generation)
     }
 
-    /// Transfers authority to an SSD writeback of exactly `generation` and
+    /// Transfers source of truth to an SSD writeback of exactly `generation` and
     /// then releases the no-longer-needed resident bitmap chunks.
-    pub(crate) fn finish_authority_handoff(
+    pub(crate) fn finish_latest_copy_handoff(
         &self,
         fs_id: u64,
         group: u32,
@@ -749,7 +749,7 @@ impl AllocationMetadataCache {
             .ok_or_else(|| Error::new(Errno::ENOENT))?;
         let current = self
             .pool
-            .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(current_ref)?;
+            .read_latest_metadata::<AllocationGroupDirectoryRecord>(current_ref)?;
         if current.header().generation() != generation || !current.state()?.is_resident() {
             return_errno_with_message!(Errno::ESTALE, "allocation writeback generation changed");
         }
@@ -768,7 +768,7 @@ impl AllocationMetadataCache {
             selected.checksum(),
         )?;
         self.pool
-            .replace_authoritative_metadata(current_ref, &clean, None)?;
+            .replace_latest_metadata(current_ref, &clean, None)?;
         self.pool.reclaim_committed_metadata(current_ref)?;
         for reference in chunks {
             self.pool.reclaim_committed_metadata(reference)?;
@@ -797,7 +797,7 @@ impl AllocationMetadataCache {
             }
             let directory = match self
                 .pool
-                .read_authoritative_metadata::<AllocationGroupDirectoryRecord>(reference)
+                .read_latest_metadata::<AllocationGroupDirectoryRecord>(reference)
             {
                 Ok(directory) => directory,
                 Err(error) if error.error() == Errno::ESTALE => continue,
@@ -861,7 +861,7 @@ pub(crate) fn select_allocation_group_image(
         .map_err(|_| Error::new(Errno::EUCLEAN))?
         .is_resident()
     {
-        return_errno_with_message!(Errno::EINVAL, "SSD-authoritative group has no NVM bitmap");
+        return_errno_with_message!(Errno::EINVAL, "SSD-latest group has no NVM bitmap");
     }
     let mut bitmap = [0u8; PAGE_SIZE];
     let mut selected_chunks = [false; ALLOCATION_BITMAP_CHUNKS as usize];

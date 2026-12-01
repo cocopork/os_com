@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Epoch-local state for authority-aware background reclamation.
+//! Epoch-local state for source of truth-aware background reclamation.
 
 use core::ops::Range;
 

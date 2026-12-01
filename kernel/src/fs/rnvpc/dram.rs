@@ -4,7 +4,9 @@
 
 #[cfg(ktest)]
 use core::sync::atomic::AtomicI64;
-use core::sync::atomic::{AtomicU64, Ordering, compiler_fence};
+#[cfg(ktest)]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{Ordering, compiler_fence};
 
 use ostd::mm::{
     FrameAllocOptions, HasSize, Segment, USegment, VmIo, VmIoFill, VmIoOnce,
@@ -21,15 +23,13 @@ use crate::prelude::*;
 
 const DEFAULT_CHUNK_PAGES: usize = 512;
 
+#[cfg(ktest)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DramNvBackendStats {
     pub(crate) persist_calls: u64,
-    #[cfg(ktest)]
     pub(crate) persist_bytes: u64,
     pub(crate) fence_calls: u64,
-    #[cfg(ktest)]
     pub(crate) full_page_reads: u64,
-    #[cfg(ktest)]
     pub(crate) range_reads: u64,
 }
 
@@ -166,10 +166,13 @@ struct DramNvImageInner {
     chunk_pages: usize,
     capacity_pages: usize,
     control_bytes: usize,
+    #[cfg(ktest)]
     epoch: AtomicU64,
+    #[cfg(ktest)]
     persist_calls: AtomicU64,
     #[cfg(ktest)]
     persist_bytes: AtomicU64,
+    #[cfg(ktest)]
     fence_calls: AtomicU64,
     #[cfg(ktest)]
     full_page_reads: AtomicU64,
@@ -218,10 +221,13 @@ impl DramNvImage {
                 chunk_pages,
                 capacity_pages,
                 control_bytes,
+                #[cfg(ktest)]
                 epoch: AtomicU64::new(0),
+                #[cfg(ktest)]
                 persist_calls: AtomicU64::new(0),
                 #[cfg(ktest)]
                 persist_bytes: AtomicU64::new(0),
+                #[cfg(ktest)]
                 fence_calls: AtomicU64::new(0),
                 #[cfg(ktest)]
                 full_page_reads: AtomicU64::new(0),
@@ -246,6 +252,7 @@ impl DramNvImage {
     pub(crate) fn attach(&self) -> DramNvBackend {
         DramNvBackend {
             image: self.clone(),
+            #[cfg(ktest)]
             epoch: self.inner.epoch.load(Ordering::Acquire),
         }
     }
@@ -280,6 +287,7 @@ impl DramNvImage {
 
 pub(crate) struct DramNvBackend {
     image: DramNvImage,
+    #[cfg(ktest)]
     epoch: u64,
 }
 
@@ -302,15 +310,13 @@ impl DramNvBackend {
         DramNvImage::allocate_inner(config, chunk_pages, false).map(|image| image.attach())
     }
 
+    #[cfg(ktest)]
     pub(crate) fn stats(&self) -> DramNvBackendStats {
         DramNvBackendStats {
             persist_calls: self.image.inner.persist_calls.load(Ordering::Relaxed),
-            #[cfg(ktest)]
             persist_bytes: self.image.inner.persist_bytes.load(Ordering::Relaxed),
             fence_calls: self.image.inner.fence_calls.load(Ordering::Relaxed),
-            #[cfg(ktest)]
             full_page_reads: self.image.inner.full_page_reads.load(Ordering::Relaxed),
-            #[cfg(ktest)]
             range_reads: self.image.inner.range_reads.load(Ordering::Relaxed),
         }
     }
@@ -324,8 +330,11 @@ impl DramNvBackend {
     }
 
     fn check_epoch(&self) -> Result<()> {
-        if self.epoch != self.image.inner.epoch.load(Ordering::Acquire) {
-            return_errno_with_message!(Errno::EIO, "stale RNVPC backend after simulated crash");
+        #[cfg(ktest)]
+        {
+            if self.epoch != self.image.inner.epoch.load(Ordering::Acquire) {
+                return_errno_with_message!(Errno::EIO, "stale RNVPC backend after simulated crash");
+            }
         }
         Ok(())
     }
@@ -784,6 +793,7 @@ impl NvMemoryBackend for DramNvBackend {
         #[cfg(ktest)]
         self.copy_data_to_durable(offset, len)?;
         compiler_fence(Ordering::Release);
+        #[cfg(ktest)]
         self.image
             .inner
             .persist_calls
@@ -820,6 +830,7 @@ impl NvMemoryBackend for DramNvBackend {
             durable.write_control(self.image.inner.chunk_pages, offset, &bytes)?;
         }
         compiler_fence(Ordering::Release);
+        #[cfg(ktest)]
         self.image
             .inner
             .persist_calls
@@ -834,6 +845,7 @@ impl NvMemoryBackend for DramNvBackend {
             return Ok(());
         }
         compiler_fence(Ordering::SeqCst);
+        #[cfg(ktest)]
         self.image.inner.fence_calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

@@ -19,8 +19,8 @@ use super::{
     id::NvPageId,
     index::PageKey,
     metadata::{
-        AllocationRecord, AuthoritativeMetadataRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
-        ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PersistentObjectRef,
+        AllocationIntentRange, AllocationRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
+        ExtentNodeRecord, ExtentRecordEntry, InodeRecord, LatestCopyRecord, PersistentObjectRef,
         SpaceReservationRecord,
     },
 };
@@ -40,7 +40,7 @@ const EXTENT_ROOT_LOGICAL_INDEX: u64 = (1 << 61) | 2;
 const BOOTSTRAP_EXTENT_LOGICAL_INDEX_TAG: u64 = 1 << 59;
 
 #[derive(Debug)]
-pub(crate) struct AuthoritySnapshot<'a> {
+pub(crate) struct InodeLatestCopySnapshot<'a> {
     generation: u64,
     extents: &'a [ExtentRecordEntry],
     file_size: u64,
@@ -49,7 +49,7 @@ pub(crate) struct AuthoritySnapshot<'a> {
     flags: u32,
 }
 
-impl<'a> AuthoritySnapshot<'a> {
+impl<'a> InodeLatestCopySnapshot<'a> {
     pub(crate) fn new(
         generation: u64,
         extents: &'a [ExtentRecordEntry],
@@ -59,7 +59,7 @@ impl<'a> AuthoritySnapshot<'a> {
         flags: u32,
     ) -> Result<Self> {
         if generation == 0 {
-            return_errno_with_message!(Errno::EINVAL, "authority generation is zero");
+            return_errno_with_message!(Errno::EINVAL, "source of truth generation is zero");
         }
         let mut previous_end = None;
         for extent in extents {
@@ -88,12 +88,12 @@ impl<'a> AuthoritySnapshot<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct InodeAuthority {
+pub(crate) struct InodeLatestCopy {
     inode: PersistentObjectRef,
     extent_root: PersistentObjectRef,
 }
 
-impl InodeAuthority {
+impl InodeLatestCopy {
     pub(crate) const fn inode(&self) -> PersistentObjectRef {
         self.inode
     }
@@ -109,20 +109,20 @@ struct BootstrapNode {
     reference: PersistentObjectRef,
 }
 
-pub(crate) fn bootstrap_inode_authority(
+pub(crate) fn bootstrap_inode_latest_copy(
     pool: Arc<Rnvpc>,
     fs_id: u64,
     inode: u64,
-    snapshot: &AuthoritySnapshot<'_>,
+    snapshot: &InodeLatestCopySnapshot<'_>,
     fault: Option<FaultPoint>,
-) -> Result<InodeAuthority> {
+) -> Result<InodeLatestCopy> {
     let _publication = pool.begin_publication_for(fs_id, inode)?;
     if let Some(reference) = pool.fixed_inode_ref(fs_id, inode)? {
-        let record = pool.read_authoritative_metadata::<InodeRecord>(reference)?;
+        let record = pool.read_latest_metadata::<InodeRecord>(reference)?;
         if record.header().fs_id() != fs_id || record.header().inode() != inode {
-            return_errno_with_message!(Errno::EUCLEAN, "inode authority has the wrong owner");
+            return_errno_with_message!(Errno::EUCLEAN, "inode source of truth has the wrong owner");
         }
-        return Ok(InodeAuthority {
+        return Ok(InodeLatestCopy {
             inode: reference,
             extent_root: record.extent_root(),
         });
@@ -147,7 +147,7 @@ pub(crate) fn bootstrap_inode_authority(
         snapshot.flags,
     )?;
     let inode_ref = pool.create_fixed_inode(&record, fault)?;
-    Ok(InodeAuthority {
+    Ok(InodeLatestCopy {
         inode: inode_ref,
         extent_root,
     })
@@ -554,7 +554,7 @@ pub(crate) fn commit_initial_write_batch(
 
 fn persist_or_replace<T>(pool: &Arc<Rnvpc>, key: PageKey, record: &T) -> Result<PersistentObjectRef>
 where
-    T: AuthoritativeMetadataRecord,
+    T: LatestCopyRecord,
 {
     persist_or_replace_with_fault(pool, key, record, None)
 }
@@ -566,11 +566,11 @@ fn persist_or_replace_with_fault<T>(
     fault: Option<FaultPoint>,
 ) -> Result<PersistentObjectRef>
 where
-    T: AuthoritativeMetadataRecord,
+    T: LatestCopyRecord,
 {
     match pool.current_metadata_ref(key) {
-        Some(current) => pool.replace_authoritative_metadata(current, record, fault),
-        None => pool.persist_authoritative_metadata(key, record, fault),
+        Some(current) => pool.replace_latest_metadata(current, record, fault),
+        None => pool.persist_latest_metadata(key, record, fault),
     }
 }
 
@@ -591,9 +591,9 @@ pub(crate) fn space_reservation(
             "reservation key names another metadata kind"
         );
     }
-    Ok(Some(
-        pool.read_authoritative_metadata::<SpaceReservationRecord>(reference)?,
-    ))
+    Ok(Some(pool.read_latest_metadata::<SpaceReservationRecord>(
+        reference,
+    )?))
 }
 
 /// Persists count-only SSD capacity before a new NV extent can reference the
@@ -635,7 +635,7 @@ pub(crate) fn reserve_ssd_capacity(
     let started = read_ns();
     let result = match (existing, guard.as_ref()) {
         (Some(reference), Some(guard)) => {
-            pool.update_authoritative_metadata_with_guard(guard, reference, &record, None)
+            pool.update_latest_metadata_with_guard(guard, reference, &record, None)
         }
         _ => mutation.persist_or_update_control(key, &record, None),
     };
@@ -694,7 +694,7 @@ pub(crate) fn consume_ssd_capacity_locked(
         consumed,
     )?;
     let started = read_ns();
-    let result = pool.update_authoritative_metadata_with_guard(&guard, reference, &record, None);
+    let result = pool.update_latest_metadata_with_guard(&guard, reference, &record, None);
     LATENCY_STATS
         .migration_reservation_update
         .record_since(started);
@@ -766,7 +766,7 @@ pub(crate) fn outstanding_ssd_capacity(pool: &Arc<Rnvpc>, fs_id: u64) -> Result<
         {
             continue;
         }
-        let record = pool.read_authoritative_metadata::<SpaceReservationRecord>(reference)?;
+        let record = pool.read_latest_metadata::<SpaceReservationRecord>(reference)?;
         if record.header().fs_id() == fs_id {
             total = total
                 .checked_add(record.outstanding_blocks())
@@ -1244,6 +1244,7 @@ pub(crate) struct RangeWriteBatch<'a> {
     old_block_count: u64,
     sectors_per_block: u64,
     plan: Option<RangeWritePlan>,
+    allocation_intents: Option<[PersistentObjectRef; 2]>,
 }
 
 impl fmt::Debug for RangeWriteBatch<'_> {
@@ -1258,6 +1259,7 @@ impl fmt::Debug for RangeWriteBatch<'_> {
             .field("old_block_count", &self.old_block_count)
             .field("sectors_per_block", &self.sectors_per_block)
             .field("has_plan", &self.plan.is_some())
+            .field("has_allocation_intents", &self.allocation_intents.is_some())
             .finish()
     }
 }
@@ -1311,7 +1313,19 @@ impl<'a> RangeWriteBatch<'a> {
             old_block_count,
             sectors_per_block,
             plan: None,
+            allocation_intents: None,
         })
+    }
+
+    pub(crate) fn with_allocation_intents(
+        mut self,
+        references: [PersistentObjectRef; 2],
+    ) -> Result<Self> {
+        if references.iter().any(PersistentObjectRef::is_none) {
+            return_errno_with_message!(Errno::EINVAL, "allocation intent reference is null");
+        }
+        self.allocation_intents = Some(references);
+        Ok(self)
     }
 
     pub(crate) fn with_plan(mut self, plan: RangeWritePlan) -> Result<Self> {
@@ -1342,6 +1356,7 @@ pub(crate) struct CommittedRangeWrite {
     reserved_blocks: u64,
     unused_allocations: Vec<WriteAllocation>,
     allocation_records: Vec<PersistentObjectRef>,
+    allocation_intent: Option<(PersistentObjectRef, u64)>,
 }
 
 impl CommittedRangeWrite {
@@ -1367,6 +1382,10 @@ impl CommittedRangeWrite {
 
     pub(crate) fn allocation_records(&self) -> &[PersistentObjectRef] {
         &self.allocation_records
+    }
+
+    pub(crate) const fn allocation_intent(&self) -> Option<(PersistentObjectRef, u64)> {
+        self.allocation_intent
     }
 }
 
@@ -1467,6 +1486,45 @@ pub(crate) fn range_write_new_pages(
     .new_data_pages()
 }
 
+type ExistingPageSource = (
+    Option<ExtentRecordEntry>,
+    Option<Arc<super::redirect_index::DirtyNvExtentEntry>>,
+);
+
+type PendingNewPage = (NvPageId, PageKey, u64);
+
+struct PreparedRangeData {
+    copied: usize,
+    newly_mapped: u64,
+    pending_new_pages: Vec<PendingNewPage>,
+    replacements: Vec<ExtentRecordEntry>,
+    published_entries: Vec<Arc<super::redirect_index::DirtyNvExtentEntry>>,
+    registration_started: u64,
+}
+
+struct PublishedRangeLatestCopy {
+    inode: PersistentObjectRef,
+    block_count: u64,
+    inode_publish_started: u64,
+}
+
+/// Carries the resources and immutable decisions shared by one range-write commit.
+struct RangeWriteControl<'control, 'request, 'reader, F> {
+    pool: &'control Arc<Rnvpc>,
+    fs_id: u64,
+    inode: u64,
+    request: &'control RangeWriteBatch<'request>,
+    reader: &'control mut VmReader<'reader>,
+    load_ssd_page: &'control mut F,
+    inode_fault: Option<FaultPoint>,
+    mutation: &'control ExtentMutation,
+    reservation: &'control mut super::frame::CapacityReservation,
+    extension_reservation: bool,
+    current_inode_ref: PersistentObjectRef,
+    current_inode: &'control InodeRecord,
+    plan: &'control RangeWritePlan,
+}
+
 pub(crate) fn commit_range_write_with_mutation<F>(
     pool: Arc<Rnvpc>,
     fs_id: u64,
@@ -1484,29 +1542,14 @@ where
 {
     pool.ensure_publication_certain()?;
     let body_started = read_ns();
-    let extension_reservation = pool.reservation_supports_redirect_extension(&reservation);
-    let started = read_ns();
-    let (current_inode_ref, current_inode) = match loaded_inode {
-        Some(loaded) => {
-            let (reference, record) = loaded.into_parts();
-            if record.header().fs_id() != fs_id || record.header().inode() != inode {
-                return_errno_with_message!(
-                    Errno::EUCLEAN,
-                    "loaded inode authority has wrong owner"
-                );
-            }
-            (reference, record)
-        }
-        None => pool
-            .read_fixed_inode(fs_id, inode, None)?
-            .ok_or_else(|| Error::new(Errno::ENOENT))?
-            .into_parts(),
-    };
+
+    // Step 1: Load and validate the current persistent inode latest_copy.
+    let (current_inode_ref, current_inode) =
+        load_range_write_inode(&pool, fs_id, inode, loaded_inode)?;
     if request.generation != current_inode.header().generation().saturating_add(1) {
         return_errno_with_message!(Errno::ESTALE, "write generation is not newer than inode");
     }
     let current_root = current_inode.extent_root();
-    LATENCY_STATS.fg_inode_read.record_since(started);
     let computed_plan;
     let plan = if let Some(plan) = &request.plan {
         plan
@@ -1529,45 +1572,129 @@ where
         return_errno_with_message!(Errno::ESTALE, "range write plan generation changed");
     }
 
-    if let Some(committed) = try_commit_existing_baseline_redirect_write(
-        &pool,
+    let extension_reservation = pool.reservation_supports_redirect_extension(&reservation);
+    let mut write_control = RangeWriteControl {
+        pool: &pool,
         fs_id,
         inode,
         request,
         reader,
-        &mut load_ssd_page,
+        load_ssd_page: &mut load_ssd_page,
         inode_fault,
-        &mutation,
-        &mut reservation,
+        mutation: &mutation,
+        reservation: &mut reservation,
         extension_reservation,
         current_inode_ref,
-        &current_inode,
+        current_inode: &current_inode,
         plan,
-    )? {
+    };
+
+    if let Some(committed) = try_commit_existing_baseline_redirect_write(&mut write_control)? {
         LATENCY_STATS.fg_body.record_since(body_started);
         return Ok(committed);
     }
 
-    let baseline_keys = request
-        .pages
+    let nv_mutations = begin_plan_nv_mutations(write_control.pool, write_control.plan)?;
+
+    // Step 2: Resolve and validate every page's mapping before modifying data.
+    let existing_sources = resolve_range_write_page_sources(&write_control)?;
+
+    // Step 3: Publish SSD allocation ownership before exposing new mappings.
+    let started = read_ns();
+    let new_page_count = existing_sources
         .iter()
-        .map(|page| PageKey::new(fs_id, inode, page.logical_block))
-        .collect::<Vec<_>>();
-    let _baseline_guard = match pool.begin_baseline_mutation(&baseline_keys) {
-        Ok(guard) => guard,
-        Err(error) if error.error() == Errno::EBUSY => {
-            return_errno_with_message!(
-                Errno::EAGAIN,
-                "SSD baseline migration won the foreground publication race"
-            )
-        }
-        Err(error) => return Err(error),
-    };
-    let nv_mutations = begin_plan_nv_mutations(&pool, plan)?;
+        .filter(|(_, reference)| reference.is_none())
+        .count();
+    let mut active_allocation_intent = publish_range_write_allocation_intent(&write_control)?;
+    LATENCY_STATS.fg_allocate.record_since(started);
+
+    // Step 4: Initialize new NVPages or update existing ones, then persist data.
+    let mut prepared = prepare_range_write_data(
+        &mut write_control,
+        nv_mutations,
+        existing_sources,
+        new_page_count,
+    )?;
 
     let started = read_ns();
-    let mut existing_refs = Vec::new();
-    existing_refs
+    let mut allocation_refs = Vec::new();
+    // Count-only SSD credit is the final dependency before a new NV reference
+    // becomes reachable. Delaying it until the actual copied prefix is known
+    // avoids over-reserving when copy_from_user returns a short write.
+    if write_control.request.allocations.is_empty() && prepared.newly_mapped != 0 {
+        allocation_refs.push(reserve_ssd_capacity(
+            write_control.pool,
+            write_control.mutation,
+            write_control.fs_id,
+            write_control.inode,
+            prepared.newly_mapped,
+        )?);
+    }
+    LATENCY_STATS.fg_reserve.record_since(started);
+
+    // Step 5: Publish the extent, redirect, and inode source of truth updates.
+    // Step 6 is the redirect rollback inside this publication on failure.
+    let published = publish_range_write_latest_copy(&write_control, current_root, &mut prepared)?;
+
+    // Step 7: Return unused SSD allocations and close the allocation intent.
+    let unused_allocations = finish_range_write_allocations(
+        &write_control,
+        prepared.newly_mapped,
+        &mut active_allocation_intent,
+    )?;
+    LATENCY_STATS
+        .fg_inode_publish
+        .record_since(published.inode_publish_started);
+    LATENCY_STATS.fg_enqueue.record_events(0);
+    LATENCY_STATS.fg_body.record_since(body_started);
+    Ok(CommittedRangeWrite {
+        copied: prepared.copied,
+        inode: published.inode,
+        block_count: published.block_count,
+        reserved_blocks: prepared.newly_mapped,
+        unused_allocations,
+        allocation_records: allocation_refs,
+        allocation_intent: active_allocation_intent
+            .map(|reference| (reference, write_control.request.generation)),
+    })
+}
+
+fn load_range_write_inode(
+    pool: &Arc<Rnvpc>,
+    fs_id: u64,
+    inode: u64,
+    loaded_inode: Option<super::frame::LoadedFixedInode>,
+) -> Result<(PersistentObjectRef, InodeRecord)> {
+    let started = read_ns();
+    let loaded = match loaded_inode {
+        Some(loaded) => {
+            if loaded.record().header().fs_id() != fs_id
+                || loaded.record().header().inode() != inode
+            {
+                return_errno_with_message!(
+                    Errno::EUCLEAN,
+                    "loaded inode source of truth has wrong owner"
+                );
+            }
+            loaded
+        }
+        None => pool
+            .read_fixed_inode(fs_id, inode, None)?
+            .ok_or_else(|| Error::new(Errno::ENOENT))?,
+    };
+    let (reference, record) = loaded.into_parts();
+    LATENCY_STATS.fg_inode_read.record_since(started);
+    Ok((reference, record))
+}
+
+fn resolve_range_write_page_sources<F>(
+    write_control: &RangeWriteControl<'_, '_, '_, F>,
+) -> Result<Vec<ExistingPageSource>> {
+    let request = write_control.request;
+    let plan = write_control.plan;
+    let started = read_ns();
+    let mut sources = Vec::new();
+    sources
         .try_reserve_exact(request.pages.len())
         .map_err(|_| Error::new(Errno::ENOMEM))?;
     for (index, page) in request.pages.iter().enumerate() {
@@ -1591,10 +1718,10 @@ where
         {
             return_errno_with_message!(Errno::EINVAL, "new SSD target is not allocated by batch");
         }
-        // Planning established that a newly allocated logical page has no
-        // baseline while this mutation's publication guard was already held.
-        // Re-routing the immutable tree for every page only repeats that fact.
-        let (entry, existing) = match plan.extent_for(page.logical_block)? {
+
+        // The plan was built while the caller held publication exclusion, so
+        // it is the current source for this transaction's old mapping.
+        let source = match plan.extent_for(page.logical_block)? {
             WriteExtent::ExistingNv { entry, .. } => (None, Some(entry.clone())),
             WriteExtent::ExistingSsd {
                 logical_range,
@@ -1624,52 +1751,56 @@ where
                 (None, None)
             }
         };
-        existing_refs.push((entry, existing));
+        sources.push(source);
     }
     LATENCY_STATS.fg_lookup.record_since(started);
+    Ok(sources)
+}
 
-    let started = read_ns();
-    let new_page_count = existing_refs
-        .iter()
-        .filter(|(_, reference)| reference.is_none())
-        .count();
-    let mut allocation_refs = Vec::new();
-    allocation_refs
-        .try_reserve_exact(request.allocations.len())
-        .map_err(|_| Error::new(Errno::ENOMEM))?;
-    let mut unused_allocations = Vec::new();
-    unused_allocations
-        .try_reserve_exact(request.allocations.len())
-        .map_err(|_| Error::new(Errno::ENOMEM))?;
-    if !request.allocations.is_empty() {
-        let allocation_record_started = pp::now();
-        for (index, allocation) in request.allocations.iter().enumerate() {
-            let record = AllocationRecord::new(
-                fs_id,
-                inode,
-                request.generation,
-                allocation.block_group,
-                allocation.first_ssd_block,
-                allocation.block_count,
-            )?;
-            let logical_index = update_allocation_logical_index(request.generation, index)?;
-            allocation_refs.push(persist_or_replace(
-                &pool,
-                PageKey::new(fs_id, inode, logical_index),
-                &record,
-            )?);
-        }
-        pp::NV_FOREGROUND_ALLOCATION_RECORD_PUBLISH.record_since(
-            allocation_record_started,
-            request
-                .allocations
-                .iter()
-                .map(|allocation| allocation.block_count as usize)
-                .sum(),
-        );
+fn publish_range_write_allocation_intent<F>(
+    write_control: &RangeWriteControl<'_, '_, '_, F>,
+) -> Result<Option<PersistentObjectRef>> {
+    let request = write_control.request;
+    let mutation = write_control.mutation;
+    if request.allocations.is_empty() {
+        return Ok(None);
     }
+    let allocation_record_started = pp::now();
+    if request.allocations.len() > super::metadata::ALLOCATION_INTENT_RANGE_CAPACITY {
+        return_errno_with_message!(Errno::E2BIG, "allocation intent has too many ranges");
+    }
+    let mut ranges =
+        [AllocationIntentRange::EMPTY; super::metadata::ALLOCATION_INTENT_RANGE_CAPACITY];
+    for (range, allocation) in ranges.iter_mut().zip(request.allocations) {
+        *range = AllocationIntentRange::new(
+            allocation.block_group,
+            allocation.first_ssd_block,
+            allocation.block_count,
+        )?;
+    }
+    let references = match request.allocation_intents {
+        Some(references) => references,
+        None => mutation.open_or_create_allocation_intents(request.generation)?,
+    };
+    let active = mutation.publish_allocation_intent(
+        references,
+        request.generation,
+        &ranges[..request.allocations.len()],
+    )?;
+    pp::NV_FOREGROUND_ALLOCATION_RECORD_PUBLISH
+        .record_since(allocation_record_started, allocation_page_count(request));
+    Ok(Some(active))
+}
 
-    LATENCY_STATS.fg_allocate.record_since(started);
+fn prepare_range_write_data<F>(
+    write_control: &mut RangeWriteControl<'_, '_, '_, F>,
+    nv_mutations: Vec<super::frame::RangeDataMutation>,
+    existing_sources: Vec<ExistingPageSource>,
+    new_page_count: usize,
+) -> Result<PreparedRangeData>
+where
+    F: FnMut(u64, &mut super::frame::StagingDataPage) -> Result<()>,
+{
     let started = read_ns();
     let mut copied = 0usize;
     let mut newly_mapped = 0u64;
@@ -1677,57 +1808,15 @@ where
     pending_new_pages
         .try_reserve_exact(new_page_count)
         .map_err(|_| Error::new(Errno::ENOMEM))?;
-    for (page, (old_entry, existing)) in request.pages.iter().zip(existing_refs) {
-        let page_result = (|| -> Result<usize> {
-            if existing.is_some() {
-                let data = nv_mutations
-                    .iter()
-                    .find(|mutation| mutation.contains(page.logical_block))
-                    .ok_or_else(|| Error::new(Errno::ESTALE))?;
-                let t_copy = read_ns();
-                let amount = data.copy_page_from_reader(
-                    page.logical_block,
-                    page.page_offset,
-                    reader,
-                    page.len,
-                )?;
-                LATENCY_STATS.fg_copy.record_since(t_copy);
-                Ok(amount)
-            } else {
-                let t_init = read_ns();
-                let mut staging = pool.begin_reserved_native_data_page(&mut reservation)?;
-                staging.zero_all()?;
-                LATENCY_STATS.fg_data_init.record_since(t_init);
-                let full_overwrite = page.page_offset == 0 && page.len == PAGE_SIZE;
-                if !full_overwrite
-                    && let Some(entry) = old_entry
-                    && !entry.is_unwritten()
-                    && matches!(entry.data_ref()?, ExtentDataRef::Ssd(_))
-                {
-                    let t_read = read_ns();
-                    load_ssd_page(page.ssd_block, &mut staging)?;
-                    LATENCY_STATS.fg_ssd_read.record_since(t_read);
-                }
-                let t_copy = read_ns();
-                let amount = staging.copy_from_reader(page.page_offset, reader, page.len)?;
-                LATENCY_STATS.fg_copy.record_since(t_copy);
-                if amount == 0 {
-                    return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
-                }
-                let id = staging.finish()?;
-                pending_new_pages.push((
-                    id,
-                    PageKey::new(fs_id, inode, page.logical_block),
-                    page.ssd_block,
-                ));
-                if page.newly_allocated {
-                    newly_mapped = newly_mapped
-                        .checked_add(1)
-                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-                }
-                Ok(amount)
-            }
-        })();
+    for (page_index, (old_entry, existing)) in existing_sources.into_iter().enumerate() {
+        let page_result = copy_range_write_page(
+            write_control,
+            page_index,
+            old_entry,
+            existing.as_ref(),
+            &nv_mutations,
+            &mut pending_new_pages,
+        );
         let page_copied = match page_result {
             Ok(result) => result,
             Err(_) if copied != 0 => break,
@@ -1736,12 +1825,19 @@ where
         copied = copied
             .checked_add(page_copied)
             .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        let page = &write_control.request.pages[page_index];
+        if page.newly_allocated && existing.is_none() {
+            newly_mapped = newly_mapped
+                .checked_add(1)
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        }
         if page_copied != page.len {
             break;
         }
     }
     finish_plan_nv_mutations(nv_mutations)?;
-    let t_register = read_ns();
+
+    let registration_started = read_ns();
     let mut new_mappings = Vec::new();
     new_mappings
         .try_reserve_exact(pending_new_pages.len())
@@ -1758,55 +1854,163 @@ where
         return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
     }
     LATENCY_STATS.fg_data.record_since(started);
+    Ok(PreparedRangeData {
+        copied,
+        newly_mapped,
+        pending_new_pages,
+        replacements,
+        published_entries,
+        registration_started,
+    })
+}
 
-    let started = read_ns();
-    // Count-only SSD credit is the final dependency before a new NV reference
-    // becomes reachable. Delaying it until the actual copied prefix is known
-    // avoids over-reserving when copy_from_user returns a short write.
-    if request.allocations.is_empty() && newly_mapped != 0 {
-        allocation_refs.push(reserve_ssd_capacity(
-            &pool,
-            &mutation,
-            fs_id,
-            inode,
-            newly_mapped,
-        )?);
+fn copy_range_write_page<F>(
+    write_control: &mut RangeWriteControl<'_, '_, '_, F>,
+    page_index: usize,
+    old_entry: Option<ExtentRecordEntry>,
+    existing: Option<&Arc<super::redirect_index::DirtyNvExtentEntry>>,
+    nv_mutations: &[super::frame::RangeDataMutation],
+    pending_new_pages: &mut Vec<PendingNewPage>,
+) -> Result<usize>
+where
+    F: FnMut(u64, &mut super::frame::StagingDataPage) -> Result<()>,
+{
+    let page = &write_control.request.pages[page_index];
+    if existing.is_some() {
+        let data = nv_mutations
+            .iter()
+            .find(|mutation| mutation.contains(page.logical_block))
+            .ok_or_else(|| Error::new(Errno::ESTALE))?;
+        let started = read_ns();
+        let copied = data.copy_page_from_reader(
+            page.logical_block,
+            page.page_offset,
+            write_control.reader,
+            page.len,
+        )?;
+        LATENCY_STATS.fg_copy.record_since(started);
+        return Ok(copied);
     }
 
-    LATENCY_STATS.fg_reserve.record_since(started);
     let started = read_ns();
-    let new_root = if replacements.is_empty() {
-        mutation.committed_node(current_root)?
+    let mut staging = write_control
+        .pool
+        .begin_reserved_native_data_page(write_control.reservation)?;
+    staging.zero_all()?;
+    LATENCY_STATS.fg_data_init.record_since(started);
+    let full_overwrite = page.page_offset == 0 && page.len == PAGE_SIZE;
+    if !full_overwrite
+        && let Some(entry) = old_entry
+        && !entry.is_unwritten()
+        && matches!(entry.data_ref()?, ExtentDataRef::Ssd(_))
+    {
+        let started = read_ns();
+        (write_control.load_ssd_page)(page.ssd_block, &mut staging)?;
+        LATENCY_STATS.fg_ssd_read.record_since(started);
+    }
+    let started = read_ns();
+    let copied = staging.copy_from_reader(page.page_offset, write_control.reader, page.len)?;
+    LATENCY_STATS.fg_copy.record_since(started);
+    if copied == 0 {
+        return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
+    }
+    let id = staging.finish()?;
+    pending_new_pages.push((
+        id,
+        PageKey::new(write_control.fs_id, write_control.inode, page.logical_block),
+        page.ssd_block,
+    ));
+    Ok(copied)
+}
+
+fn publish_range_write_latest_copy<F>(
+    write_control: &RangeWriteControl<'_, '_, '_, F>,
+    current_root: PersistentObjectRef,
+    prepared: &mut PreparedRangeData,
+) -> Result<PublishedRangeLatestCopy> {
+    let request = write_control.request;
+    let started = read_ns();
+    let new_root = if prepared.replacements.is_empty() {
+        write_control.mutation.committed_node(current_root)?
     } else {
-        mutation.replace_tree_extents(current_root, &replacements, None)?
+        write_control
+            .mutation
+            .replace_tree_extents(current_root, &prepared.replacements, None)?
     };
     LATENCY_STATS.fg_extent.record_since(started);
-    let started = read_ns();
+
+    let inode_publish_started = read_ns();
     let visible_end = request
         .file_offset
-        .checked_add(copied as u64)
+        .checked_add(prepared.copied as u64)
         .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
     let file_size = request.old_file_size.max(visible_end);
     let block_count = request
         .old_block_count
         .checked_add(
-            newly_mapped
+            prepared
+                .newly_mapped
                 .checked_mul(request.sectors_per_block)
                 .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
         )
         .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-    for batch in pending_new_pages.chunks(128) {
-        match pool.publish_redirect_entries(batch, request.generation, None) {
-            Ok(entries) => published_entries.extend(entries),
+    publish_range_redirects(write_control, prepared)?;
+    LATENCY_STATS
+        .fg_data_register
+        .record_since(prepared.registration_started);
+    let inode_ref = match write_control.mutation.publish_inode_state_with_generation(
+        write_control.current_inode_ref,
+        new_root.reference(),
+        &new_root,
+        request.generation,
+        file_size,
+        block_count,
+        write_control.inode_fault,
+    ) {
+        Ok(inode_ref) => inode_ref,
+        Err(error) => {
+            write_control
+                .pool
+                .abort_redirect_entries(&prepared.published_entries)?;
+            return Err(error);
+        }
+    };
+    write_control
+        .pool
+        .activate_redirect_entries(&prepared.published_entries)?;
+    Ok(PublishedRangeLatestCopy {
+        inode: inode_ref,
+        block_count,
+        inode_publish_started,
+    })
+}
+
+fn publish_range_redirects<F>(
+    write_control: &RangeWriteControl<'_, '_, '_, F>,
+    prepared: &mut PreparedRangeData,
+) -> Result<()> {
+    for batch in prepared.pending_new_pages.chunks(128) {
+        match write_control.pool.publish_redirect_entries(
+            batch,
+            write_control.request.generation,
+            None,
+        ) {
+            Ok(entries) => prepared.published_entries.extend(entries),
             Err(error) => {
-                if !pool.redirect_publication_uncertain() {
-                    pool.abort_redirect_entries(&published_entries)?;
-                    for (page, _, _) in &pending_new_pages {
-                        if !published_entries
+                // Step 6: Roll back redirects whose publication is known to be incomplete.
+                if !write_control.pool.redirect_publication_uncertain() {
+                    write_control
+                        .pool
+                        .abort_redirect_entries(&prepared.published_entries)?;
+                    for (page, _, _) in &prepared.pending_new_pages {
+                        if !prepared
+                            .published_entries
                             .iter()
                             .any(|entry| entry.nv_slot_range().contains(&(page.index() as u64)))
                         {
-                            let _ = pool.free_native_data_range(page.index()..page.index() + 1);
+                            let _ = write_control
+                                .pool
+                                .free_native_data_range(page.index()..page.index() + 1);
                         }
                     }
                 }
@@ -1814,97 +2018,81 @@ where
             }
         }
     }
-    LATENCY_STATS.fg_data_register.record_since(t_register);
-    let inode_ref = match mutation.publish_inode_state_with_generation(
-        current_inode_ref,
-        new_root.reference(),
-        &new_root,
-        request.generation,
-        file_size,
-        block_count,
-        inode_fault,
-    ) {
-        Ok(inode_ref) => inode_ref,
-        Err(error) => {
-            pool.abort_redirect_entries(&published_entries)?;
-            return Err(error);
-        }
-    };
-    pool.activate_redirect_entries(&published_entries)?;
-    if !request.allocations.is_empty() {
-        let mut used = newly_mapped;
-        for allocation in request.allocations {
-            let count = u64::from(allocation.block_count);
-            if used >= count {
-                used -= count;
-                continue;
-            }
-            let first = allocation
-                .first_ssd_block
-                .checked_add(used)
-                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-            unused_allocations.push(WriteAllocation::new(
-                allocation.block_group,
-                first,
-                u32::try_from(count - used).map_err(|_| Error::new(Errno::EOVERFLOW))?,
-            )?);
-            used = 0;
-        }
-        if used != 0 {
-            return_errno_with_message!(Errno::EUCLEAN, "copied allocation prefix exceeds batch");
-        }
-        // These ownership records protect the interval between allocating the
-        // NVM-authoritative bitmap and publishing the SSD baseline. The
-        // baseline now names every allocated block, so retaining one metadata
-        // page per write would leak the metadata reserve.
-        let allocation_record_reclaim_started = pp::now();
-        if unused_allocations.is_empty() {
-            for reference in &allocation_refs {
-                pool.reclaim_committed_metadata(*reference)?;
-            }
-            allocation_refs.clear();
-        }
-        pp::NV_FOREGROUND_ALLOCATION_RECORD_RECLAIM.record_since(
-            allocation_record_reclaim_started,
-            request
-                .allocations
-                .iter()
-                .map(|allocation| allocation.block_count as usize)
-                .sum(),
-        );
-    }
-    LATENCY_STATS.fg_inode_publish.record_since(started);
-    LATENCY_STATS.fg_enqueue.record_events(0);
-    LATENCY_STATS.fg_body.record_since(body_started);
-    Ok(CommittedRangeWrite {
-        copied,
-        inode: inode_ref,
-        block_count,
-        reserved_blocks: newly_mapped,
-        unused_allocations,
-        allocation_records: allocation_refs,
-    })
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+fn finish_range_write_allocations<F>(
+    write_control: &RangeWriteControl<'_, '_, '_, F>,
+    newly_mapped: u64,
+    active_allocation_intent: &mut Option<PersistentObjectRef>,
+) -> Result<Vec<WriteAllocation>> {
+    let request = write_control.request;
+    let mut unused_allocations = Vec::new();
+    if request.allocations.is_empty() {
+        return Ok(unused_allocations);
+    }
+    let mut used = newly_mapped;
+    for allocation in request.allocations {
+        let count = u64::from(allocation.block_count);
+        if used >= count {
+            used -= count;
+            continue;
+        }
+        let first = allocation
+            .first_ssd_block
+            .checked_add(used)
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        unused_allocations.push(WriteAllocation::new(
+            allocation.block_group,
+            first,
+            u32::try_from(count - used).map_err(|_| Error::new(Errno::EOVERFLOW))?,
+        )?);
+        used = 0;
+    }
+    if used != 0 {
+        return_errno_with_message!(Errno::EUCLEAN, "copied allocation prefix exceeds batch");
+    }
+
+    // The allocation intent only protects the interval before every allocated
+    // block is reachable from the newly published SSD baseline.
+    let allocation_record_reclaim_started = pp::now();
+    if unused_allocations.is_empty()
+        && let Some(reference) = active_allocation_intent.take()
+    {
+        write_control
+            .mutation
+            .deactivate_allocation_intent(reference, request.generation)?;
+    }
+    pp::NV_FOREGROUND_ALLOCATION_RECORD_RECLAIM.record_since(
+        allocation_record_reclaim_started,
+        allocation_page_count(request),
+    );
+    Ok(unused_allocations)
+}
+
+fn allocation_page_count(request: &RangeWriteBatch<'_>) -> usize {
+    request
+        .allocations
+        .iter()
+        .map(|allocation| allocation.block_count as usize)
+        .sum()
+}
+
 fn try_commit_existing_baseline_redirect_write<F>(
-    pool: &Arc<Rnvpc>,
-    fs_id: u64,
-    inode: u64,
-    request: &RangeWriteBatch<'_>,
-    reader: &mut VmReader,
-    load_ssd_page: &mut F,
-    inode_fault: Option<FaultPoint>,
-    mutation: &ExtentMutation,
-    reservation: &mut super::frame::CapacityReservation,
-    extension_reservation: bool,
-    current_inode_ref: PersistentObjectRef,
-    current_inode: &InodeRecord,
-    plan: &RangeWritePlan,
+    write_control: &mut RangeWriteControl<'_, '_, '_, F>,
 ) -> Result<Option<CommittedRangeWrite>>
 where
     F: FnMut(u64, &mut super::frame::StagingDataPage) -> Result<()>,
 {
+    let pool = write_control.pool;
+    let fs_id = write_control.fs_id;
+    let inode = write_control.inode;
+    let request = write_control.request;
+    let mutation = write_control.mutation;
+    let current_inode_ref = write_control.current_inode_ref;
+    let current_inode = write_control.current_inode;
+    let plan = write_control.plan;
+
     if request.pages.iter().any(|page| page.newly_allocated) {
         return Ok(None);
     }
@@ -1956,7 +2144,7 @@ where
                 let amount = data.copy_page_from_reader(
                     page.logical_block,
                     page.page_offset,
-                    reader,
+                    write_control.reader,
                     page.len,
                 )?;
                 if amount == 0 {
@@ -1970,15 +2158,16 @@ where
                 }
                 continue;
             }
-            let mut staging = pool.begin_reserved_native_data_page(reservation)?;
+            let mut staging = pool.begin_reserved_native_data_page(write_control.reservation)?;
             let full_overwrite = page.page_offset == 0 && page.len == PAGE_SIZE;
             if full_overwrite {
                 staging.zero_all()?;
             } else {
                 staging.zero_all()?;
-                load_ssd_page(page.ssd_block, &mut staging)?;
+                (write_control.load_ssd_page)(page.ssd_block, &mut staging)?;
             }
-            let amount = staging.copy_from_reader(page.page_offset, reader, page.len)?;
+            let amount =
+                staging.copy_from_reader(page.page_offset, write_control.reader, page.len)?;
             if amount == 0 {
                 return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
             }
@@ -2019,7 +2208,7 @@ where
     published_entries
         .try_reserve_exact(pending.len())
         .map_err(|_| Error::new(Errno::ENOMEM))?;
-    let extended_existing = if inode_unchanged && extension_reservation {
+    let extended_existing = if inode_unchanged && write_control.extension_reservation {
         match try_extend_preceding_redirect(pool, &pending) {
             Ok(extended) => extended,
             Err(error) => {
@@ -2066,7 +2255,7 @@ where
             request.generation,
             visible_size,
             request.old_block_count,
-            inode_fault,
+            write_control.inode_fault,
         ) {
             Ok(inode_ref) => inode_ref,
             Err(error) => {
@@ -2083,6 +2272,7 @@ where
         reserved_blocks: 0,
         unused_allocations: Vec::new(),
         allocation_records: Vec::new(),
+        allocation_intent: None,
     }))
 }
 
@@ -2310,20 +2500,13 @@ pub(crate) fn commit_write_batch(
 ) -> Result<CommittedUpdateWriteBatch> {
     let mutation = ExtentMutation::new(pool.clone(), fs_id, inode)?;
     let current_inode_ref =
-        authoritative_inode_ref(&pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ENOENT))?;
-    let current_inode = pool.read_authoritative_metadata::<InodeRecord>(current_inode_ref)?;
+        latest_inode_ref(&pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ENOENT))?;
+    let current_inode = pool.read_latest_metadata::<InodeRecord>(current_inode_ref)?;
     if request.generation <= current_inode.header().generation() {
         return_errno_with_message!(Errno::ESTALE, "write generation is not newer than inode");
     }
     let current_root = current_inode.extent_root();
     validate_ssd_targets(&pool, fs_id, inode, current_root, request)?;
-    let baseline_keys = request
-        .pages
-        .iter()
-        .map(|page| PageKey::new(fs_id, inode, page.logical_block))
-        .collect::<Vec<_>>();
-    let _baseline_guard = pool.begin_baseline_mutation(&baseline_keys)?;
-
     let mut allocation_refs = Vec::new();
     let mut data_refs = Vec::new();
     allocation_refs
@@ -2460,7 +2643,7 @@ pub(crate) fn publish_ssd_baseline_batch(
     inode: u64,
     mappings: &[(u64, u64)],
 ) -> Result<()> {
-    publish_ssd_baseline_batch_inner(pool, fs_id, inode, mappings, false)
+    publish_ssd_baseline_batch_inner(pool, fs_id, inode, mappings)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2504,19 +2687,10 @@ pub(crate) fn publish_ssd_baseline_extents(
     inode: u64,
     extents: &[SsdBaselineExtent],
 ) -> Result<()> {
-    publish_ssd_baseline_extents_inner(pool, fs_id, inode, extents, false)
+    publish_ssd_baseline_extents_inner(pool, fs_id, inode, extents)
 }
 
-pub(crate) fn publish_claimed_ssd_baseline_extents(
-    pool: &Arc<Rnvpc>,
-    fs_id: u64,
-    inode: u64,
-    extents: &[SsdBaselineExtent],
-) -> Result<()> {
-    publish_ssd_baseline_extents_inner(pool, fs_id, inode, extents, true)
-}
-
-/// Publishes one contiguous SSD baseline extent in the NVM authority tree.
+/// Publishes one contiguous SSD baseline extent in the NVM source of truth tree.
 pub(crate) fn publish_ssd_baseline_extent(
     pool: &Arc<Rnvpc>,
     fs_id: u64,
@@ -2525,34 +2699,7 @@ pub(crate) fn publish_ssd_baseline_extent(
     length: u32,
     physical_start: u64,
 ) -> Result<()> {
-    publish_ssd_baseline_extent_inner(
-        pool,
-        fs_id,
-        inode,
-        logical_start,
-        length,
-        physical_start,
-        false,
-    )
-}
-
-fn baseline_range_keys(
-    fs_id: u64,
-    inode: u64,
-    logical_start: u64,
-    length: u32,
-) -> Result<Vec<PageKey>> {
-    if length == 0 {
-        return_errno_with_message!(Errno::EINVAL, "SSD baseline extent is empty");
-    }
-    (0..u64::from(length))
-        .map(|offset| {
-            logical_start
-                .checked_add(offset)
-                .map(|logical| PageKey::new(fs_id, inode, logical))
-                .ok_or_else(|| Error::new(Errno::EOVERFLOW))
-        })
-        .collect()
+    publish_ssd_baseline_extent_inner(pool, fs_id, inode, logical_start, length, physical_start)
 }
 
 fn publish_ssd_baseline_extent_inner(
@@ -2562,10 +2709,9 @@ fn publish_ssd_baseline_extent_inner(
     logical_start: u64,
     length: u32,
     physical_start: u64,
-    claimed: bool,
 ) -> Result<()> {
     let extent = SsdBaselineExtent::new(logical_start, length, physical_start)?;
-    publish_ssd_baseline_extents_inner(pool, fs_id, inode, &[extent], claimed)
+    publish_ssd_baseline_extents_inner(pool, fs_id, inode, &[extent])
 }
 
 fn publish_ssd_baseline_extents_inner(
@@ -2573,20 +2719,11 @@ fn publish_ssd_baseline_extents_inner(
     fs_id: u64,
     inode: u64,
     extents: &[SsdBaselineExtent],
-    claimed: bool,
 ) -> Result<()> {
     if extents.is_empty() {
         return Ok(());
     }
-    let page_count = extents.iter().try_fold(0usize, |count, extent| {
-        count
-            .checked_add(extent.length as usize)
-            .ok_or_else(|| Error::new(Errno::EOVERFLOW))
-    })?;
-    let mut keys = Vec::new();
     let mut replacements = Vec::new();
-    keys.try_reserve_exact(page_count)
-        .map_err(|_| Error::new(Errno::ENOMEM))?;
     replacements
         .try_reserve_exact(extents.len())
         .map_err(|_| Error::new(Errno::ENOMEM))?;
@@ -2604,12 +2741,6 @@ fn publish_ssd_baseline_extents_inner(
                 .checked_add(u64::from(extent.length))
                 .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
         );
-        keys.extend(baseline_range_keys(
-            fs_id,
-            inode,
-            extent.logical_start,
-            extent.length,
-        )?);
         replacements.push(ExtentRecordEntry::leaf(
             extent.logical_start,
             extent.length,
@@ -2617,7 +2748,7 @@ fn publish_ssd_baseline_extents_inner(
             false,
         )?);
     }
-    publish_ssd_baseline_entries_inner(pool, fs_id, inode, &keys, &replacements, claimed)
+    publish_ssd_baseline_entries_inner(pool, fs_id, inode, &replacements)
 }
 
 fn publish_ssd_baseline_batch_inner(
@@ -2625,7 +2756,6 @@ fn publish_ssd_baseline_batch_inner(
     fs_id: u64,
     inode: u64,
     mappings: &[(u64, u64)],
-    claimed: bool,
 ) -> Result<()> {
     if mappings.is_empty() {
         return Ok(());
@@ -2633,33 +2763,21 @@ fn publish_ssd_baseline_batch_inner(
     if mappings.iter().any(|(_, block)| *block == 0) {
         return_errno_with_message!(Errno::EINVAL, "SSD baseline target is block zero");
     }
-    let keys = mappings
-        .iter()
-        .map(|(logical, _)| PageKey::new(fs_id, inode, *logical))
-        .collect::<Vec<_>>();
     let replacements = coalesce_ssd_extent_entries(mappings)?;
-    publish_ssd_baseline_entries_inner(pool, fs_id, inode, &keys, &replacements, claimed)
+    publish_ssd_baseline_entries_inner(pool, fs_id, inode, &replacements)
 }
 
 fn publish_ssd_baseline_entries_inner(
     pool: &Arc<Rnvpc>,
     fs_id: u64,
     inode: u64,
-    keys: &[PageKey],
     replacements: &[ExtentRecordEntry],
-    claimed: bool,
 ) -> Result<()> {
     let metrics_started = super::batch_metrics::now();
     let mutation = ExtentMutation::new(pool.clone(), fs_id, inode)?;
-    let _baseline_guard = if claimed {
-        pool.advance_claimed_baseline(keys)?;
-        None
-    } else {
-        Some(pool.begin_baseline_mutation(keys)?)
-    };
     let inode_ref =
-        authoritative_inode_ref(pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ESTALE))?;
-    let inode_record = pool.read_authoritative_metadata::<InodeRecord>(inode_ref)?;
+        latest_inode_ref(pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ESTALE))?;
+    let inode_record = pool.read_latest_metadata::<InodeRecord>(inode_ref)?;
     let new_root = mutation.replace_tree_extents(inode_record.extent_root(), replacements, None)?;
     if new_root.reference() != inode_record.extent_root() {
         mutation.publish_inode_state_with_generation(
@@ -2744,7 +2862,7 @@ fn validate_ssd_targets(
     Ok(())
 }
 
-fn authoritative_inode_ref(
+fn latest_inode_ref(
     pool: &Arc<Rnvpc>,
     fs_id: u64,
     inode: u64,
@@ -2753,7 +2871,7 @@ fn authoritative_inode_ref(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AuthoritativeInodeState {
+pub(crate) struct LatestInodeState {
     generation: u64,
     file_size: u64,
     block_count: u64,
@@ -2761,7 +2879,7 @@ pub(crate) struct AuthoritativeInodeState {
     flags: u32,
 }
 
-impl AuthoritativeInodeState {
+impl LatestInodeState {
     pub(crate) const fn generation(&self) -> u64 {
         self.generation
     }
@@ -2804,16 +2922,16 @@ impl CurrentPageMapping {
     }
 }
 
-pub(crate) fn authoritative_inode_state(
+pub(crate) fn latest_inode_state(
     pool: &Arc<Rnvpc>,
     fs_id: u64,
     inode: u64,
-) -> Result<Option<AuthoritativeInodeState>> {
+) -> Result<Option<LatestInodeState>> {
     let Some(loaded) = pool.read_fixed_inode(fs_id, inode, None)? else {
         return Ok(None);
     };
     let record = loaded.record();
-    Ok(Some(AuthoritativeInodeState {
+    Ok(Some(LatestInodeState {
         generation: record.header().generation(),
         file_size: record.file_size(),
         block_count: record.block_count(),
@@ -2843,7 +2961,7 @@ pub(crate) fn mapped_nv_page_ref(
 }
 
 /// Returns true only while the inode's extent tree has no recoverable local
-/// mutation in progress. Acquiring publication authority also excludes a
+/// mutation in progress. Acquiring publication source of truth also excludes a
 /// concurrent foreground tree update during this check.
 pub(crate) fn persistent_extent_is_stable(
     pool: &Arc<Rnvpc>,
@@ -2865,10 +2983,10 @@ pub(crate) fn visit_ssd_extents<F>(
 where
     F: FnMut(ExtentRecordEntry) -> Result<()>,
 {
-    let Some(reference) = authoritative_inode_ref(pool, fs_id, inode)? else {
+    let Some(reference) = latest_inode_ref(pool, fs_id, inode)? else {
         return Ok(());
     };
-    let record = pool.read_authoritative_metadata::<InodeRecord>(reference)?;
+    let record = pool.read_latest_metadata::<InodeRecord>(reference)?;
     if record.extent_root().is_none() {
         return Ok(());
     }
@@ -2879,7 +2997,7 @@ where
         if !visited_slots.insert(slot) {
             continue;
         }
-        let node = pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(reference)?;
+        let node = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(reference)?;
         if node.header().fs_id() != fs_id
             || node.header().inode() != inode
             || expected_level.is_some_and(|level| node.level() != level)
@@ -2919,10 +3037,10 @@ pub(crate) fn current_page_mapping(
     inode: u64,
     logical_block: u64,
 ) -> Result<Option<CurrentPageMapping>> {
-    let Some(inode_ref) = authoritative_inode_ref(pool, fs_id, inode)? else {
+    let Some(inode_ref) = latest_inode_ref(pool, fs_id, inode)? else {
         return Ok(None);
     };
-    let inode_record = pool.read_authoritative_metadata::<InodeRecord>(inode_ref)?;
+    let inode_record = pool.read_latest_metadata::<InodeRecord>(inode_ref)?;
     if inode_record.extent_root().is_none() {
         return Ok(None);
     }
@@ -2977,8 +3095,8 @@ pub(crate) fn migrate_mapped_nv_page_to_ssd(
     }
     let mutation = ExtentMutation::new(pool.clone(), fs_id, inode)?;
     let inode_ref =
-        authoritative_inode_ref(pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ESTALE))?;
-    let inode_record = pool.read_authoritative_metadata::<InodeRecord>(inode_ref)?;
+        latest_inode_ref(pool, fs_id, inode)?.ok_or_else(|| Error::new(Errno::ESTALE))?;
+    let inode_record = pool.read_latest_metadata::<InodeRecord>(inode_ref)?;
     let current_root = inode_record.extent_root();
     let entry = lookup_tree_extent(pool, fs_id, inode, current_root, logical_block)?
         .ok_or_else(|| Error::new(Errno::ESTALE))?;
@@ -3051,7 +3169,7 @@ pub(crate) struct ClaimedSsdMigrationExtent {
     pub(crate) updates: Vec<SsdMigrationPage>,
 }
 
-/// Completes one claimed contiguous NV extent as a single authority change.
+/// Completes one claimed contiguous NV extent as a single source of truth change.
 #[cfg(ktest)]
 pub(crate) fn migrate_claimed_nv_extent_to_ssd(
     pool: &Arc<Rnvpc>,
@@ -3149,12 +3267,6 @@ pub(crate) fn publish_claimed_nv_extent_to_ssd(
         identity.inode(),
         &updates,
         fault,
-    )?;
-    pool.advance_baseline_generation(
-        identity.fs_id(),
-        identity.inode(),
-        identity.logical_start(),
-        pages.len(),
     )?;
     LATENCY_STATS.migration_leaf.record_since(started);
 
@@ -3378,7 +3490,7 @@ where
     }
 
     // Persist the one-way phase before releasing the runtime credit. The
-    // EXT4 atomic is the live admission authority; this per-inode record
+    // EXT4 atomic is the live admission source of truth; this per-inode record
     // is a conservative persistent ledger repaired from the forward graph
     // at recovery. Failure to refresh it must therefore not strand live
     // capacity or prevent reclaim after the SSD extent is durable.
@@ -3433,7 +3545,7 @@ fn reclaim_unused_allocations(pool: &Arc<Rnvpc>, fs_id: u64, inode: u64) -> Resu
         {
             continue;
         }
-        let allocation = pool.read_authoritative_metadata::<AllocationRecord>(reference)?;
+        let allocation = pool.read_latest_metadata::<AllocationRecord>(reference)?;
         let end = allocation
             .first_block()
             .checked_add(allocation.block_count() as u64)
@@ -3472,7 +3584,7 @@ fn lookup_tree_extent(
     let mut current = root;
     let mut expected_level = None;
     loop {
-        let mut node = pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(current)?;
+        let mut node = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(current)?;
         if node.header().fs_id() != fs_id || node.header().inode() != inode {
             return_errno_with_message!(Errno::EUCLEAN, "extent node belongs to another inode");
         }
@@ -3483,8 +3595,7 @@ fn lookup_tree_extent(
         }
         while let Some(sibling_slot) = node.right_sibling_slot() {
             let sibling_ref = pool.persistent_metadata_ref_from_slot(sibling_slot)?;
-            let sibling =
-                pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
+            let sibling = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
             let boundary = sibling
                 .entries()?
                 .first()
@@ -3539,7 +3650,7 @@ fn lookup_tree_extent_ranges(
     let mut predecessor = None;
     loop {
         let read_started = pp::now();
-        let mut node = pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(current)?;
+        let mut node = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(current)?;
         pp::NV_FOREGROUND_PLAN_TREE_READ.record_since(read_started, 1);
         if node.header().fs_id() != fs_id || node.header().inode() != inode {
             return_errno_with_message!(Errno::EUCLEAN, "extent node belongs to another inode");
@@ -3554,8 +3665,7 @@ fn lookup_tree_extent_ranges(
         {
             let sibling_ref = pool.persistent_metadata_ref_from_slot(sibling_slot)?;
             let read_started = pp::now();
-            let sibling =
-                pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
+            let sibling = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
             pp::NV_FOREGROUND_PLAN_TREE_READ.record_since(read_started, 1);
             let boundary = sibling
                 .entries()?
@@ -3628,8 +3738,7 @@ fn lookup_tree_extent_ranges(
                 };
                 let sibling_ref = pool.persistent_metadata_ref_from_slot(sibling_slot)?;
                 let read_started = pp::now();
-                let sibling =
-                    pool.read_authoritative_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
+                let sibling = pool.read_latest_metadata_boxed::<ExtentNodeRecord>(sibling_ref)?;
                 pp::NV_FOREGROUND_PLAN_TREE_READ.record_since(read_started, 1);
                 if sibling.header().fs_id() != fs_id
                     || sibling.header().inode() != inode

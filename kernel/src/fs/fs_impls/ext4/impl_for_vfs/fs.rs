@@ -78,6 +78,10 @@ impl FileSystem for Ext4 {
         Ok(())
     }
 
+    fn unmount(&self) -> Result<()> {
+        self.clean_unmount()
+    }
+
     fn root_inode(&self) -> Arc<dyn Inode> {
         self.root_inode().unwrap()
     }

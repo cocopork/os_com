@@ -17,12 +17,10 @@ use spin::Once;
 use super::{block_group::AllocationGroupLease, fs::Ext4, pipeline_profile as pp, prelude::*};
 use crate::fs::rnvpc::{
     self,
-    baseline_generation::BaselineRangeToken,
     batch_metrics::{self, Event, Phase},
-    frame::{ClaimedDirtyExtent, EvictingDataPage},
+    frame::EvictingDataPage,
     metadata::PersistentObjectRef,
-    redirect_index::{DescriptorHandle, NvExtentEntryLease},
-    write_transaction::SsdBaselineExtent,
+    redirect_index::NvExtentEntryLease,
 };
 
 mod batch;
@@ -50,7 +48,7 @@ fn should_run_background_migration(
             || progress_waiters != 0)
 }
 const MAX_RTIO_WORKERS: usize = 16;
-const DEFAULT_RTIO_WORKERS: usize = 4;
+const DEFAULT_RTIO_WORKERS: usize = 8;
 
 static RTIO_WORKERS_PARAM: Once<String> = Once::new();
 aster_cmdline::define_kv_param!("rtio_workers", RTIO_WORKERS_PARAM);
@@ -232,39 +230,17 @@ struct PendingPage {
     generation: u64,
     target: u64,
     reference: Option<PersistentObjectRef>,
-    needs_baseline: bool,
-    redirect: Option<(DescriptorHandle, Arc<BaselineRangeToken>)>,
     lease: MigrationLease,
-}
-
-struct RedirectReclaimPlan {
-    extent: Arc<ClaimedDirtyExtent>,
-    pages: Vec<PendingPage>,
-    exact: Vec<(rnvpc::index::PageKey, DescriptorHandle)>,
-    new_baseline: Option<SsdBaselineExtent>,
-    new_target_refs: Vec<PersistentObjectRef>,
 }
 
 enum MigrationLease {
     Legacy(EvictingDataPage),
-    Redirect {
-        extent: Arc<ClaimedDirtyExtent>,
-        offset: usize,
-    },
 }
 
 impl MigrationLease {
     fn dma_segment(&self) -> Result<ostd::mm::USegment> {
         match self {
             Self::Legacy(lease) => lease.dma_segment(),
-            Self::Redirect { extent, offset } => extent.dma_segment(*offset),
-        }
-    }
-
-    fn dirty_extent(&self) -> Option<&Arc<ClaimedDirtyExtent>> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Redirect { extent, .. } => Some(extent),
         }
     }
 }
@@ -637,7 +613,7 @@ impl Ext4 {
     }
 
     /// Sleeps outside inode/publication locks until a migration round completes.
-    /// Retrying re-reads authority and reserves the exact required page count.
+    /// Retrying re-reads source of truth and reserves the exact required page count.
     pub(super) fn wait_for_nv_capacity(&self, pages: usize) -> Result<()> {
         if !self.nv_migration_enabled() {
             return_errno_with_message!(Errno::EAGAIN, "NV migration is disabled");
@@ -689,6 +665,26 @@ impl Ext4 {
         pool.wait_for_data_page_lease_change_until(lease_epoch, || {
             self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire)
         });
+        self.nv_migration_progress_waiters
+            .fetch_sub(1, Ordering::AcqRel);
+        if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
+            return_errno_with_message!(Errno::EIO, "NV migration cannot make progress");
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_nv_entry_progress(
+        &self,
+        entry: &crate::fs::rnvpc::redirect_index::DirtyNvExtentEntry,
+        observed: crate::fs::rnvpc::redirect_index::NvExtentEntryState,
+    ) -> Result<()> {
+        if !self.nv_migration_enabled() {
+            return_errno_with_message!(Errno::EAGAIN, "NV migration is disabled");
+        }
+        self.nv_migration_progress_waiters
+            .fetch_add(1, Ordering::AcqRel);
+        self.request_nv_migration();
+        entry.wait_for_state_change(observed);
         self.nv_migration_progress_waiters
             .fetch_sub(1, Ordering::AcqRel);
         if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
@@ -822,8 +818,6 @@ impl Ext4 {
                         generation,
                         target,
                         reference: None,
-                        needs_baseline: false,
-                        redirect: None,
                         lease: MigrationLease::Legacy(lease),
                     });
                 }
@@ -1065,7 +1059,7 @@ impl Ext4 {
 
     /// Allocates first-write SSD homes before the foreground transaction
     /// publishes its redirects and baseline extent. Allocation metadata is
-    /// NVM-authoritative before any file mapping can name the returned blocks.
+    /// NVM-latest before any file mapping can name the returned blocks.
     pub(super) fn allocate_rnvpce_foreground_blocks(
         &self,
         count: u32,
@@ -1229,7 +1223,7 @@ impl Ext4 {
             }
             return Err(error);
         }
-        // Every allocated bitmap word is NVM-authoritative before any NV
+        // Every allocated bitmap word is NVM-latest before any NV
         // descriptor can name its SSD target. No bitmap/GDT SSD I/O occurs.
         let targets: Result<Vec<_>> = allocated
             .iter()
@@ -1265,10 +1259,6 @@ impl Ext4 {
         batch_metrics::count(Event::TargetPages, allocated.len());
         for (index, target) in allocated {
             pages[index].target = target;
-            if let Some((handle, _)) = pages[index].redirect.as_mut() {
-                handle.ssd_target = target;
-                handle.migration_target = true;
-            }
         }
         Ok(group_reservation)
     }
@@ -1391,7 +1381,7 @@ impl Ext4 {
             }
         }
         // A write-only range has no hot-path owner after SSD becomes
-        // authoritative. Release it in this completion batch instead of
+        // current. Release it in this completion batch instead of
         // filling the NV pool and forcing foreground capacity reclaim.
         if !uncached_entries.is_empty() {
             let uncached_pages = uncached_entries
@@ -1444,12 +1434,7 @@ impl Ext4 {
         let mut failure = None;
         for job in jobs {
             for page in job.pages {
-                let identity = page
-                    .lease
-                    .dirty_extent()
-                    .map_or((page.inode, page.index, 0), |extent| {
-                        (extent.inode(), extent.logical_start(), extent.generation())
-                    });
+                let identity = (page.inode, page.index, 0);
                 groups.entry(identity).or_default().push(page);
             }
         }
@@ -1470,12 +1455,7 @@ impl Ext4 {
                         page.page,
                         page.generation,
                     )? {
-                        let MigrationLease::Legacy(lease) = page.lease else {
-                            return_errno_with_message!(
-                                Errno::EUCLEAN,
-                                "redirect lease reached rNVPC completion"
-                            );
-                        };
+                        let MigrationLease::Legacy(lease) = page.lease;
                         lease.finish(None)?;
                         rnvpc::finalize_flush_completion(
                             self.rnvpc_fs_id(),
@@ -1637,7 +1617,7 @@ impl Ext4 {
                 .export_rnvpce_extents(self)?;
         }
         // After the device flush, exact-generation transitions transfer
-        // authority back to SSD and release the resident bitmap chunks.
+        // source of truth back to SSD and release the resident bitmap chunks.
         let _allocation_export = self.nv_migration_lock.lock();
         let cache = rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
         // Export may allocate native extent metadata after the last rTIO
@@ -1648,209 +1628,6 @@ impl Ext4 {
             self.writeback_rnvpce_allocation_group(group.group, group.generation)?;
         }
         batch_metrics::dump();
-        Ok(())
-    }
-
-    fn finish_redirect_page_batches(
-        &self,
-        pool: &Arc<rnvpc::frame::Rnvpc>,
-        page_groups: Vec<Vec<PendingPage>>,
-    ) -> Result<()> {
-        let mut plans = Vec::with_capacity(page_groups.len());
-        for mut pages in page_groups {
-            let extent = pages
-                .first()
-                .and_then(|page| page.lease.dirty_extent())
-                .cloned()
-                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-            if pages.len() != extent.pages().len()
-                || pages.iter().any(|page| {
-                    page.lease
-                        .dirty_extent()
-                        .is_none_or(|candidate| !Arc::ptr_eq(candidate, &extent))
-                })
-            {
-                return_errno_with_message!(
-                    Errno::EUCLEAN,
-                    "reclaim work item mixes migration extents"
-                );
-            }
-            pages.sort_unstable_by_key(|page| page.index);
-            let mut exact = Vec::with_capacity(pages.len());
-            let mut new_target_refs = Vec::new();
-            let mut baseline_valid = true;
-            let compare_started = batch_metrics::now();
-            let baseline_token = pages
-                .first()
-                .and_then(|page| page.redirect.as_ref().map(|(_, token)| token.clone()))
-                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-            let generation_matches = pool.validate_baseline_token(&baseline_token);
-            for page in &pages {
-                let (handle, token) = page
-                    .redirect
-                    .as_ref()
-                    .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-                if !Arc::ptr_eq(token, &baseline_token) {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "migration extent mixes baseline tokens"
-                    );
-                }
-                let handle = *handle;
-                let key = rnvpc::index::PageKey::new(self.rnvpc_fs_id(), page.inode, page.index);
-                let token_matches = token.target(page.index).is_some_and(|target| {
-                    target
-                        == if handle.migration_target {
-                            0
-                        } else {
-                            handle.ssd_target
-                        }
-                });
-                if !generation_matches || !token_matches {
-                    let resolved = rnvpc::write_transaction::current_page_mapping(
-                        pool,
-                        self.rnvpc_fs_id(),
-                        page.inode,
-                        page.index,
-                    )?;
-                    baseline_valid &= !page.needs_baseline
-                        && resolved.is_some_and(|mapping| {
-                            mapping.is_written() && mapping.ssd_block() == page.target
-                        });
-                }
-                exact.push((key, handle));
-                if page.needs_baseline {
-                    if page.target == 0 {
-                        return_errno_with_message!(Errno::EUCLEAN, "migration has no SSD target");
-                    }
-                    new_target_refs.push(handle.reference);
-                }
-            }
-            batch_metrics::elapsed(Phase::CompletionCompare, compare_started);
-            batch_metrics::count(Event::CompletionComparisons, exact.len());
-            if !baseline_valid {
-                drop(pages);
-                continue;
-            }
-            let new_baseline = if new_target_refs.is_empty() {
-                None
-            } else {
-                if new_target_refs.len() != pages.len() {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "migration extent mixes new and existing SSD baselines"
-                    );
-                }
-                let physical_start = pages[0].target;
-                if pages.iter().enumerate().any(|(offset, page)| {
-                    page.index != extent.logical_start() + offset as u64
-                        || physical_start.checked_add(offset as u64) != Some(page.target)
-                }) {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "migration extent has a discontinuous SSD target"
-                    );
-                }
-                Some(SsdBaselineExtent::new(
-                    extent.logical_start(),
-                    u32::try_from(pages.len()).map_err(|_| Error::new(Errno::EOVERFLOW))?,
-                    physical_start,
-                )?)
-            };
-            plans.push(RedirectReclaimPlan {
-                extent,
-                pages,
-                exact,
-                new_baseline,
-                new_target_refs,
-            });
-        }
-
-        let mut publication_sessions = BTreeMap::<u64, Vec<usize>>::new();
-        for (index, plan) in plans.iter().enumerate() {
-            if plan.new_baseline.is_some() {
-                publication_sessions
-                    .entry(plan.extent.inode())
-                    .or_default()
-                    .push(index);
-            }
-        }
-        for (inode, plan_indexes) in publication_sessions {
-            let mut baselines = plan_indexes
-                .iter()
-                .map(|index| plans[*index].new_baseline.unwrap())
-                .collect::<Vec<_>>();
-            baselines.sort_unstable_by_key(|baseline| baseline.logical_start());
-            let page_count = plan_indexes
-                .iter()
-                .map(|index| plans[*index].pages.len())
-                .sum();
-            let baseline_started = pp::now();
-            rnvpc::write_transaction::publish_claimed_ssd_baseline_extents(
-                pool,
-                self.rnvpc_fs_id(),
-                inode,
-                &baselines,
-            )?;
-            pp::NV_EXTENT_PREPARE.record_since(baseline_started, page_count);
-            let mut releasable = Vec::with_capacity(page_count);
-            for plan_index in plan_indexes {
-                for reference in &plans[plan_index].new_target_refs {
-                    if !pool.persistent_data_has_migration_target(*reference)? {
-                        return_errno_with_message!(
-                            Errno::EUCLEAN,
-                            "published SSD baseline has no migration target"
-                        );
-                    }
-                    if !pool.persistent_data_migration_credit_released(*reference)? {
-                        releasable.push(*reference);
-                    }
-                }
-            }
-            for references in releasable.chunks(128) {
-                pool.mark_migration_credits_released(references, None)?;
-            }
-            if !releasable.is_empty() {
-                rnvpc::write_transaction::consume_ssd_capacity_locked(
-                    pool,
-                    self.rnvpc_fs_id(),
-                    inode,
-                    releasable.len() as u64,
-                )?;
-                self.release_rnvpce_blocks(releasable.len() as u64)?;
-            }
-        }
-
-        for plan in plans {
-            plan.extent.release_physical_for_completion()?;
-            for chunk in plan.exact.chunks(128) {
-                let reclaimed = loop {
-                    let lease_epoch = pool.data_page_lease_epoch();
-                    match pool.clear_redirects_exact(chunk, None) {
-                        Ok(reclaimed) => break reclaimed,
-                        Err(error) if error.error() == Errno::EBUSY => {
-                            pool.wait_for_data_page_lease_change(lease_epoch);
-                        }
-                        Err(error) => return Err(error),
-                    }
-                };
-                let mut slots = reclaimed
-                    .iter()
-                    .map(|page| page.index())
-                    .collect::<Vec<_>>();
-                slots.sort_unstable();
-                let ranges = slots
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, slot)| *index == 0 || **slot != slots[*index - 1] + 1)
-                    .count();
-                batch_metrics::count(Event::ReclaimedSlotRanges, ranges);
-                pool.free_data_pages(&reclaimed)?;
-                batch_metrics::count(Event::ReclaimedPages, reclaimed.len());
-            }
-            plan.extent.complete_success()?;
-            drop(plan.pages);
-        }
         Ok(())
     }
 }
@@ -1876,15 +1653,16 @@ pub(super) mod tests {
     #[ktest]
     fn rtio_worker_policy_defaults_and_bounds() {
         for (cpus, queues, expected) in [
-            (64, 16, 4),
-            (16, 16, 4),
-            (4, 16, 4),
-            (0, 16, 4),
+            (64, 16, 8),
+            (16, 16, 8),
+            (4, 16, 8),
+            (0, 16, 8),
+            (64, 8, 8),
             (64, 4, 4),
             (64, 3, 3),
             (64, 2, 2),
             (64, 1, 1),
-            (256, 16, 4),
+            (256, 16, 8),
         ] {
             assert_eq!(
                 rtio_worker_count(RnvpcMode::RnvpcExtend, cpus, queues, None).unwrap(),

@@ -222,7 +222,7 @@ impl Vmo {
     /// rather than sleep under the array spinlock. Drop removed frames outside
     /// the lock, since destruction can release accounting/allocator resources.
     pub(super) fn reclaim_clean_pages(&self, limit: usize) -> usize {
-        // Anonymous clean pages are the authoritative data, not a cache.
+        // Anonymous clean pages hold the latest data; they are not a cache.
         if self.backend.is_none() || limit == 0 {
             return 0;
         }

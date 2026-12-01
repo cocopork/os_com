@@ -258,21 +258,21 @@ fn persistent_wal_root_split_faults_recover_from_committed_records() {
 #[ktest]
 fn persistent_wal_and_soft_update_owners_recover_in_shared_pool() {
     use super::write_transaction::{
-        AuthoritySnapshot, authoritative_inode_state, bootstrap_inode_authority,
+        InodeLatestCopySnapshot, bootstrap_inode_latest_copy, latest_inode_state,
     };
     let (image, config, pool) = restartable_pool();
     let context = InodeCowContext::create(pool.clone(), 101, 7).unwrap();
     context.update(0, 77, |bytes| bytes[0] = 0xa5).unwrap();
-    let snapshot = AuthoritySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
-    let authority = bootstrap_inode_authority(pool.clone(), 102, 7, &snapshot, None).unwrap();
-    let fixed = authority.inode();
+    let snapshot = InodeLatestCopySnapshot::new(1, &[], 0, 0, 0o100644, 0).unwrap();
+    let latest_copy = bootstrap_inode_latest_copy(pool.clone(), 102, 7, &snapshot, None).unwrap();
+    let fixed = latest_copy.inode();
     drop(context);
     drop(pool);
     image.simulate_crash();
     let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
     assert_eq!(recovered.fixed_inode_ref(102, 7).unwrap(), Some(fixed));
     assert_eq!(
-        authoritative_inode_state(&recovered, 102, 7)
+        latest_inode_state(&recovered, 102, 7)
             .unwrap()
             .unwrap()
             .file_size(),

@@ -473,7 +473,7 @@ impl SuperBlock {
     /// Returns the per-filesystem checksum seed feeding the group-descriptor,
     /// inode, bitmap, directory, and extent checksums: `crc32c(!0, uuid)`. (A
     /// `csum_seed`-incompat volume, which would override this with an on-disk
-    /// seed word, is refused at the incompat gate, so the UUID is authoritative.)
+    /// seed word, is refused at the incompat gate, so the UUID is current.)
     /// The superblock's own checksum does not use this seed.
     pub(super) fn metadata_csum_seed(&self) -> FsCsumSeed {
         FsCsumSeed::new(checksum::crc32c(!0, &self.uuid))
@@ -710,7 +710,7 @@ impl SuperBlock {
 /// classic size would be silently misread, and we reject it instead.
 fn parse_desc_size(raw: u16, has_64bit: bool) -> Result<u16> {
     if !has_64bit {
-        // Without the 64bit feature `s_desc_size` is not authoritative: `0`
+        // Without the 64bit feature `s_desc_size` is not current: `0`
         // (unset) or the classic `32` both mean 32-byte descriptors, and any
         // other value is a malformed superblock. The sentinel `0` stops here.
         if raw != 0 && raw != MIN_DESC_SIZE {
@@ -722,7 +722,7 @@ fn parse_desc_size(raw: u16, has_64bit: bool) -> Result<u16> {
         return Ok(MIN_DESC_SIZE);
     }
 
-    // With 64bit, `s_desc_size` is authoritative and MUST describe a 64-bit
+    // With 64bit, `s_desc_size` is current and MUST describe a 64-bit
     // descriptor. Mirror Linux `super.c` (EXT4_MIN_DESC_SIZE_64BIT): it does NOT
     // fold `0` to a default here and rejects anything below 64. Otherwise a
     // 64bit image whose `s_desc_size` disagrees with its physical 64-byte GDT
@@ -1240,7 +1240,7 @@ mod tests {
         assert!(parse_desc_size(64, false).is_err());
         assert!(parse_desc_size(48, false).is_err());
 
-        // With 64BIT: `s_desc_size` is authoritative and must be >= 64 (Linux
+        // With 64BIT: `s_desc_size` is current and must be >= 64 (Linux
         // EXT4_MIN_DESC_SIZE_64BIT); 0 and 32 are REJECTED — they would
         // contradict the wide 64-byte GDT stride — as are non-power-of-two and
         // out-of-range. Only 64 is admitted.

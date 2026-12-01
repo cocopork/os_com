@@ -223,6 +223,10 @@ pub struct Ext4 {
     /// no clean-shutdown writes, freezing the on-disk state the way a power
     /// cut would.
     shutdown: AtomicBool,
+    /// Set once VFS has completed a clean unmount. Unlike `shutdown`, this
+    /// state permits the final journal and superblock writes that make the
+    /// volume clean before the last background `Arc<Ext4>` is released.
+    clean_unmounted: AtomicBool,
     /// Raised by `mount -o remount,ro` (Linux `SB_RDONLY`): the filesystem is
     /// read-only — every write op, journaled or not, fails `EROFS` at
     /// `begin_op` (the same single funnel a journal abort uses). Lowered again
@@ -234,7 +238,7 @@ pub struct Ext4 {
     /// of the on-disk chain** (the position invariant lives on the type), and
     /// the lock is jbd2's `s_orphan_lock`.
     ///
-    /// The mirror is the authoritative chain at runtime: a non-head removal
+    /// The mirror is the current chain at runtime: a non-head removal
     /// finds the predecessor here (never by walking on-disk `i_dtime` pointers,
     /// which lag committed-but-un-checkpointed writes), and the journaled inode
     /// writeback pulls an on-list inode's successor from here (a splice cannot
@@ -368,7 +372,7 @@ impl Ext4 {
         Ok(())
     }
 
-    /// Overlays SSD writeback images with NVM-authoritative allocation images.
+    /// Overlays SSD writeback images with NVM-latest allocation images.
     fn restore_rnvpce_allocation_metadata(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         let cache =
@@ -376,7 +380,7 @@ impl Ext4 {
         for (group, block_group) in self.block_groups.iter().enumerate() {
             let group = u32::try_from(group).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             if let Some(image) = cache.selected_image(self.rnvpc_fs_id, group)? {
-                block_group.install_authoritative_allocation_image(&image)?;
+                block_group.install_latest_allocation_image(&image)?;
             }
         }
         let free_blocks = self.block_groups.iter().try_fold(0u64, |total, group| {
@@ -484,6 +488,7 @@ impl Ext4 {
             total_inodes,
             next_generation: AtomicU32::new(utils::now().as_secs() as u32),
             shutdown: AtomicBool::new(false),
+            clean_unmounted: AtomicBool::new(false),
             rdonly: AtomicBool::new(false),
             s_orphan_lock: Mutex::new(OrphanChain::new()),
             mount_options,
@@ -1217,7 +1222,7 @@ impl Ext4 {
 
     /// Returns whether `EXT4_IOC_SHUTDOWN` has killed this filesystem.
     pub(super) fn is_shutdown(&self) -> bool {
-        self.shutdown.load(Ordering::Acquire)
+        self.shutdown.load(Ordering::Acquire) || self.clean_unmounted.load(Ordering::Acquire)
     }
 
     /// Errors `EIO` once the filesystem has been shut down (Linux
@@ -1225,6 +1230,58 @@ impl Ext4 {
     pub(super) fn ensure_not_shutdown(&self) -> Result<()> {
         if self.is_shutdown() {
             return_errno_with_message!(Errno::EIO, "filesystem is shut down");
+        }
+        Ok(())
+    }
+
+    /// Completes clean-unmount work while VFS still owns the filesystem.
+    ///
+    /// Background writeback can retain an `Arc<Ext4>` after `umount(2)`
+    /// returns, so `Drop` is too late to clear the journal's RECOVER bit before
+    /// a benchmark VM powers off. VFS calls this method before detaching the
+    /// mount. Repeated calls are harmless.
+    pub(super) fn clean_unmount(&self) -> Result<()> {
+        if self.clean_unmounted.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        // Flush while the filesystem still accepts operations. Path::unmount
+        // already called sync, but keeping this method self-contained makes
+        // the filesystem hook correct when invoked directly.
+        <Self as crate::fs::vfs::file_system::FileSystem>::sync(self)?;
+        if self
+            .clean_unmounted
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(());
+        }
+
+        self.wake_nv_capacity_waiters();
+        self.request_nv_migration();
+        self.drain_nv_in_flight().inspect_err(|error| {
+            error!("clean unmount could not drain NV I/O: {error:?}");
+        })?;
+
+        if let Some(journal) = self.journal.write().take() {
+            journal.stop_commit_thread();
+            journal.flush_on_unmount().inspect_err(|error| {
+                error!("clean unmount could not flush the journal: {error:?}");
+            })?;
+            self.super_block.write().clear_recover();
+            // `flush_on_unmount` checkpointed every journaled bitmap/GDT
+            // update. Only the RECOVER change above is new here, so rewriting
+            // every dirty group would add an unbounded second metadata pass.
+            self.sync_superblock_metadata().inspect_err(|error| {
+                error!("clean unmount could not persist the superblock: {error:?}");
+            })?;
+        }
+        let status = self.block_device.sync().inspect_err(|error| {
+            error!("clean-unmount block barrier submission failed: {error:?}");
+        })?;
+        if status != BioStatus::Complete {
+            error!("clean-unmount block barrier returned {status:?}");
+            return_errno_with_message!(Errno::EIO, "clean-unmount barrier failed");
         }
         Ok(())
     }
@@ -2285,7 +2342,7 @@ impl Ext4 {
     ///
     /// Called from [`Ext4::open`] **after** journal recovery has replayed the
     /// log (the head and every `i_dtime` pointer are the replayed values — with
-    /// no transaction in flight, the device is authoritative) and after the
+    /// no transaction in flight, the device is current) and after the
     /// journal is published, so every deletion runs as an ordinary journaled
     /// reclaim transaction: a crash mid-scan replays and rescans the shorter
     /// chain, never observing a half-freed inode.
@@ -2504,7 +2561,7 @@ impl Ext4 {
     /// Reads an inode's raw on-disk bytes, bypassing the link-count-0 gate that
     /// [`read_inode_desc`](Self::read_inode_desc) enforces. Used by the
     /// mount-time orphan scan, whose inodes legitimately carry link count 0
-    /// (and whose device bytes are authoritative — recovery has replayed the
+    /// (and whose device bytes are current — recovery has replayed the
     /// log and nothing is in flight).
     fn read_raw_inode(&self, ino: Ext4Ino) -> Result<RawInode> {
         self.inode_slot(ino)?.read_raw(self.block_device.as_ref())
@@ -2697,7 +2754,7 @@ impl Ext4 {
     }
 
     /// Writes one exact allocation generation back from the pager context.
-    /// NVM remains authoritative until all SSD writes and the device flush
+    /// NVM remains current until all SSD writes and the device flush
     /// complete; only then are its bitmap chunks released.
     pub(super) fn writeback_rnvpce_allocation_group(
         &self,
@@ -2751,7 +2808,7 @@ impl Ext4 {
             self.request_allocation_writeback();
             return_errno_with_message!(Errno::ESTALE, "allocation changed during writeback");
         }
-        if let Err(error) = cache.finish_authority_handoff(self.rnvpc_fs_id, group, generation) {
+        if let Err(error) = cache.finish_latest_copy_handoff(self.rnvpc_fs_id, group, generation) {
             state.abort(writeback_generation);
             return Err(error);
         }
@@ -2948,7 +3005,7 @@ impl Ext4 {
         // patching only the fields buffered writes mutate (size, `i_blocks`, the
         // extent root, timestamps, flags, link count, dtime) and preserving
         // everything else (`extra_isize`, checksums, generation, xattr tail, osd
-        // fields) losslessly, then write it through. The device is authoritative
+        // fields) losslessly, then write it through. The device is current
         // here, so the RMW is safe.
         let mut raw = self
             .block_device
@@ -3024,7 +3081,7 @@ impl Ext4 {
     /// a byte-identical pre-checksum image — the whole capture is skipped
     /// ([`InodeCaptureOutcome::Deduped`]). The comparison basis is the
     /// **post-orphan-override, pre-checksum** image: the override folds the
-    /// authoritative chain state into the candidate, so an orphan add or del
+    /// current chain state into the candidate, so an orphan add or del
     /// of THIS inode since the record was taken changes the candidate and
     /// forces a full capture; and the inode checksum is a pure function of
     /// the image bytes, so equal bases imply equal stamped images without
@@ -3054,7 +3111,7 @@ impl Ext4 {
     /// predicate, and the capture:
     ///
     /// - An on-orphan-list inode carries its chain successor in `i_dtime`, and
-    ///   the authoritative successor is the in-memory chain — a non-head
+    ///   the current successor is the in-memory chain — a non-head
     ///   splice repoints the on-disk chain without reaching this (possibly
     ///   stale) cached descriptor, so serializing the descriptor's value could
     ///   resurrect a spliced-out pointer. A concurrent `orphan_del` splice
@@ -3457,7 +3514,7 @@ impl InodeSlot {
     }
 
     /// Reads the slot's on-disk bytes. The caller owns the judgement that the
-    /// device is authoritative here (e.g. the mount-time orphan scan, which
+    /// device is current here (e.g. the mount-time orphan scan, which
     /// runs after replay with nothing in flight).
     fn read_raw(&self, device: &dyn BlockDevice) -> Result<RawInode> {
         device
@@ -5486,7 +5543,7 @@ mod tests {
             "reload serves the committed image through the WAL funnel, not the device slot"
         );
 
-        // Checkpoint makes the device authoritative; the funnel falls back to it
+        // Checkpoint makes the device current; the funnel falls back to it
         // and the (now correct) slot decodes to the same value.
         journal.flush_on_unmount().unwrap();
         let after: RawInode = f.disk.segment().read_val(slot).unwrap();
@@ -6034,7 +6091,39 @@ mod tests {
             shutdown_freezes_the_filesystem,
             journal_abort_takes_filesystem_read_only,
             shutdown_is_single_winner_across_modes,
+            clean_unmount_clears_recover_before_last_arc_drops,
         );
+    }
+
+    fn clean_unmount_clears_recover_before_last_arc_drops() {
+        crate::time::clocks::init_for_ktest();
+        let f = Ext4FixtureBuilder::new(2048, 256, 2048)
+            .with_block_bitmap_metadata_marked()
+            .with_journal_inode(64)
+            .build()
+            .unwrap();
+
+        let raw: RawSuperBlock = f.disk.segment().read_val(SUPER_BLOCK_OFFSET).unwrap();
+        assert_ne!(
+            raw.feature_incompat & FeatureIncompatSet::RECOVER.bits(),
+            0,
+            "a writable journaled mount must stamp RECOVER"
+        );
+
+        f.ext4.clean_unmount().unwrap();
+
+        let raw: RawSuperBlock = f.disk.segment().read_val(SUPER_BLOCK_OFFSET).unwrap();
+        assert_eq!(
+            raw.feature_incompat & FeatureIncompatSet::RECOVER.bits(),
+            0,
+            "umount must leave the journal clean before the last Arc drops"
+        );
+        assert_eq!(
+            f.ext4.begin_op(1).map(|_| ()).unwrap_err().error(),
+            Errno::EIO,
+            "a detached filesystem must reject new operations"
+        );
+        f.ext4.clean_unmount().unwrap();
     }
 
     fn shutdown_freezes_the_filesystem() {
