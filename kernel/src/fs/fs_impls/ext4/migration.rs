@@ -1061,65 +1061,7 @@ impl Ext4 {
         Ok(submitted)
     }
 
-    fn reserve_nv_target_groups(&self, pages: &[PendingPage]) -> Result<Vec<AllocationGroupLease>> {
-        let required = pages
-            .iter()
-            .filter_map(|page| (page.target != 0).then_some(page.target))
-            .map(|target| self.block_group_index_for_block(target))
-            .collect::<Result<BTreeSet<_>>>()?;
-        let needed = pages.iter().filter(|page| page.target == 0).count();
-        self.reserve_nv_allocation_groups(&required, needed)
-    }
 
-    fn reserve_nv_allocation_groups(
-        &self,
-        required: &BTreeSet<usize>,
-        needed: usize,
-    ) -> Result<Vec<AllocationGroupLease>> {
-        let cpu = CpuId::current_racy().as_usize();
-        let mut leases = Vec::new();
-        let mut selected = BTreeSet::new();
-        let mut available = 0usize;
-        for &group in required {
-            let lease = self.block_group(group).try_claim_migration()?;
-            available =
-                available.saturating_add(self.block_group(group).free_blocks_count() as usize);
-            selected.insert(group);
-            leases.push(lease);
-        }
-        let mut saw_busy = false;
-        if available < needed {
-            for group in
-                self.allocation_group_selector
-                    .candidates(cpu, required.first().copied(), 1)
-            {
-                if selected.contains(&group) {
-                    continue;
-                }
-                match self.block_group(group).try_claim_migration() {
-                    Ok(lease) => {
-                        available = available
-                            .saturating_add(self.block_group(group).free_blocks_count() as usize);
-                        selected.insert(group);
-                        leases.push(lease);
-                        if available >= needed {
-                            break;
-                        }
-                    }
-                    Err(error) if error.error() == Errno::EBUSY => saw_busy = true,
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        if available < needed {
-            return Err(Error::new(if saw_busy {
-                Errno::EBUSY
-            } else {
-                Errno::ENOSPC
-            }));
-        }
-        Ok(leases)
-    }
 
     /// Allocates first-write SSD homes before the foreground transaction
     /// publishes its redirects and baseline extent. Allocation metadata is
@@ -1217,105 +1159,6 @@ impl Ext4 {
     /// Allocates SSD targets and publishes their identities in NVM.
     /// Group ownership precedes every bitmap/GDT mutation, and EXT4 allocation
     /// metadata joins the later orderless batch barrier.
-    fn prepare_nv_targets(&self, pages: &mut [PendingPage]) -> Result<Vec<AllocationGroupLease>> {
-        debug_assert!(
-            !pages.is_empty(),
-            "empty migration rounds must skip target preparation"
-        );
-        let group_reservation = self.reserve_nv_target_groups(pages)?;
-        let groups = group_reservation
-            .iter()
-            .map(AllocationGroupLease::group)
-            .collect::<BTreeSet<_>>();
-        let mut allocated = Vec::with_capacity(pages.len());
-        let mut durable_ranges = Vec::new();
-        let result = (|| {
-            // Adjacent logical pages share a range allocation; preserve existing
-            // overwrite targets and consume partial returns under fragmentation.
-            pages.sort_by_key(|page| (page.inode, page.index));
-            let mut cursor = 0;
-            while cursor < pages.len() {
-                if pages[cursor].target != 0 {
-                    cursor += 1;
-                    continue;
-                }
-                let start = cursor;
-                let mut end = start + 1;
-                while end < pages.len()
-                    && pages[end].target == 0
-                    && pages[end].inode == pages[start].inode
-                    && pages[end].index == pages[end - 1].index + 1
-                {
-                    end += 1;
-                }
-                let op = self.begin_op(self.single_block_map_credits(0))?;
-                let started = batch_metrics::now();
-                let blocks =
-                    self.alloc_rnvpce_blocks_in_groups((end - start) as u32, &groups, op.get())?;
-                batch_metrics::elapsed(Phase::Allocate, started);
-                batch_metrics::count(Event::AllocatedPages, (blocks.end - blocks.start) as usize);
-                if let Err(failure) = self.persist_rnvpce_allocation_range(blocks.clone(), true) {
-                    let uncertain = failure.is_uncertain();
-                    let error = failure.into_error();
-                    if !uncertain {
-                        self.release_unpublished_rnvpce_range(blocks, false)?;
-                    }
-                    return Err(error);
-                }
-                durable_ranges.push(blocks.clone());
-                for target in blocks {
-                    allocated.push((cursor, target));
-                    cursor += 1;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            if let Err(rollback_error) = self.rollback_unpublished_rnvpce_ranges(&durable_ranges) {
-                self.fail_nv_migration();
-                error!("migration SSD allocation rollback failed: {rollback_error:?}");
-            }
-            return Err(error);
-        }
-        // Every allocated bitmap word is NVM-latest before any NV
-        // descriptor can name its SSD target. No bitmap/GDT SSD I/O occurs.
-        let targets: Result<Vec<_>> = allocated
-            .iter()
-            .map(|(index, target)| {
-                Ok((
-                    pages[*index]
-                        .reference
-                        .ok_or_else(|| Error::new(Errno::EUCLEAN))?,
-                    *target,
-                ))
-            })
-            .collect();
-        let Some(pool) = rnvpc::pool() else {
-            self.rollback_unpublished_rnvpce_ranges(&durable_ranges)?;
-            return_errno!(Errno::EINVAL);
-        };
-        let started = batch_metrics::now();
-        let targets = match targets {
-            Ok(targets) => targets,
-            Err(error) => {
-                self.rollback_unpublished_rnvpce_ranges(&durable_ranges)?;
-                return Err(error);
-            }
-        };
-        for targets in targets.chunks(rnvpc::write_transaction::SSD_MIGRATION_BATCH_PAGES) {
-            if let Err(error) = pool.assign_redirect_migration_targets(targets, None) {
-                // Some selectors may already be durable: never free possibly named blocks.
-                self.fail_nv_migration();
-                return Err(error);
-            }
-        }
-        batch_metrics::elapsed(Phase::TargetPublish, started);
-        batch_metrics::count(Event::TargetPages, allocated.len());
-        for (index, target) in allocated {
-            pages[index].target = target;
-        }
-        Ok(group_reservation)
-    }
 
     /// Materializes mapping-free redirect ranges in native EXT4 metadata.
     /// Allocation metadata and the file extent mapping become NVM-latest; no
@@ -1803,7 +1646,6 @@ pub(super) mod tests {
         use ostd::mm::VmReader;
 
         use super::super::test_utils::{Ext4FixtureBuilder, make_empty_file_inode};
-        use crate::fs::vfs::inode::FileOps;
 
         rnvpc::init_for_ext4_tests();
         crate::time::clocks::init_for_ktest();
