@@ -380,12 +380,10 @@ impl Ext4 {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         for block_group in &self.block_groups {
             let gdt_block = block_group.descriptor_block_bid();
-            if let Some(sidecar) = pool
-                .native_metadata_latest_record(NativeMetadataKey::new(
-                    self.rnvpc_fs_id,
-                    gdt_block,
-                ))?
-                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            if let Some(sidecar) = pool.native_metadata_latest_record(NativeMetadataKey::new(
+                self.rnvpc_fs_id,
+                gdt_block,
+            ))? && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
             {
                 if sidecar.kind()? != NativeMetadataKind::GroupDescriptorTable {
                     return_errno_with_message!(Errno::EUCLEAN, "GDT sidecar has wrong kind");
@@ -852,7 +850,9 @@ impl Ext4 {
             pool.acquire_native_metadata(self.rnvpc_fs_id, native_block, kind, &baseline)?;
         patch_fn(guard.bytes_mut())?;
         let checksum = guard.image_checksum();
-        pool.publish_native_mutation(guard, checksum)
+        let generation = pool.publish_native_mutation(guard, checksum)?;
+        self.request_allocation_writeback();
+        Ok(generation)
     }
 
     /// Returns a clone of the loaded journal, or `None` on a non-journaled volume.
@@ -2765,7 +2765,7 @@ impl Ext4 {
     fn persist_rnvpce_allocation_range_image(
         &self,
         blocks: Range<Ext4Bid>,
-        allocated: bool,
+        _allocated: bool,
         desired_allocated: Option<bool>,
         release_after_persist: bool,
     ) -> core::result::Result<(), AllocationRangePersistFailure> {

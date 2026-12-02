@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use aster_block::bio::{BioDirection, BioQueueAffinity};
 use ostd::{
     cpu::CpuId,
+    mm::io::util::HasVmReaderWriter,
     sync::{LocalIrqDisabled, RwMutexWriteGuard},
     util::id_set::Id,
 };
@@ -488,7 +489,15 @@ impl Ext4 {
                     let observed = fs.nv_allocation_pager_epoch.load(Ordering::Acquire);
                     match fs.writeback_one_allocation_group() {
                         Ok(true) => continue,
-                        Ok(false) => {}
+                        Ok(false) => match fs.writeback_native_metadata_batch(32) {
+                            Ok(written) if written != 0 => continue,
+                            Ok(_) => {}
+                            Err(error) => {
+                                error!("native metadata pager failed: {error:?}");
+                                fs.fail_nv_migration();
+                                break;
+                            }
+                        },
                         Err(error) => {
                             error!("allocation metadata pager failed: {error:?}");
                             fs.fail_nv_migration();
@@ -540,6 +549,54 @@ impl Ext4 {
             Err(error) => return Err(error),
         }
         Ok(true)
+    }
+
+    /// Writes independent native EXT4 metadata images as one durability batch.
+    /// All BIOs are submitted before waiting; one device flush then permits the
+    /// exact-generation latest-copy transitions and image reclamation.
+    fn writeback_native_metadata_batch(&self, limit: usize) -> Result<usize> {
+        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let candidates = pool.native_metadata_writeback_candidates(self.rnvpc_fs_id(), limit)?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+
+        let mut io_batch = IoBatch::new();
+        let mut submitted = Vec::new();
+        for key in candidates {
+            let writeback = match pool.begin_native_handoff(key) {
+                Ok(writeback) => writeback,
+                Err(error)
+                    if matches!(error.error(), Errno::ESTALE | Errno::EBUSY | Errno::ENOENT) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let segment = BioSegment::alloc(1, BioDirection::ToDevice);
+            segment
+                .writer()?
+                .write_fallible(&mut VmReader::from(writeback.bytes().as_slice()).to_fallible())?;
+            self.write_blocks_async(key.native_block(), segment, None, &mut io_batch)?;
+            submitted.push(writeback);
+        }
+        if submitted.is_empty() {
+            return Ok(0);
+        }
+
+        io_batch.wait_all()?;
+        if self.block_device().sync()? != BioStatus::Complete {
+            return_errno_with_message!(Errno::EIO, "native metadata batch flush failed");
+        }
+        let mut completed = 0;
+        for writeback in submitted {
+            match pool.finish_native_handoff(writeback.key(), writeback.generation()) {
+                Ok(()) => completed += 1,
+                Err(error) if error.error() == Errno::ESTALE => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(completed)
     }
 
     pub(super) fn wake_nv_capacity_waiters(&self) {

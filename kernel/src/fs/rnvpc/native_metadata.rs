@@ -5,7 +5,6 @@
 use ostd::sync::WaitQueue;
 
 use super::{
-    fault::FaultPoint,
     frame::Rnvpc,
     index::PageKey,
     metadata::{
@@ -383,6 +382,16 @@ impl NativeMetadataDirectory {
         self.state.lock().latest = latest;
     }
 
+    fn keys_for_fs(&self, fs_id: u64) -> Vec<NativeMetadataKey> {
+        self.state
+            .lock()
+            .latest
+            .keys()
+            .copied()
+            .filter(|key| key.fs_id() == fs_id)
+            .collect()
+    }
+
     fn acquire(&self, key: NativeMetadataKey) {
         loop {
             if self.state.lock().mutating.insert(key) {
@@ -470,6 +479,33 @@ impl NativeMetadataWriteback {
 }
 
 impl Rnvpc {
+    /// Returns native blocks whose latest recoverable image is still in NVM.
+    ///
+    /// Block bitmaps use the allocation-group state machine and are deliberately
+    /// excluded. All other native blocks can share one rTIO batch and one device
+    /// durability flush.
+    pub(crate) fn native_metadata_writeback_candidates(
+        self: &Arc<Self>,
+        fs_id: u64,
+        limit: usize,
+    ) -> Result<Vec<NativeMetadataKey>> {
+        let mut candidates = Vec::new();
+        for key in self.native_metadata.keys_for_fs(fs_id) {
+            if candidates.len() == limit {
+                break;
+            }
+            let Some(sidecar) = self.native_metadata_latest_record(key)? else {
+                continue;
+            };
+            if sidecar.kind()? != NativeMetadataKind::BlockBitmap
+                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            {
+                candidates.push(key);
+            }
+        }
+        Ok(candidates)
+    }
+
     pub(crate) fn native_metadata_latest_record(
         self: &Arc<Self>,
         key: NativeMetadataKey,
@@ -482,7 +518,7 @@ impl Rnvpc {
 
     /// Returns the persistent image selected for a native block, if any.
     pub(crate) fn native_metadata_ref(
-        &self,
+        self: &Arc<Self>,
         key: NativeMetadataKey,
     ) -> Result<Option<PersistentObjectRef>> {
         let Some(sidecar_ref) = self.native_metadata.latest(key) else {
@@ -757,7 +793,7 @@ impl Rnvpc {
     /// Rebuilds the native-block resolver and reclaims unreferenced raw images.
     pub(super) fn recover_native_metadata(self: &Arc<Self>) -> Result<()> {
         let mut latest = BTreeMap::new();
-        let mut live_images = BTreeSet::new();
+        let mut live_images = Vec::new();
         let mut raw_images = Vec::new();
         let mut obsolete_sidecars = Vec::new();
         for reference in self.committed_metadata_refs() {
@@ -791,7 +827,9 @@ impl Rnvpc {
                         "native metadata image checksum mismatch"
                     );
                 }
-                live_images.insert(sidecar.image_ref());
+                if !live_images.contains(&sidecar.image_ref()) {
+                    live_images.push(sidecar.image_ref());
+                }
             }
         }
         self.native_metadata.replace_all(latest);

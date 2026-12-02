@@ -51,8 +51,7 @@ use super::{
     super_block::SuperBlock,
 };
 use crate::fs::rnvpc::{
-    allocation_metadata::AllocationGroupImage, metadata::PersistentObjectRef,
-    native_metadata::NativeMetadataKind,
+    allocation_metadata::AllocationGroupImage, native_metadata::NativeMetadataKind,
 };
 
 /// `bg_flags` bit: the group's inode bitmap and inode table are uninitialized
@@ -457,7 +456,6 @@ pub(super) struct AllocationWritebackState {
     next_writeback_generation: u64,
     data_migration_owner: Option<u64>,
     next_owner_generation: u64,
-    resident_chunks: Option<[PersistentObjectRef; 2]>,
     native_bitmap_resident: bool,
 }
 
@@ -469,7 +467,6 @@ impl AllocationWritebackState {
             next_writeback_generation: 1,
             data_migration_owner: None,
             next_owner_generation: 1,
-            resident_chunks: None,
             native_bitmap_resident: false,
         }
     }
@@ -482,7 +479,6 @@ impl AllocationWritebackState {
             next_writeback_generation: 1,
             data_migration_owner: None,
             next_owner_generation: 1,
-            resident_chunks: None,
             native_bitmap_resident: false,
         }
     }
@@ -497,18 +493,6 @@ impl AllocationWritebackState {
 
     pub(super) fn mark_dirty(&mut self) {
         self.dirty = true;
-    }
-
-    pub(super) const fn resident_chunks(&self) -> Option<[PersistentObjectRef; 2]> {
-        self.resident_chunks
-    }
-
-    pub(super) fn set_resident_chunks(&mut self, chunks: [PersistentObjectRef; 2]) {
-        self.resident_chunks = Some(chunks);
-    }
-
-    pub(super) fn clear_resident_chunks(&mut self) {
-        self.resident_chunks = None;
     }
 
     pub(super) const fn native_bitmap_resident(&self) -> bool {
@@ -884,8 +868,8 @@ impl BlockGroup {
         if bytes.len() != BLOCK_SIZE {
             return_errno_with_message!(Errno::EINVAL, "native inode bitmap is not block-sized");
         }
-        let capacity = u16::try_from(self.nr_inodes_per_group)
-            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        let capacity =
+            u16::try_from(self.nr_inodes_per_group).map_err(|_| Error::new(Errno::EOVERFLOW))?;
         let bitmap = IdBitmap::from_buf(bytes.to_vec().into_boxed_slice(), capacity);
         let mut metadata = self.metadata.write();
         metadata.inode_bitmap = Dirty::new(bitmap);
@@ -902,8 +886,7 @@ impl BlockGroup {
             let raw = RawBlockGroup64 {
                 lo: RawBlockGroup::from_bytes(&block[off..off + size_of::<RawBlockGroup>()]),
                 hi: RawBlockGroupHi::from_bytes(
-                    &block[off + size_of::<RawBlockGroup>()
-                        ..off + size_of::<RawBlockGroup64>()],
+                    &block[off + size_of::<RawBlockGroup>()..off + size_of::<RawBlockGroup64>()],
                 ),
             };
             if let Some(seed) = self.csum_seed {
@@ -1449,7 +1432,6 @@ impl BlockGroup {
     }
 
     /// Returns the number of free inodes in this group.
-    #[cfg(ktest)]
     pub(super) fn free_inodes_count(&self) -> u32 {
         self.metadata.read().desc.free_inodes_count()
     }

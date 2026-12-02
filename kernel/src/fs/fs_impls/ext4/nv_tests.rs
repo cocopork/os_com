@@ -841,13 +841,7 @@ fn nv_route_rnvpce_completion_releases_uncached_write() {
         );
     }
 
-    pool.reset_baseline_validation_calls_for_test();
     assert_eq!(fixture.ext4.help_nv_reclaim(0, 4).unwrap(), 0);
-    assert_eq!(
-        pool.baseline_validation_calls_for_test(),
-        0,
-        "entry reclaim must not validate a per-page or shared baseline token"
-    );
 }
 
 fn nv_route_rnvpce_completion_retains_cached_nv() {

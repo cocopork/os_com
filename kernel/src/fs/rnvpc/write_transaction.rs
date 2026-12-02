@@ -21,7 +21,7 @@ use super::{
     metadata::{
         AllocationIntentRange, AllocationRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
         ExtentNodeRecord, ExtentRecordEntry, InodeRecord, LatestCopyRecord, PersistentObjectRef,
-        SpaceReservationRecord,
+        ProtocolRecord, SpaceReservationRecord,
     },
 };
 #[cfg(ktest)]
@@ -496,7 +496,7 @@ pub(crate) fn commit_initial_write_batch(
         u32::try_from(request.pages.len()).map_err(|_| Error::new(Errno::EOVERFLOW))?,
     )?;
     let allocation_key = PageKey::new(fs_id, inode, INITIAL_ALLOCATION_LOGICAL_INDEX);
-    let allocation_ref = persist_or_replace(&pool, allocation_key, &allocation)?;
+    let allocation_ref = persist_or_replace_protocol(&pool, allocation_key, &allocation)?;
     for page in request.pages {
         let id = pool.stage_reserved_data_page(&mut reservation, page.contents)?;
         pool.transition_redirect_data_page(id, DataPageState::Staged, DataPageState::NvDirty)?;
@@ -574,6 +574,20 @@ where
     }
 }
 
+fn persist_or_replace_protocol<T>(
+    pool: &Arc<Rnvpc>,
+    key: PageKey,
+    record: &T,
+) -> Result<PersistentObjectRef>
+where
+    T: ProtocolRecord,
+{
+    match pool.current_metadata_ref(key) {
+        Some(current) => pool.replace_protocol_record(current, record, None),
+        None => pool.persist_protocol_record(key, record, None),
+    }
+}
+
 pub(crate) fn space_reservation(
     pool: &Arc<Rnvpc>,
     fs_id: u64,
@@ -591,7 +605,7 @@ pub(crate) fn space_reservation(
             "reservation key names another metadata kind"
         );
     }
-    Ok(Some(pool.read_latest_metadata::<SpaceReservationRecord>(
+    Ok(Some(pool.read_protocol_record::<SpaceReservationRecord>(
         reference,
     )?))
 }
@@ -635,7 +649,7 @@ pub(crate) fn reserve_ssd_capacity(
     let started = read_ns();
     let result = match (existing, guard.as_ref()) {
         (Some(reference), Some(guard)) => {
-            pool.update_latest_metadata_with_guard(guard, reference, &record, None)
+            pool.update_protocol_record_with_guard(guard, reference, &record, None)
         }
         _ => mutation.persist_or_update_control(key, &record, None),
     };
@@ -694,7 +708,7 @@ pub(crate) fn consume_ssd_capacity_locked(
         consumed,
     )?;
     let started = read_ns();
-    let result = pool.update_latest_metadata_with_guard(&guard, reference, &record, None);
+    let result = pool.update_protocol_record_with_guard(&guard, reference, &record, None);
     LATENCY_STATS
         .migration_reservation_update
         .record_since(started);
@@ -766,7 +780,7 @@ pub(crate) fn outstanding_ssd_capacity(pool: &Arc<Rnvpc>, fs_id: u64) -> Result<
         {
             continue;
         }
-        let record = pool.read_latest_metadata::<SpaceReservationRecord>(reference)?;
+        let record = pool.read_protocol_record::<SpaceReservationRecord>(reference)?;
         if record.header().fs_id() == fs_id {
             total = total
                 .checked_add(record.outstanding_blocks())
@@ -2544,7 +2558,7 @@ pub(crate) fn commit_write_batch(
         )?;
         let logical_index = update_allocation_logical_index(request.generation, index)?;
         let reference =
-            persist_or_replace(&pool, PageKey::new(fs_id, inode, logical_index), &record)?;
+            persist_or_replace_protocol(&pool, PageKey::new(fs_id, inode, logical_index), &record)?;
         allocation_refs.push(reference);
     }
 
@@ -3545,7 +3559,7 @@ fn reclaim_unused_allocations(pool: &Arc<Rnvpc>, fs_id: u64, inode: u64) -> Resu
         {
             continue;
         }
-        let allocation = pool.read_latest_metadata::<AllocationRecord>(reference)?;
+        let allocation = pool.read_protocol_record::<AllocationRecord>(reference)?;
         let end = allocation
             .first_block()
             .checked_add(allocation.block_count() as u64)

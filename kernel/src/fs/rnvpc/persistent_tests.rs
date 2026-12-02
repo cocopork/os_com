@@ -11,6 +11,10 @@ use super::{
     dram::DramNvBackend,
     frame::Rnvpc,
     layout::NvImageHeader,
+    native_metadata::{
+        NativeMetadataImage, NativeMetadataKey, NativeMetadataKind, NativeMetadataLatestCopyRecord,
+        NativeMetadataLatestCopyState,
+    },
     pcache_store::PcFaultPoint,
 };
 use crate::prelude::*;
@@ -282,4 +286,111 @@ fn persistent_wal_and_soft_update_owners_recover_in_shared_pool() {
     let mut bytes = [0; PAGE_SIZE];
     assert!(context.read_page(0, &mut bytes).unwrap());
     assert_eq!(bytes[0], 0xa5);
+}
+
+#[ktest]
+fn native_metadata_image_and_sidecar_preserve_separate_formats() {
+    assert_eq!(size_of::<NativeMetadataImage>(), PAGE_SIZE);
+    let image = NativeMetadataImage::from_bytes(&[0x5a; PAGE_SIZE]).unwrap();
+    assert_eq!(image.bytes(), &[0x5a; PAGE_SIZE]);
+
+    let reference = super::metadata::PersistentObjectRef::new(7, 3).unwrap();
+    let key = NativeMetadataKey::new(41, 99);
+    let sidecar = NativeMetadataLatestCopyRecord::latest_on_nvm(
+        key,
+        NativeMetadataKind::BlockBitmap,
+        1,
+        reference,
+        image.checksum(),
+        0,
+    )
+    .unwrap();
+    assert_eq!(sidecar.key(), key);
+    assert_eq!(
+        sidecar.state().unwrap(),
+        NativeMetadataLatestCopyState::LatestOnNvm
+    );
+    sidecar.validate().unwrap();
+}
+
+#[ktest]
+fn native_metadata_recovery_and_stale_handoff_keep_new_nvm_image() {
+    let (image, config, pool) = restartable_pool();
+    let key = NativeMetadataKey::new(42, 123);
+    let baseline = [0u8; PAGE_SIZE];
+    let mut mutation = pool
+        .acquire_native_metadata(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            &baseline,
+        )
+        .unwrap();
+    mutation.bytes_mut()[17] = 0xa5;
+    let checksum = mutation.image_checksum();
+    assert_eq!(pool.publish_native_mutation(mutation, checksum).unwrap(), 1);
+
+    drop(pool);
+    image.simulate_crash();
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    let mut bytes = [0u8; PAGE_SIZE];
+    recovered.read_native_metadata(key, &mut bytes).unwrap();
+    assert_eq!(bytes[17], 0xa5);
+
+    let writeback = recovered.begin_native_handoff(key).unwrap();
+    assert_eq!(writeback.generation(), 1);
+    let mut mutation = recovered
+        .acquire_native_metadata(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            &baseline,
+        )
+        .unwrap();
+    mutation.bytes_mut()[17] = 0x5a;
+    let checksum = mutation.image_checksum();
+    assert_eq!(
+        recovered
+            .publish_native_mutation(mutation, checksum)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        recovered
+            .finish_native_handoff(key, writeback.generation())
+            .unwrap_err()
+            .error(),
+        Errno::ESTALE
+    );
+    recovered.read_native_metadata(key, &mut bytes).unwrap();
+    assert_eq!(bytes[17], 0x5a);
+}
+
+#[ktest]
+fn native_metadata_writeback_candidates_skip_allocation_bitmap() {
+    let pool = pool();
+    let fs_id = 43;
+    let baseline = [0u8; PAGE_SIZE];
+    for (native_block, kind) in [
+        (123, NativeMetadataKind::BlockBitmap),
+        (124, NativeMetadataKind::InodeTable),
+    ] {
+        let mut mutation = pool
+            .acquire_native_metadata(fs_id, native_block, kind, &baseline)
+            .unwrap();
+        mutation.bytes_mut()[native_block as usize % PAGE_SIZE] = 0xa5;
+        let checksum = mutation.image_checksum();
+        pool.publish_native_mutation(mutation, checksum).unwrap();
+    }
+
+    assert_eq!(
+        pool.native_metadata_writeback_candidates(fs_id, 32)
+            .unwrap(),
+        vec![NativeMetadataKey::new(fs_id, 124)]
+    );
+    assert!(
+        pool.native_metadata_writeback_candidates(fs_id + 1, 32)
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -81,7 +81,7 @@ fn allocation_intent_slots_survive_restart_and_stale_transaction_is_closed() {
     assert_eq!(reopened, references);
     assert!(reopened.into_iter().all(|reference| {
         !recovered
-            .read_latest_metadata::<AllocationIntentRecord>(reference)
+            .read_protocol_record::<AllocationIntentRecord>(reference)
             .unwrap()
             .is_active()
             .unwrap()
@@ -3641,7 +3641,7 @@ fn rnvpce_pending_mark_update_and_reclaim_wait_for_completion_reader() {
         let late_state_thread = late_state.clone();
         let late_reader = crate::thread::kernel_thread::ThreadOptions::new(move || {
             late_state_thread.store(1, Ordering::Release);
-            let result = late_pool.read_latest_metadata::<PendingExtentMutationRecord>(reference);
+            let result = late_pool.read_protocol_record::<PendingExtentMutationRecord>(reference);
             if reclaim {
                 assert_eq!(result.unwrap_err().error(), Errno::ESTALE);
             } else {
@@ -3665,7 +3665,7 @@ fn rnvpce_pending_mark_update_and_reclaim_wait_for_completion_reader() {
             assert!(pool.current_metadata_ref(key).is_none());
         } else {
             assert_eq!(
-                pool.read_latest_metadata::<PendingExtentMutationRecord>(reference)
+                pool.read_protocol_record::<PendingExtentMutationRecord>(reference)
                     .unwrap()
                     .phase()
                     .unwrap(),
@@ -4560,7 +4560,7 @@ fn rnvpce_short_copy_retains_unused_physical_allocation_ownership() {
     assert_eq!(allocation_record_count(&pool), 0);
     let (intent, generation) = committed.allocation_intent().unwrap();
     assert!(
-        pool.read_latest_metadata::<AllocationIntentRecord>(intent)
+        pool.read_protocol_record::<AllocationIntentRecord>(intent)
             .unwrap()
             .is_active()
             .unwrap()
@@ -4569,7 +4569,7 @@ fn rnvpce_short_copy_retains_unused_physical_allocation_ownership() {
         .unwrap();
     assert!(
         !pool
-            .read_latest_metadata::<AllocationIntentRecord>(intent)
+            .read_protocol_record::<AllocationIntentRecord>(intent)
             .unwrap()
             .is_active()
             .unwrap()

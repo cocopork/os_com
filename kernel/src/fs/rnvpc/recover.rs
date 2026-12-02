@@ -421,7 +421,7 @@ pub(super) fn reconcile_profiled(
             inode: key.inode,
         };
         if rooted.contains(&owner) && ALLOCATION_INTENT_LOGICAL_INDICES.contains(&key.page_index) {
-            let intent = pool.read_latest_metadata::<AllocationIntentRecord>(reference)?;
+            let intent = pool.read_protocol_record::<AllocationIntentRecord>(reference)?;
             if intent.is_active()? {
                 interrupted_allocation_intents.push((reference, intent.transaction_generation()?));
             }
@@ -582,7 +582,7 @@ pub(super) fn reconcile_profiled(
             inode: key.inode,
         };
         if rooted.contains(&owner) {
-            let reservation = pool.read_latest_metadata::<SpaceReservationRecord>(reference)?;
+            let reservation = pool.read_protocol_record::<SpaceReservationRecord>(reference)?;
             if reservation.outstanding_blocks() != 0 {
                 live.insert(ObjectIdentity::from_ref(reference)?);
             }
@@ -612,7 +612,7 @@ pub(super) fn reconcile_profiled(
         if !rooted.contains(&owner) {
             continue;
         }
-        let allocation = pool.read_latest_metadata::<AllocationRecord>(reference)?;
+        let allocation = pool.read_protocol_record::<AllocationRecord>(reference)?;
         let last = allocation
             .first_block()
             .checked_add(allocation.block_count() as u64 - 1)

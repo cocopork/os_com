@@ -36,7 +36,7 @@ use super::{
         INODE_EXTENT_ROOT_OFFSET, INODE_FILE_SIZE_OFFSET, INODE_GENERATION_OFFSET, InodeRecord,
         LatestCopyRecord, PENDING_EXTENT_MUTATION_STATE_OFFSET, PendingExtentMutationRecord,
         PersistentMetadataHeader, PersistentMetadataKind, PersistentMetadataRecord,
-        PersistentObjectRef, extent_entry_field_offset,
+        PersistentObjectRef, ProtocolRecord, extent_entry_field_offset,
     },
     native_metadata::{
         NativeMetadataDirectory, NativeMetadataImage, NativeMetadataKey,
@@ -4188,6 +4188,56 @@ impl Rnvpc {
         self.update_latest_metadata_in_place_inner(frame, current, record, fault, None)
     }
 
+    /// Updates a protocol record while holding its exact-object mutation guard.
+    pub(crate) fn update_protocol_record_with_guard<T>(
+        self: &Arc<Self>,
+        guard: &MetadataMutationGuard,
+        current: PersistentObjectRef,
+        record: &T,
+        fault: Option<FaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: ProtocolRecord,
+    {
+        record.validate_record()?;
+        let (_, key) = self.metadata_identity(current)?;
+        Self::validate_metadata_identity(key, record)?;
+        let frame = self.validate_metadata_mutation_guard(guard, current, key)?;
+        self.update_latest_metadata_in_place_inner(frame, current, record, fault, None)
+    }
+
+    /// Updates an inode-owned protocol record under the inode publication right.
+    pub(crate) fn update_protocol_record_in_place<T>(
+        self: &Arc<Self>,
+        publication: &PublicationGuard,
+        current: PersistentObjectRef,
+        record: &T,
+        fault: Option<FaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: ProtocolRecord,
+    {
+        record.validate_record()?;
+        let (frame, key) = self.metadata_identity(current)?;
+        Self::validate_metadata_identity(key, record)?;
+        if !Arc::ptr_eq(&publication.pool, self)
+            || publication.fs_id != key.fs_id
+            || publication.inode != key.inode
+        {
+            return_errno_with_message!(
+                Errno::EPERM,
+                "protocol update lacks the inode publication right"
+            );
+        }
+        self.update_latest_metadata_in_place_inner(
+            frame,
+            current,
+            record,
+            fault,
+            Some(publication.role),
+        )
+    }
+
     /// Commits one extent target with a single aligned 8-byte persistent store.
     pub(crate) fn persist_extent_target_with_guard(
         self: &Arc<Self>,
@@ -4493,7 +4543,7 @@ impl Rnvpc {
         publication_role: Option<PublicationRole>,
     ) -> Result<PersistentObjectRef>
     where
-        T: LatestCopyRecord,
+        T: PersistentMetadataRecord,
     {
         // Guarded extent-node updates are completion's leaf path; foreground uses publication.
         let profile_leaf = LATENCY_ENABLED
@@ -4621,6 +4671,20 @@ impl Rnvpc {
         self.persistent_metadata_ref(frame)
     }
 
+    /// Persists the first version of a protocol record.
+    pub(crate) fn persist_protocol_record<T>(
+        self: &Arc<Self>,
+        key: PageKey,
+        record: &T,
+        fault: Option<FaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: ProtocolRecord,
+    {
+        let (frame, _) = self.persist_metadata_record_inner(key, record, fault, false, None)?;
+        self.persistent_metadata_ref(frame)
+    }
+
     /// CoW-replaces exactly `current`; a reference to any older generation is
     /// rejected with `ESTALE` instead of silently replacing the latest object.
     pub(crate) fn replace_latest_metadata<T>(
@@ -4639,6 +4703,23 @@ impl Rnvpc {
         self.persistent_metadata_ref(frame)
     }
 
+    /// CoW-replaces exactly one current protocol-record generation.
+    pub(crate) fn replace_protocol_record<T>(
+        self: &Arc<Self>,
+        current: PersistentObjectRef,
+        record: &T,
+        fault: Option<FaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: ProtocolRecord,
+    {
+        let (_, key) = self.metadata_identity(current)?;
+        let _ = self.read_protocol_record::<T>(current)?;
+        let (frame, _) =
+            self.persist_metadata_record_inner(key, record, fault, true, Some(current))?;
+        self.persistent_metadata_ref(frame)
+    }
+
     /// Reads an current object by stable NV identity, never by logical
     /// key or a cached `NvFrameId`.
     pub(crate) fn read_latest_metadata<T>(
@@ -4650,6 +4731,17 @@ impl Rnvpc {
     {
         #[cfg(ktest)]
         self.latest_metadata_reads.fetch_add(1, Ordering::Relaxed);
+        self.decode_metadata_pin(self.pin_persistent_metadata(reference)?)
+    }
+
+    /// Reads a persistent protocol record by generation-checked object identity.
+    pub(crate) fn read_protocol_record<T>(
+        self: &Arc<Self>,
+        reference: PersistentObjectRef,
+    ) -> Result<T>
+    where
+        T: ProtocolRecord,
+    {
         self.decode_metadata_pin(self.pin_persistent_metadata(reference)?)
     }
 

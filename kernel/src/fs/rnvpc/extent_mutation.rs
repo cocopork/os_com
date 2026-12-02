@@ -23,8 +23,8 @@ use super::{
         ALLOCATION_INTENT_COMMIT_WORD_OFFSET, ALLOCATION_INTENT_LOGICAL_INDICES,
         AllocationIntentRange, AllocationIntentRecord, EXTENT_NODE_ENTRY_CAPACITY, ExtentDataRef,
         ExtentMutationOperation, ExtentMutationPhase, ExtentNodeRecord, ExtentRecordEntry,
-        InodeRecord, LatestCopyRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX,
-        PendingExtentMutationRecord, PersistentObjectRef,
+        InodeRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX, PendingExtentMutationRecord,
+        PersistentObjectRef, ProtocolRecord,
     },
 };
 #[cfg(ktest)]
@@ -113,13 +113,13 @@ impl ExtentMutation {
                 Some(reference) => {
                     let _ = self
                         .pool
-                        .read_latest_metadata::<AllocationIntentRecord>(reference)?;
+                        .read_protocol_record::<AllocationIntentRecord>(reference)?;
                     reference
                 }
                 None => {
                     let record =
                         AllocationIntentRecord::new(self.fs_id, self.inode, object_generation)?;
-                    self.pool.persist_latest_metadata(key, &record, None)?
+                    self.pool.persist_protocol_record(key, &record, None)?
                 }
             };
             references[slot] = reference;
@@ -183,7 +183,7 @@ impl ExtentMutation {
         fault: Option<FaultPoint>,
     ) -> Result<PersistentObjectRef>
     where
-        T: LatestCopyRecord,
+        T: ProtocolRecord,
     {
         if key.fs_id != self.fs_id || key.inode != self.inode {
             return_errno_with_message!(Errno::EINVAL, "control record belongs to another inode");
@@ -191,9 +191,9 @@ impl ExtentMutation {
         match self.pool.current_metadata_ref(key) {
             Some(current) => {
                 self.pool
-                    .update_latest_metadata_in_place(&self.publication, current, record, fault)
+                    .update_protocol_record_in_place(&self.publication, current, record, fault)
             }
-            None => self.pool.persist_latest_metadata(key, record, fault),
+            None => self.pool.persist_protocol_record(key, record, fault),
         }
     }
 
@@ -353,7 +353,7 @@ impl ExtentMutation {
                 return Ok(());
             };
             let started = read_ns();
-            let result = pool.read_latest_metadata::<PendingExtentMutationRecord>(reference);
+            let result = pool.read_protocol_record::<PendingExtentMutationRecord>(reference);
             LATENCY_STATS.leaf_pending_read.record_since(started);
             match result {
                 Ok(mark) => {
@@ -695,7 +695,7 @@ impl ExtentMutation {
             new_child.reference,
             split_logical_block,
         )?;
-        let reference = self.pool.persist_latest_metadata(
+        let reference = self.pool.persist_protocol_record(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -735,7 +735,7 @@ impl ExtentMutation {
         }
         let record = self
             .pool
-            .read_latest_metadata::<PendingExtentMutationRecord>(pending.reference)?;
+            .read_protocol_record::<PendingExtentMutationRecord>(pending.reference)?;
         if record.phase()? != ExtentMutationPhase::Prepared
             || record.parent_logical_index() != pending.parent_key.page_index
             || record.old_parent() != pending.old_parent
@@ -791,7 +791,7 @@ impl ExtentMutation {
         };
         let mut record = self
             .pool
-            .read_latest_metadata::<PendingExtentMutationRecord>(reference)?;
+            .read_protocol_record::<PendingExtentMutationRecord>(reference)?;
         let operation = record.operation()?;
         let parent_key = PageKey::new(self.fs_id, self.inode, record.parent_logical_index());
         let has_repair_images = !record.repair_child().is_none();
@@ -900,7 +900,7 @@ impl ExtentMutation {
     ) -> Result<(PersistentObjectRef, PersistentObjectRef)> {
         let record = self
             .pool
-            .read_latest_metadata::<PendingExtentMutationRecord>(pending.reference)?;
+            .read_protocol_record::<PendingExtentMutationRecord>(pending.reference)?;
         if !pending.repair_child.is_none() {
             return self.complete_repairable_mutation(pending, record, clear_fault);
         }
@@ -2166,7 +2166,7 @@ impl ExtentMutation {
             split,
         )?
         .with_repair_refs(parent_image.reference, child_image.reference)?;
-        let mark_ref = self.pool.persist_latest_metadata(
+        let mark_ref = self.pool.persist_protocol_record(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2231,7 +2231,7 @@ impl ExtentMutation {
             right.reference,
             split,
         )?;
-        let mark_ref = self.pool.persist_latest_metadata(
+        let mark_ref = self.pool.persist_protocol_record(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2366,7 +2366,7 @@ impl ExtentMutation {
             right.reference,
             split.split_logical_block,
         )?;
-        let mark_ref = self.pool.persist_latest_metadata(
+        let mark_ref = self.pool.persist_protocol_record(
             PageKey::new(
                 self.fs_id,
                 self.inode,
@@ -2458,7 +2458,7 @@ impl ExtentMutation {
             split.right.reference,
             split.split_logical_block,
         )?;
-        let mark_ref = self.pool.persist_latest_metadata(
+        let mark_ref = self.pool.persist_protocol_record(
             PageKey::new(
                 self.fs_id,
                 self.inode,
