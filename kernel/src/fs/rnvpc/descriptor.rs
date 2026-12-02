@@ -10,7 +10,7 @@ pub(crate) const NV_DESCRIPTOR_MAGIC: u64 = 0x4e56_4445_5343_3032;
 /// 描述符版本。
 pub(crate) const NV_DESCRIPTOR_VERSION: u32 = 1;
 pub(crate) const NV_REDIRECT_EXTENT_MAGIC: u64 = 0x4e56_5245_5854_3031;
-pub(crate) const NV_REDIRECT_EXTENT_VERSION: u32 = 3;
+pub(crate) const NV_REDIRECT_EXTENT_VERSION: u32 = 4;
 pub(crate) const NV_REDIRECT_EXTENT_HEADER_OFFSET: usize =
     core::mem::offset_of!(NvRedirectExtentRecord, version);
 const NV_DESCRIPTOR_MIGRATION_TARGET: u16 = 1 << 0;
@@ -19,21 +19,27 @@ const NV_DESCRIPTOR_MIGRATION_CREDIT_RELEASED: u16 = 1 << 1;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub(crate) enum NvRedirectLatestCopy {
-    LatestOnNv = 1,
-    LatestOnSsdPendingFree = 2,
+    LatestOnNvNoSsdMapping = 1,
+    LatestOnNvWithSsdMapping = 2,
+    LatestOnSsdPendingFree = 3,
 }
 
 impl NvRedirectLatestCopy {
     fn from_u8(value: u8) -> Result<Self> {
         match value {
-            1 => Ok(Self::LatestOnNv),
-            2 => Ok(Self::LatestOnSsdPendingFree),
+            1 => Ok(Self::LatestOnNvNoSsdMapping),
+            2 => Ok(Self::LatestOnNvWithSsdMapping),
+            3 => Ok(Self::LatestOnSsdPendingFree),
             _ => return_errno_with_message!(Errno::EINVAL, "invalid NV redirect latest_copy"),
         }
     }
 }
 
-/// One persistent redirect for equal-length contiguous logical, NV, and SSD ranges.
+/// One persistent redirect for equal-length contiguous logical and NV ranges.
+///
+/// SSD physical identity lives only in the native EXT4 extent tree. Keeping it
+/// out of this record prevents two persistent mapping formats from becoming
+/// independently current.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 pub(crate) struct NvRedirectExtentRecord {
@@ -46,8 +52,7 @@ pub(crate) struct NvRedirectExtentRecord {
     inode: u64,
     logical_start: u64,
     nv_slot_start: u64,
-    ssd_block_start: u64,
-    visibility_generation: u64,
+    reserved: [u8; 16],
 }
 
 const _: () = {
@@ -56,38 +61,13 @@ const _: () = {
 };
 
 impl NvRedirectExtentRecord {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         fs_id: u64,
         inode: u64,
         logical_start: u64,
         page_count: u16,
         nv_slot_start: u64,
-        ssd_block_start: u64,
         latest_copy: NvRedirectLatestCopy,
-    ) -> Result<Self> {
-        Self::new_with_visibility(
-            fs_id,
-            inode,
-            logical_start,
-            page_count,
-            nv_slot_start,
-            ssd_block_start,
-            latest_copy,
-            0,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_with_visibility(
-        fs_id: u64,
-        inode: u64,
-        logical_start: u64,
-        page_count: u16,
-        nv_slot_start: u64,
-        ssd_block_start: u64,
-        latest_copy: NvRedirectLatestCopy,
-        visibility_generation: u64,
     ) -> Result<Self> {
         if page_count == 0 {
             return_errno_with_message!(Errno::EINVAL, "empty NV redirect extent");
@@ -96,9 +76,7 @@ impl NvRedirectExtentRecord {
             return_errno_with_message!(Errno::E2BIG, "NV redirect extent exceeds 128 pages");
         }
         let length = u64::from(page_count);
-        if logical_start.checked_add(length).is_none()
-            || nv_slot_start.checked_add(length).is_none()
-            || ssd_block_start.checked_add(length).is_none()
+        if logical_start.checked_add(length).is_none() || nv_slot_start.checked_add(length).is_none()
         {
             return_errno_with_message!(Errno::EOVERFLOW, "NV redirect extent range overflow");
         }
@@ -112,8 +90,7 @@ impl NvRedirectExtentRecord {
             inode,
             logical_start,
             nv_slot_start,
-            ssd_block_start,
-            visibility_generation,
+            reserved: [0; 16],
         })
     }
 
@@ -134,15 +111,13 @@ impl NvRedirectExtentRecord {
     }
 
     pub(crate) fn with_page_count(&self, page_count: u16) -> Result<Self> {
-        Self::new_with_visibility(
+        Self::new(
             self.fs_id,
             self.inode,
             self.logical_start,
             page_count,
             self.nv_slot_start,
-            self.ssd_block_start,
             self.latest_copy()?,
-            self.visibility_generation,
         )
     }
 
@@ -159,14 +134,6 @@ impl NvRedirectExtentRecord {
         self.nv_slot_start
     }
 
-    pub(crate) const fn ssd_block_start(&self) -> u64 {
-        self.ssd_block_start
-    }
-
-    pub(crate) const fn visibility_generation(&self) -> u64 {
-        self.visibility_generation
-    }
-
     pub(crate) fn latest_copy(&self) -> Result<NvRedirectLatestCopy> {
         NvRedirectLatestCopy::from_u8(self.latest_copy)
     }
@@ -180,15 +147,13 @@ impl NvRedirectExtentRecord {
     }
 
     pub(crate) fn with_latest_copy(&self, latest_copy: NvRedirectLatestCopy) -> Result<Self> {
-        Self::new_with_visibility(
+        Self::new(
             self.fs_id,
             self.inode,
             self.logical_start,
             self.page_count,
             self.nv_slot_start,
-            self.ssd_block_start,
             latest_copy,
-            self.visibility_generation,
         )
     }
 
@@ -208,29 +173,20 @@ impl NvRedirectExtentRecord {
                 .ok_or_else(|| Error::new(Errno::EOVERFLOW))?)
     }
 
-    pub(crate) fn ssd_block_range(&self) -> Result<Range<u64>> {
-        Ok(self.ssd_block_start
-            ..self
-                .ssd_block_start
-                .checked_add(u64::from(self.page_count))
-                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?)
-    }
-
     pub(crate) fn validate(&self) -> Result<()> {
-        let rebuilt = Self::new_with_visibility(
+        let rebuilt = Self::new(
             self.fs_id,
             self.inode,
             self.logical_start,
             self.page_count,
             self.nv_slot_start,
-            self.ssd_block_start,
             self.latest_copy()?,
-            self.visibility_generation,
         )?;
         if self.magic != NV_REDIRECT_EXTENT_MAGIC
             || self.version != NV_REDIRECT_EXTENT_VERSION
             || !self.selector_is_valid()
             || rebuilt.page_count != self.page_count
+            || self.reserved != [0; 16]
         {
             return_errno_with_message!(Errno::EINVAL, "invalid NV redirect extent record");
         }

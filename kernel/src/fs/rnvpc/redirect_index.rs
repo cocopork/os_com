@@ -4,7 +4,7 @@
 
 use core::{
     ops::{Bound, Range},
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering},
 };
 
 use ostd::sync::WaitQueue;
@@ -66,6 +66,9 @@ impl NvExtentEntryState {
 pub(crate) struct DirtyNvExtentEntry {
     record: NvRedirectExtentRecord,
     committed_pages: AtomicU16,
+    /// Volatile migration target cache. Persistent SSD identity lives only in
+    /// the native EXT4 extent tree.
+    ssd_mapping_start: AtomicU64,
     state: AtomicU8,
     readers: AtomicUsize,
     writers: AtomicUsize,
@@ -85,11 +88,16 @@ impl DirtyNvExtentEntry {
 
     fn new_with_state(record: NvRedirectExtentRecord, state: NvExtentEntryState) -> Result<Self> {
         record.validate()?;
-        if record.latest_copy()? != NvRedirectLatestCopy::LatestOnNv {
+        if !matches!(
+            record.latest_copy()?,
+            NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+                | NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+        ) {
             return_errno_with_message!(Errno::EINVAL, "dirty entry is not NV current");
         }
         Ok(Self {
             committed_pages: AtomicU16::new(record.page_count()),
+            ssd_mapping_start: AtomicU64::new(0),
             record,
             state: AtomicU8::new(state as u8),
             readers: AtomicUsize::new(0),
@@ -138,12 +146,24 @@ impl DirtyNvExtentEntry {
     }
 
     pub(crate) fn ssd_block_range(&self) -> Range<u64> {
-        let start = self
-            .record
-            .ssd_block_range()
-            .expect("validated dirty entry has a bounded SSD range")
-            .start;
+        let start = self.ssd_mapping_start.load(Ordering::Acquire);
         start..start + u64::from(self.page_count())
+    }
+
+    pub(crate) fn publish_ssd_mapping_start(&self, start: u64) -> Result<()> {
+        if start == 0 {
+            return_errno_with_message!(Errno::EINVAL, "zero SSD mapping start");
+        }
+        match self.ssd_mapping_start.compare_exchange(
+            0,
+            start,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => Ok(()),
+            Err(current) if current == start => Ok(()),
+            Err(_) => Err(Error::new(Errno::ESTALE)),
+        }
     }
 
     fn transition(&self, from: NvExtentEntryState, to: NvExtentEntryState) -> Result<()> {
@@ -1112,6 +1132,20 @@ impl RedirectDirectory {
         Ok(overlaps)
     }
 
+    pub(crate) fn entries_for_fs(&self, fs_id: u64) -> Vec<Arc<DirtyNvExtentEntry>> {
+        let mut snapshot = Vec::new();
+        for maps in &self.inode_maps {
+            let maps = maps.lock();
+            for ((owner_fs, _), inode_map) in maps.iter() {
+                if *owner_fs != fs_id {
+                    continue;
+                }
+                snapshot.extend(inode_map.entries.lock().values().cloned());
+            }
+        }
+        snapshot
+    }
+
     #[cfg(ktest)]
     pub(crate) fn overlap_lookup_count(&self) -> usize {
         self.overlap_lookups.load(Ordering::Acquire)
@@ -2057,7 +2091,7 @@ mod tests {
         nv_slot_start: u64,
         ssd_block_start: u64,
     ) -> Arc<DirtyNvExtentEntry> {
-        Arc::new(
+        let entry = Arc::new(
             DirtyNvExtentEntry::new(
                 NvRedirectExtentRecord::new(
                     fs_id,
@@ -2065,13 +2099,14 @@ mod tests {
                     logical_start,
                     page_count,
                     nv_slot_start,
-                    ssd_block_start,
-                    NvRedirectLatestCopy::LatestOnNv,
+                    NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
                 )
                 .unwrap(),
             )
             .unwrap(),
-        )
+        );
+        entry.publish_ssd_mapping_start(ssd_block_start).unwrap();
+        entry
     }
 
     fn publishing_entry(
@@ -2082,7 +2117,7 @@ mod tests {
         nv_slot_start: u64,
         ssd_block_start: u64,
     ) -> Arc<DirtyNvExtentEntry> {
-        Arc::new(
+        let entry = Arc::new(
             DirtyNvExtentEntry::new_publishing(
                 NvRedirectExtentRecord::new(
                     fs_id,
@@ -2090,13 +2125,14 @@ mod tests {
                     logical_start,
                     page_count,
                     nv_slot_start,
-                    ssd_block_start,
-                    NvRedirectLatestCopy::LatestOnNv,
+                    NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
                 )
                 .unwrap(),
             )
             .unwrap(),
-        )
+        );
+        entry.publish_ssd_mapping_start(ssd_block_start).unwrap();
+        entry
     }
 
     #[ktest]
@@ -2254,7 +2290,14 @@ mod tests {
 
     fn dirty_nv_entry_rejects_more_than_128_pages() {
         assert_eq!(
-            NvRedirectExtentRecord::new(1, 2, 0, 129, 100, 1000, NvRedirectLatestCopy::LatestOnNv,)
+            NvRedirectExtentRecord::new(
+                1,
+                2,
+                0,
+                129,
+                100,
+                NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+            )
                 .unwrap_err()
                 .error(),
             Errno::E2BIG
@@ -2263,12 +2306,17 @@ mod tests {
 
     fn nv_redirect_extent_record_has_fixed_layout() {
         assert_eq!(size_of::<NvRedirectExtentRecord>(), 64);
-        let record =
-            NvRedirectExtentRecord::new(1, 2, 3, 2, 10, 20, NvRedirectLatestCopy::LatestOnNv)
-                .unwrap();
+        let record = NvRedirectExtentRecord::new(
+            1,
+            2,
+            3,
+            2,
+            10,
+            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        )
+        .unwrap();
         assert_eq!(record.logical_range().unwrap(), 3..5);
         assert_eq!(record.nv_slot_range().unwrap(), 10..12);
-        assert_eq!(record.ssd_block_range().unwrap(), 20..22);
     }
 
     #[ktest]

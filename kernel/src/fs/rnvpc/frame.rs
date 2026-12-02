@@ -920,7 +920,8 @@ impl Rnvpc {
         } = recovered;
         for record in &redirect_extents {
             match record.latest_copy()? {
-                NvRedirectLatestCopy::LatestOnNv => {}
+                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+                | NvRedirectLatestCopy::LatestOnNvWithSsdMapping => {}
                 NvRedirectLatestCopy::LatestOnSsdPendingFree => {
                     if record.logical_range()?.any(|logical| {
                         data.selected.contains_key(&PageKey::new(
@@ -975,21 +976,22 @@ impl Rnvpc {
                 })
                 .collect::<Result<Vec<_>>>()?,
         )?;
-        for record in redirect_extents
-            .iter()
-            .filter(|record| record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnNv))
-        {
+        for record in redirect_extents.iter().filter(|record| {
+            matches!(
+                record.latest_copy(),
+                Ok(NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
+                    | Ok(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)
+            )
+        }) {
             let entry = Arc::new(DirtyNvExtentEntry::new(*record)?);
             let slots = entry.nv_slot_range();
             let slots = usize::try_from(slots.start).map_err(|_| Error::new(Errno::EOVERFLOW))?
                 ..usize::try_from(slots.end).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-            if record.visibility_generation() != 0 {
-                pool.allocation.slots.mark_allocated(slots.clone())?;
-                let _ = pool
-                    .allocation
-                    .capacity
-                    .reserve(PoolClass::Data, slots.end - slots.start)?;
-            }
+            pool.allocation.slots.mark_allocated(slots.clone())?;
+            let _ = pool
+                .allocation
+                .capacity
+                .reserve(PoolClass::Data, slots.end - slots.start)?;
             pool.objects.install_data_range_owner(&entry, slots)?;
             pool.redirects.publish_dirty_entry(entry)?;
         }

@@ -49,16 +49,44 @@ const ALLOCATION_TEST_GROUP: u32 = 7;
 fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
     const FS_ID: u64 = 0xad11_5510;
     let redirects = [
-        NvRedirectExtentRecord::new(FS_ID, 11, 0, 2, 1, 0, NvRedirectLatestCopy::LatestOnNv)
-            .unwrap(),
-        NvRedirectExtentRecord::new(FS_ID, 11, 2, 3, 3, 0, NvRedirectLatestCopy::LatestOnNv)
-            .unwrap(),
+        NvRedirectExtentRecord::new(
+            FS_ID,
+            11,
+            0,
+            2,
+            1,
+            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        )
+        .unwrap(),
+        NvRedirectExtentRecord::new(
+            FS_ID,
+            11,
+            2,
+            3,
+            3,
+            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        )
+        .unwrap(),
         // An existing SSD mapping and another filesystem consume no delayed
         // allocation credit for this mount.
-        NvRedirectExtentRecord::new(FS_ID, 11, 5, 7, 6, 50_000, NvRedirectLatestCopy::LatestOnNv)
-            .unwrap(),
-        NvRedirectExtentRecord::new(FS_ID + 1, 12, 0, 9, 20, 0, NvRedirectLatestCopy::LatestOnNv)
-            .unwrap(),
+        NvRedirectExtentRecord::new(
+            FS_ID,
+            11,
+            5,
+            7,
+            6,
+            NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
+        )
+        .unwrap(),
+        NvRedirectExtentRecord::new(
+            FS_ID + 1,
+            12,
+            0,
+            9,
+            20,
+            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        )
+        .unwrap(),
     ];
     assert_eq!(
         super::recover::mapping_free_ssd_admission_credits(&redirects, FS_ID).unwrap(),
@@ -2245,7 +2273,7 @@ fn dirty_nv_entry_foreground_publishes_one_triple_contiguous_entry() {
         .unwrap();
     assert_eq!(
         persisted.latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNv
+        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
     );
     assert_eq!(persisted.logical_range().unwrap(), 0..32);
 }

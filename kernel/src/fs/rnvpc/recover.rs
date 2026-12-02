@@ -230,65 +230,9 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
             rnvpce_data.push(entry);
         }
     }
-    let mut inode_generations = BTreeMap::new();
-    for entry in &metadata_entries {
-        if entry.key.page_index != FIXED_INODE_LOGICAL_INDEX {
-            continue;
-        }
-        let mut bytes = [0u8; size_of::<InodeRecord>()];
-        engine.read_data_bytes(entry.index, &mut bytes)?;
-        let inode = InodeRecord::decode(&bytes)?;
-        inode_generations.insert(
-            (entry.key.fs_id, entry.key.inode),
-            inode.header().generation(),
-        );
-    }
-    let mut unreachable_redirect_heads = Vec::new();
-    redirect_extents.retain(|record| {
-        let reachable = record.visibility_generation() == 0
-            || inode_generations
-                .get(&(record.fs_id(), record.inode()))
-                .is_some_and(|generation| record.visibility_generation() <= *generation);
-        if !reachable {
-            unreachable_redirect_heads.push(record.nv_slot_start());
-        }
-        reachable
-    });
-    for head in unreachable_redirect_heads {
-        engine.clear_frame(
-            usize::try_from(head).map_err(|_| Error::new(Errno::EOVERFLOW))?,
-            None,
-        )?;
-    }
-    // Generation zero is reserved for the legacy redirect compatibility API.
-    // It still exposes one volatile handle per page after recovery. Native
-    // rNVPCe publications always carry an inode visibility generation and are
-    // represented only by their range record.
-    for record in redirect_extents.iter().filter(|record| {
-        record.visibility_generation() == 0
-            && record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnNv)
-    }) {
-        for offset in 0..u64::from(record.page_count()) {
-            max_allocation_seq = max_allocation_seq
-                .checked_add(1)
-                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-            rnvpce_data.push(RecoveredEntry {
-                index: usize::try_from(record.nv_slot_start() + offset)
-                    .map_err(|_| Error::new(Errno::EOVERFLOW))?,
-                class: PoolClass::Data,
-                key: PageKey::new(
-                    record.fs_id(),
-                    record.inode(),
-                    record.logical_start() + offset,
-                ),
-                version: 1,
-                allocation_seq: max_allocation_seq,
-                ssd_backing_block: record.ssd_block_start() + offset,
-                state: NvObjectState::NvDirty,
-                migration_target: false,
-            });
-        }
-    }
+    // Redirect extents are the final persistent owners of rNVPCe data slots.
+    // Recovery rebuilds their volatile range index directly in `frame.rs`;
+    // they no longer synthesize legacy per-page descriptor entries here.
     Ok(RecoveredScan {
         metadata: metadata_entries,
         wal_data,
@@ -301,16 +245,13 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
 /// Rebuilds the volatile SSD admission total from visible mapping-free
 /// redirects. Length, not record count, is the capacity measure.
 ///
-/// The current redirect format still carries `ssd_block_start`; Task 4 removes
-/// that field and keeps this helper's length-based accounting unchanged.
 pub(crate) fn mapping_free_ssd_admission_credits(
     redirects: &[NvRedirectExtentRecord],
     fs_id: u64,
 ) -> Result<u64> {
     redirects.iter().try_fold(0u64, |total, record| {
         if record.fs_id() != fs_id
-            || record.ssd_block_start() != 0
-            || record.latest_copy()? != NvRedirectLatestCopy::LatestOnNv
+            || record.latest_copy()? != NvRedirectLatestCopy::LatestOnNvNoSsdMapping
         {
             return Ok(total);
         }

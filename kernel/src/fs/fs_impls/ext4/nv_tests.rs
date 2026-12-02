@@ -371,7 +371,7 @@ fn assert_cross_queue_entry(
     assert_eq!(entry.state(), state, "inode {ino}");
     assert_eq!(
         entry.record_snapshot().unwrap().latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNv
+        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
     );
 }
 

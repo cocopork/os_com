@@ -2067,6 +2067,45 @@ impl Inode {
         result
     }
 
+    pub(super) fn materialize_rnvpce_ssd_range(
+        &self,
+        fs: &Ext4,
+        logical_start: u64,
+        ssd_start: u64,
+        page_count: u16,
+    ) -> Result<()> {
+        let logical = Iblock::try_from(logical_start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        let mut inner = self.inner.write();
+        let depth = inner.extent_manager()?.root_depth();
+        let op = fs.begin_op(fs.write_credits(depth))?;
+        inner.extent_manager()?.install_preallocated_written_range(
+            logical,
+            ssd_start,
+            u32::from(page_count),
+            op.get(),
+        )?;
+        inner.write_back_inode_desc_forced(fs, self.ino, op.get())
+    }
+
+    pub(super) fn rnvpce_native_ssd_mapping(
+        &self,
+        logical_start: u64,
+        page_count: u16,
+    ) -> Result<u64> {
+        let inner = self.inner.read();
+        let mapping = inner
+            .extent_manager()?
+            .map_blocks(Iblock::try_from(logical_start).map_err(|_| Error::new(Errno::EOVERFLOW))?)?;
+        match mapping {
+            extent_manager::Mapping::Mapped {
+                pblock,
+                len,
+                written: true,
+            } if len >= u32::from(page_count) => Ok(pblock),
+            _ => return_errno_with_message!(Errno::EUCLEAN, "redirect native mapping is incomplete"),
+        }
+    }
+
     pub(super) fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
         let fs = self.fs()?;
         if self.type_ == InodeType::File && fs.rnvpc_extend_enabled() {
@@ -2357,6 +2396,144 @@ impl Inode {
             extent_manager.record_rnvpce_ssd_routes(generation, &routes)?;
         }
         Ok(plan)
+    }
+
+    fn plan_rnvpce_native_write(
+        &self,
+        pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
+        fs_id: u64,
+        inode_id: u64,
+        offset: usize,
+        range: &RnvpceWriteRange,
+        inner: &mut InodeInner,
+    ) -> Result<crate::fs::rnvpc::write_transaction::RangeWritePlan> {
+        use crate::fs::rnvpc::metadata::ExtentDataRef;
+
+        let routes = inner
+            .extent_manager()?
+            .snapshot_ssd_extents()?
+            .into_iter()
+            .map(|entry| {
+                let ExtentDataRef::Ssd(start) = entry.data_ref()? else {
+                    return_errno_with_message!(Errno::EUCLEAN, "native extent is not SSD-backed");
+                };
+                crate::fs::rnvpc::write_transaction::SsdWriteExtent::new(
+                    entry.logical_block()
+                        ..entry
+                            .logical_block()
+                            .checked_add(u64::from(entry.length()))
+                            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
+                    start,
+                    !entry.is_unwritten(),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        crate::fs::rnvpc::write_transaction::plan_native_range_write(
+            pool,
+            fs_id,
+            inode_id,
+            offset as u64,
+            range.write_len,
+            inner.file_size() as u64,
+            routes,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn commit_rnvpce_native_write(
+        &self,
+        fs: &Arc<Ext4>,
+        pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
+        fs_id: u64,
+        inode_id: u64,
+        offset: usize,
+        range: &RnvpceWriteRange,
+        reader: &mut VmReader,
+        inner: &mut InodeInner,
+        plan: &crate::fs::rnvpc::write_transaction::RangeWritePlan,
+        prepared: &RnvpceSpanPreparation,
+        reservation: &mut crate::fs::rnvpc::frame::CapacityReservation,
+    ) -> Result<usize> {
+        let old_size = inner.file_size();
+        let new_size = old_size.max(range.end);
+        let mut native_desc = inner.capturable_desc();
+        native_desc.set_size(new_size as u64);
+        let delayed_sectors = prepared
+            .newly_reserved
+            .checked_mul((BLOCK_SIZE / 512) as u64)
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        native_desc.set_sector_count(
+            native_desc
+                .sector_count()
+                .checked_add(delayed_sectors)
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
+        );
+        let root = inner.extent_manager()?.root_snapshot();
+        let (inode_block, inode_offset, inode_size, baseline, raw) =
+            fs.rnvpce_native_inode_image(self.ino, &native_desc, &root)?;
+        let native_plan = crate::fs::rnvpc::native_write_transaction::NativeRangeWritePlan::new(
+            fs_id,
+            inode_id,
+            inode_block,
+            inode_offset,
+            inode_size,
+            offset as u64..range.end as u64,
+            old_size as u64,
+            Vec::new(),
+            new_size > old_size,
+        )?;
+        let mut admission = if prepared.newly_reserved == 0 {
+            None
+        } else {
+            Some(fs.reserve_delayed_ssd_space(prepared.newly_reserved)?)
+        };
+        let committed = crate::fs::rnvpc::native_write_transaction::commit_native_range_write(
+            pool,
+            &native_plan,
+            &baseline,
+            || {
+                let committed = crate::fs::rnvpc::write_transaction::commit_mapping_free_range_write(
+                    pool,
+                    fs_id,
+                    inode_id,
+                    plan,
+                    &prepared.spans,
+                    reader,
+                    reservation,
+                    |block, staging| {
+                        let segment = BioSegment::new_from_segment(
+                            staging.dma_segment()?,
+                            BioDirection::FromDevice,
+                        );
+                        let mut batch = IoBatch::new();
+                        fs.read_blocks_async(block, segment, None, &mut batch)?;
+                        batch
+                            .wait_all()
+                            .map_err(|_| Error::with_message(Errno::EIO, "SSD page read failed"))
+                    },
+                )?;
+                pool.activate_redirect_entries(committed.entries())?;
+                if let Some(credit) = admission.take() {
+                    let _ = credit.transfer();
+                }
+                Ok(committed)
+            },
+            |inode_bytes| {
+                inode_bytes[..inode_size].copy_from_slice(&raw.as_bytes()[..inode_size]);
+                Ok(())
+            },
+        )?
+        .into_redirect_result();
+        let copied = committed.copied();
+        inner.set_file_size(old_size.max(offset + copied));
+        inner.desc.set_sector_count(native_desc.sector_count());
+        let cache_start = (offset / PAGE_SIZE) as u64;
+        let cache_end = (offset + copied).div_ceil(PAGE_SIZE) as u64;
+        if self.rnvpce_page_cache.may_contain_pages() {
+            self.rnvpce_page_cache.invalidate_range(cache_start..cache_end);
+        }
+        fs.request_nv_migration_for_inode(inode_id);
+        Ok(copied)
     }
 
     fn prepare_rnvpce_write_spans(
@@ -2736,67 +2913,31 @@ impl Inode {
             let t_lock = read_ns();
             let mut inner = self.inner.write();
             LATENCY_STATS.rnvpce_write_inner_wait.record_since(t_lock);
-            let old_size = inner.file_size();
             // Achilles cold SSD reads use the native PageCache fast path. Once
             // this write publishes an NV-current replacement, no clean
             // SSD page from that range may remain reachable through it.
             inner.page_cache()?.invalidate_range(offset..range.end)?;
-            self.ensure_rnvpce_inode_record(&pool, fs_id, inode_id, &mut inner, old_size)?;
             pp::NV_FOREGROUND_PRE_GUARD.record_since(pre_guard_started, range.write_len);
-            let publication_started = pp::now();
-            let publication = self
-                .rnvpce_publication
-                .call_once(|| pool.inode_publication(fs_id, inode_id));
-            let publication =
-                publication.begin(&pool, crate::fs::rnvpc::frame::PublicationRole::Foreground)?;
-            let mutation = crate::fs::rnvpc::extent_mutation::ExtentMutation::with_publication(
-                pool.clone(),
-                fs_id,
-                inode_id,
-                publication,
-            )?;
-            pp::NV_FOREGROUND_PUBLICATION_ACQUIRE
-                .record_since(publication_started, range.write_len);
-            let guarded_latest_copy_started = pp::now();
-            let cached_reference = *self
-                .rnvpce_latest_inode_ref
-                .get()
-                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-            let loaded_latest_inode = pool
-                .read_fixed_inode(fs_id, inode_id, Some(cached_reference))?
-                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-            let latest_copy = loaded_latest_inode.record();
-            pp::NV_FOREGROUND_GUARDED_LATEST_COPY
-                .record_since(guarded_latest_copy_started, range.write_len);
             pp::NV_FOREGROUND_WRITE_STEP_2.record_since(step_2_started, range.write_len);
             // Step 3: Resolve the current mapping and build the range-write plan.
             let step_3_started = pp::now();
-            let plan = self.plan_rnvpce_write(
+            let plan = self.plan_rnvpce_native_write(
                 &pool,
                 fs_id,
                 inode_id,
                 offset,
                 &range,
                 &mut inner,
-                &latest_copy,
             )?;
             pp::NV_FOREGROUND_PLAN.record_since(step_3_started, range.write_len);
             pp::NV_FOREGROUND_WRITE_STEP_3.record_since(step_3_started, range.write_len);
-            if plan.inode_generation != latest_copy.header().generation() {
-                drop(mutation);
-                drop(inner);
-                continue;
-            }
             // Step 4: Build page spans and reserve the required NVPages.
             let step_4_started = pp::now();
-            let span_prepare_started = pp::now();
-            let lease_epoch = pool.data_page_lease_epoch();
             let mut prepared = Self::prepare_rnvpce_write_spans(&plan, offset, &range)?;
             if let Some((entry, state)) = prepared.in_flight_entry.take() {
                 // No capacity or user bytes have been consumed. Completion
                 // needs this publication guard, so wait after dropping both
                 // metadata coordination layers.
-                drop(mutation);
                 drop(inner);
                 fs.wait_for_nv_entry_progress(&entry, state)?;
                 pp::NV_FOREGROUND_WRITE_STEP_4.record_since(step_4_started, range.write_len);
@@ -2804,14 +2945,13 @@ impl Inode {
             }
             let needed = plan.new_data_pages()?;
             let data_reserve_started = pp::now();
-            let reservation =
+            let mut reservation =
                 match Self::reserve_rnvpce_data_pages(&pool, fs_id, inode_id, &prepared, needed) {
                     Ok(reservation) => reservation,
                     Err(error) if error.error() == Errno::EAGAIN => {
                         // Nothing has consumed reader bytes or SSD admission credits yet.
                         // Completion needs publication exclusion; never sleep with it or
                         // the inode lock held. Rebuild the plan after capacity changes.
-                        drop(mutation);
                         drop(inner);
                         fs.wait_for_nv_capacity(needed)?;
                         pp::NV_FOREGROUND_WRITE_STEP_4
@@ -2822,80 +2962,24 @@ impl Inode {
                 };
             pp::NV_FOREGROUND_DATA_RESERVE.record_since(data_reserve_started, needed);
             pp::NV_FOREGROUND_WRITE_STEP_4.record_since(step_4_started, range.write_len);
-            // Step 5: Allocate final SSD blocks and publish the allocation intent.
-            let step_5_started = pp::now();
-            let allocated = match self.allocate_rnvpce_ssd_blocks(fs, &plan, &mut prepared) {
-                Ok(allocated) => allocated,
-                Err(error) if error.error() == Errno::EBUSY => {
-                    drop(mutation);
-                    drop(inner);
-                    fs.wait_for_nv_migration_progress(&pool, lease_epoch)?;
-                    pp::NV_FOREGROUND_WRITE_STEP_5.record_since(step_5_started, range.write_len);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            pp::NV_FOREGROUND_WRITE_STEP_5.record_since(step_5_started, range.write_len);
-            // Step 6: Persist the NVPage data and publish the updated mappings.
+            // Step 5/6: persist NVPages and mapping-free redirects, then make
+            // any EOF extension visible through one native inode image.
             let step_6_started = pp::now();
-            let attempt = self.commit_rnvpce_write_attempt(RnvpceCommitControl {
+            let committed = self.commit_rnvpce_native_write(
                 fs,
-                pool: &pool,
+                &pool,
                 fs_id,
                 inode_id,
                 offset,
-                range: &range,
+                &range,
                 reader,
-                loaded_latest_inode,
-                mutation,
-                reservation,
-                plan,
-                prepared: &prepared,
-                allocated: &allocated,
-                span_prepare_started,
-            });
+                &mut inner,
+                &plan,
+                &prepared,
+                &mut reservation,
+            );
             pp::NV_FOREGROUND_WRITE_STEP_6.record_since(step_6_started, range.write_len);
-            let attempt = attempt?;
-            // Step 7: Finalize success or roll back an attempt that lost a race.
-            let step_7_started = pp::now();
-            return match attempt.result {
-                Ok(committed) => {
-                    let result = self.finish_rnvpce_write(
-                        fs,
-                        &pool,
-                        inode_id,
-                        offset,
-                        range.write_len,
-                        old_size,
-                        &mut inner,
-                        &committed,
-                    );
-                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
-                    result
-                }
-                Err(error) if error.error() == Errno::EAGAIN => {
-                    Self::rollback_rnvpce_write_attempt(
-                        fs,
-                        &pool,
-                        &allocated,
-                        attempt.allocation_intents,
-                        attempt.transaction_generation,
-                    )?;
-                    drop(inner);
-                    fs.wait_for_nv_migration_progress(&pool, lease_epoch)?;
-                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
-                    continue;
-                }
-                Err(error) => {
-                    // Publication can fail after durable capacity reservation. Rebuild the
-                    // admission count from persistent records before admitting more writes.
-                    // Keep the admission charge conservatively: a failed persist may
-                    // have made the reservation reachable. Mount-time recovery rebuilds
-                    // this counter; never reset it over another writer's reservation.
-                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
-                    Err(error)
-                }
-            };
+            return committed;
         }
     }
 

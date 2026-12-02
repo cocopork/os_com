@@ -809,6 +809,151 @@ pub(crate) struct RangeWritePage {
     newly_allocated: bool,
 }
 
+/// Foreground result for the final mapping-free rNVPCe protocol.
+pub(crate) struct MappingFreeRangeWrite {
+    copied: usize,
+    published_entries: Vec<Arc<super::redirect_index::DirtyNvExtentEntry>>,
+}
+
+impl MappingFreeRangeWrite {
+    pub(crate) const fn copied(&self) -> usize {
+        self.copied
+    }
+
+    pub(crate) fn entries(&self) -> &[Arc<super::redirect_index::DirtyNvExtentEntry>] {
+        &self.published_entries
+    }
+
+    pub(crate) fn into_entries(self) -> Vec<Arc<super::redirect_index::DirtyNvExtentEntry>> {
+        self.published_entries
+    }
+}
+
+/// Persists a foreground write without selecting a new SSD block.
+///
+/// Existing SSD mappings are used only as partial-page read sources and as a
+/// volatile migration reuse hint. Holes remain mapping-free until rTIO.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn commit_mapping_free_range_write<F>(
+    pool: &Arc<Rnvpc>,
+    fs_id: u64,
+    inode: u64,
+    plan: &RangeWritePlan,
+    pages: &[RangeWritePage],
+    reader: &mut VmReader,
+    reservation: &mut super::frame::CapacityReservation,
+    mut load_ssd_page: F,
+) -> Result<MappingFreeRangeWrite>
+where
+    F: FnMut(u64, &mut super::frame::StagingDataPage) -> Result<()>,
+{
+    let nv_mutations = begin_plan_nv_mutations(pool, plan)?;
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(pages.len())
+        .map_err(|_| Error::new(Errno::ENOMEM))?;
+    let mut copied = 0usize;
+    let result = (|| -> Result<()> {
+        for page in pages {
+            let source = plan.extent_for(page.logical_block)?;
+            if matches!(source, WriteExtent::ExistingNv { .. }) {
+                let mutation = nv_mutations
+                    .iter()
+                    .find(|mutation| mutation.contains(page.logical_block))
+                    .ok_or_else(|| Error::new(Errno::ESTALE))?;
+                let amount = mutation.copy_page_from_reader(
+                    page.logical_block,
+                    page.page_offset,
+                    reader,
+                    page.len,
+                )?;
+                if amount == 0 {
+                    return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
+                }
+                copied = copied
+                    .checked_add(amount)
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+                if amount != page.len {
+                    break;
+                }
+                continue;
+            }
+
+            let mut staging = pool.begin_reserved_native_data_page(reservation)?;
+            staging.zero_all()?;
+            let full_overwrite = page.page_offset == 0 && page.len == PAGE_SIZE;
+            let volatile_ssd_target = match source {
+                WriteExtent::ExistingSsd {
+                    logical_range,
+                    ssd_start,
+                    written,
+                } => {
+                    let target = ssd_start
+                        .checked_add(page.logical_block - logical_range.start)
+                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+                    if !full_overwrite && *written {
+                        load_ssd_page(target, &mut staging)?;
+                    }
+                    target
+                }
+                WriteExtent::NewAllocation { .. } => 0,
+                WriteExtent::ExistingNv { .. } => unreachable!(),
+            };
+            let amount = staging.copy_from_reader(page.page_offset, reader, page.len)?;
+            if amount == 0 {
+                return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
+            }
+            let id = staging.finish()?;
+            pending.push((
+                id,
+                PageKey::new(fs_id, inode, page.logical_block),
+                volatile_ssd_target,
+            ));
+            copied = copied
+                .checked_add(amount)
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+            if amount != page.len {
+                break;
+            }
+        }
+        Ok(())
+    })();
+    finish_plan_nv_mutations(nv_mutations)?;
+    if let Err(error) = result {
+        for (page, _, _) in pending {
+            let _ = pool.free_native_data_range(page.index()..page.index() + 1);
+        }
+        return Err(error);
+    }
+    if copied == 0 {
+        return_errno_with_message!(Errno::EFAULT, "write copied no user bytes");
+    }
+
+    let mut published_entries = Vec::new();
+    for batch in pending.chunks(128) {
+        match pool.publish_redirect_entries(batch, 1, None) {
+            Ok(entries) => published_entries.extend(entries),
+            Err(error) => {
+                if !pool.redirect_publication_uncertain() {
+                    pool.abort_redirect_entries(&published_entries)?;
+                    for (page, _, _) in &pending {
+                        if !published_entries.iter().any(|entry| {
+                            entry.nv_slot_range().contains(&(page.index() as u64))
+                        }) {
+                            let _ = pool.free_native_data_range(page.index()..page.index() + 1);
+                        }
+                    }
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(MappingFreeRangeWrite {
+        copied,
+        published_entries,
+    })
+}
+
 pub(crate) struct RangeWritePlan {
     pub(crate) inode_generation: u64,
     pub(crate) file_offset: u64,
@@ -961,7 +1106,7 @@ pub(crate) fn plan_range_write_from_inode(
         file_offset,
         write_len,
         old_file_size,
-        inode_record,
+        Some(inode_record),
         None,
     )
 }
@@ -983,7 +1128,7 @@ pub(crate) fn plan_range_write_from_inode_with_ssd_routes(
         file_offset,
         write_len,
         old_file_size,
-        inode_record,
+        Some(inode_record),
         Some(CachedSsdRoutes::Many(ssd_routes)),
     )
 }
@@ -1005,7 +1150,7 @@ pub(crate) fn plan_range_write_from_inode_with_ssd_route(
         file_offset,
         write_len,
         old_file_size,
-        inode_record,
+        Some(inode_record),
         Some(CachedSsdRoutes::One(ssd_route)),
     )
 }
@@ -1039,7 +1184,7 @@ fn plan_range_write_from_inode_with_optional_ssd_routes(
     file_offset: u64,
     write_len: usize,
     old_file_size: u64,
-    inode_record: &InodeRecord,
+    inode_record: Option<&InodeRecord>,
     cached_ssd_routes: Option<CachedSsdRoutes>,
 ) -> Result<RangeWritePlan> {
     if write_len == 0 {
@@ -1064,6 +1209,7 @@ fn plan_range_write_from_inode_with_optional_ssd_routes(
     } else if let Some(routes) = cached_ssd_routes {
         (routes, None, false)
     } else {
+        let inode_record = inode_record.ok_or_else(|| Error::new(Errno::EINVAL))?;
         let (routes, predecessor) = lookup_tree_extent_ranges(
             pool,
             fs_id,
@@ -1174,7 +1320,7 @@ fn plan_range_write_from_inode_with_optional_ssd_routes(
     let last_page_end =
         usize::try_from(write_end % PAGE_SIZE as u64).map_err(|_| Error::new(Errno::EOVERFLOW))?;
     let result = RangeWritePlan {
-        inode_generation: inode_record.header().generation(),
+        inode_generation: inode_record.map_or(0, |inode| inode.header().generation()),
         file_offset,
         write_len,
         first_page_offset: file_offset as usize % PAGE_SIZE,
@@ -1189,6 +1335,28 @@ fn plan_range_write_from_inode_with_optional_ssd_routes(
     };
     pp::NV_FOREGROUND_PLAN_BUILD.record_since(plan_build_started, result.extents.len());
     Ok(result)
+}
+
+/// Plans a final-format foreground write from native EXT4 route snapshots.
+pub(crate) fn plan_native_range_write(
+    pool: &Arc<Rnvpc>,
+    fs_id: u64,
+    inode: u64,
+    file_offset: u64,
+    write_len: usize,
+    old_file_size: u64,
+    ssd_routes: Vec<SsdWriteExtent>,
+) -> Result<RangeWritePlan> {
+    plan_range_write_from_inode_with_optional_ssd_routes(
+        pool,
+        fs_id,
+        inode,
+        file_offset,
+        write_len,
+        old_file_size,
+        None,
+        Some(CachedSsdRoutes::Many(ssd_routes)),
+    )
 }
 
 fn redirects_cover_range(

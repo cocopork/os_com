@@ -375,18 +375,41 @@ impl Ext4 {
     }
     pub(super) fn reconcile_rnvpce_reservations(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let outstanding =
-            crate::fs::rnvpc::write_transaction::outstanding_ssd_capacity(pool, self.rnvpc_fs_id)?;
-        self.block_capacity.reconcile_rnvpce(outstanding);
-        Ok(())
+        let outstanding = pool
+            .nv_entries_for_fs(self.rnvpc_fs_id)
+            .iter()
+            .try_fold(0u64, |total, entry| {
+                if entry.record_snapshot()?.latest_copy()?
+                    != crate::fs::rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+                {
+                    return Ok(total);
+                }
+                let credit = Self::delayed_ssd_credits(u64::from(entry.page_count()))?;
+                total
+                    .checked_add(credit)
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+            })?;
+        self.block_capacity.reconcile_ssd_admission(
+            outstanding,
+            Self::metadata_reserve_floor(self.allocation_geometry.2),
+            self.journal()
+                .map_or(0, |journal| journal.pinned_free_blocks()),
+        )
     }
 
     fn reconcile_rnvpce_migration_targets(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let targets = pool.pending_migration_targets(self.rnvpc_fs_id)?;
-        for target in targets {
-            let group = self.block_group_index_for_block(target)?;
-            self.block_groups[group].validate_recovered_block(target)?;
+        for entry in pool.nv_entries_for_fs(self.rnvpc_fs_id) {
+            if entry.record_snapshot()?.latest_copy()?
+                != crate::fs::rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            {
+                continue;
+            }
+            let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let target = self
+                .read_inode(ino)?
+                .rnvpce_native_ssd_mapping(entry.logical_start(), entry.page_count())?;
+            entry.publish_ssd_mapping_start(target)?;
         }
         let free_blocks = self.block_groups.iter().try_fold(0u64, |total, group| {
             total
@@ -3169,6 +3192,28 @@ impl Ext4 {
             bid: (byte / BLOCK_SIZE) as Ext4Bid,
             offset_in_block: byte % BLOCK_SIZE,
         })
+    }
+
+    /// Builds the native inode-table publication inputs used by rNVPCe.
+    pub(super) fn rnvpce_native_inode_image(
+        &self,
+        ino: Ext4Ino,
+        desc: &InodeDesc,
+        root: &[u32; inode::RAW_BLOCK_PTRS_LEN],
+    ) -> Result<(Ext4Bid, usize, usize, [u8; BLOCK_SIZE], RawInode)> {
+        let slot = self.inode_slot(ino)?;
+        let mut baseline = [0u8; BLOCK_SIZE];
+        self.block_device
+            .read_bytes(Bid::new(slot.bid).to_offset(), &mut baseline)
+            .map_err(|_| Error::with_message(Errno::EIO, "failed to read inode-table image"))?;
+        let mut raw = desc.to_raw_inode(root);
+        let sb = self.super_block.read();
+        let inode_size = sb.inode_size();
+        if sb.has_metadata_csum() {
+            let seed = sb.metadata_csum_seed().derive_inode(ino, raw.generation);
+            InodeDesc::stamp_inode_checksum(&mut raw, seed, inode_size);
+        }
+        Ok((slot.bid, slot.offset_in_block, inode_size, baseline, raw))
     }
 
     /// Returns the device byte offset of `ino`'s `RawInode` slot; tests peek

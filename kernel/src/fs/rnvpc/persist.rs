@@ -225,7 +225,8 @@ impl PersistEngine {
             .ok_or_else(|| Error::new(Errno::ESTALE))?;
         if current.nv_slot_start() != head as u64
             || current.page_count() != expected_pages
-            || current.latest_copy()? != super::descriptor::NvRedirectLatestCopy::LatestOnNv
+            || current.latest_copy()?
+                != super::descriptor::NvRedirectLatestCopy::LatestOnNvNoSsdMapping
         {
             return_errno_with_message!(Errno::ESTALE, "redirect extent changed before extension");
         }

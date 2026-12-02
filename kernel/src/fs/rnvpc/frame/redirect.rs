@@ -139,12 +139,14 @@ impl Rnvpc {
         let logical_start = entry.logical_range().end;
         let nv_start =
             usize::try_from(entry.nv_slot_range().end).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-        let ssd_start = entry.ssd_block_range().end;
+        let current_ssd = entry.ssd_block_range();
         for (offset, (page, key, ssd_block)) in pages.iter().enumerate() {
             if (key.fs_id, key.inode) != (entry.fs_id(), entry.inode())
                 || key.page_index != logical_start + offset as u64
                 || page.index() != nv_start + offset
-                || *ssd_block != ssd_start + offset as u64
+                || (current_ssd.start == 0 && *ssd_block != 0)
+                || (current_ssd.start != 0
+                    && *ssd_block != current_ssd.end + offset as u64)
             {
                 return_errno_with_message!(Errno::EINVAL, "redirect extension is not contiguous");
             }
@@ -325,6 +327,10 @@ impl Rnvpc {
         self.redirects.lookup_overlaps(fs_id, inode, range)
     }
 
+    pub(crate) fn nv_entries_for_fs(&self, fs_id: u64) -> Vec<Arc<DirtyNvExtentEntry>> {
+        self.redirects.entries_for_fs(fs_id)
+    }
+
     #[cfg(ktest)]
     pub(crate) fn redirect_overlap_lookups(&self) -> usize {
         self.redirects.overlap_lookup_count()
@@ -416,40 +422,14 @@ impl Rnvpc {
     }
 
     pub(crate) fn reclaim_nv_entry(&self, lease: &NvExtentEntryLease) -> Result<usize> {
-        if lease.entry().record_snapshot()?.visibility_generation() != 0 {
-            self.publish_clean_nv_entries(core::slice::from_ref(lease))?;
-            return self.release_clean_nv_entries(core::slice::from_ref(lease));
-        }
-        self.ensure_publication_certain()?;
-        let entry = lease.entry();
-        let pending = entry
-            .record_snapshot()?
-            .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
-        self.persist.publish_redirect_extent(&pending, None)?;
-        lease.publish_clean()?;
-        lease.begin_reclaim_and_wait_for_readers()?;
-        self.reclaim_legacy_nv_entry(lease)
+        self.publish_clean_nv_entries(core::slice::from_ref(lease))?;
+        self.release_clean_nv_entries(core::slice::from_ref(lease))
     }
 
     pub(crate) fn reclaim_nv_entries(&self, leases: &[NvExtentEntryLease]) -> Result<usize> {
         if leases.is_empty() {
             return Ok(0);
         }
-        if leases.len() == 1
-            || leases.iter().any(|lease| {
-                lease
-                    .entry()
-                    .record_snapshot()
-                    .is_ok_and(|record| record.visibility_generation() == 0)
-            })
-        {
-            let mut reclaimed = 0usize;
-            for lease in leases {
-                reclaimed = reclaimed.saturating_add(self.reclaim_nv_entry(lease)?);
-            }
-            return Ok(reclaimed);
-        }
-
         self.publish_clean_nv_entries(leases)?;
         self.release_clean_nv_entries(leases)
     }
@@ -460,14 +440,6 @@ impl Rnvpc {
     pub(crate) fn publish_clean_nv_entries(&self, leases: &[NvExtentEntryLease]) -> Result<()> {
         if leases.is_empty() {
             return Ok(());
-        }
-        if leases.iter().any(|lease| {
-            lease
-                .entry()
-                .record_snapshot()
-                .is_ok_and(|record| record.visibility_generation() == 0)
-        }) {
-            return_errno_with_message!(Errno::EOPNOTSUPP, "legacy NV entry cannot remain clean");
         }
         self.ensure_publication_certain()?;
         let mut pending = Vec::with_capacity(leases.len());
@@ -494,6 +466,22 @@ impl Rnvpc {
             lease.publish_clean()?;
         }
         Ok(())
+    }
+
+    /// Records that the native EXT4 tree now contains the SSD mapping for a
+    /// migration range. The physical block remains volatile here; recovery
+    /// resolves it from the native tree.
+    pub(crate) fn publish_nv_entry_ssd_mapping(
+        &self,
+        lease: &NvExtentEntryLease,
+        ssd_start: u64,
+    ) -> Result<()> {
+        let entry = lease.entry();
+        let record = entry
+            .record_snapshot()?
+            .with_latest_copy(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)?;
+        self.persist.publish_redirect_extents(&[record], None)?;
+        entry.publish_ssd_mapping_start(ssd_start)
     }
 
     /// Releases clean NV cache ranges after PageCache has stopped naming them.
@@ -785,19 +773,26 @@ impl Rnvpc {
                     == Some(prepared[range_end].1.page_index)
                 && prepared[range_end - 1].0.index().checked_add(1)
                     == Some(prepared[range_end].0.index())
-                && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)
+                && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
+                    || (prepared[range_end - 1].2 != 0
+                        && prepared[range_end - 1].2.checked_add(1)
+                            == Some(prepared[range_end].2)))
             {
                 range_end += 1;
             }
             let (head_page, head_key, head_ssd, _) = prepared[range_start];
+            let latest_copy = if head_ssd == 0 {
+                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+            } else {
+                NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            };
             records.push(NvRedirectExtentRecord::new(
                 head_key.fs_id,
                 head_key.inode,
                 head_key.page_index,
                 u16::try_from(range_end - range_start).map_err(|_| Error::new(Errno::EOVERFLOW))?,
                 head_page.index() as u64,
-                head_ssd,
-                NvRedirectLatestCopy::LatestOnNv,
+                latest_copy,
             )?);
             range_start = range_end;
         }
@@ -817,6 +812,13 @@ impl Rnvpc {
             .map(DirtyNvExtentEntry::new)
             .map(|entry| entry.map(Arc::new))
             .collect::<Result<Vec<_>>>()?;
+        for (entry, record) in new_entries.iter().zip(&records) {
+            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnNvWithSsdMapping {
+                let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                entry.publish_ssd_mapping_start(prepared[offset].2)?;
+            }
+        }
         let mut owners_installed = 0usize;
         for entry in &new_entries {
             let slots = entry.nv_slot_range();
@@ -888,12 +890,12 @@ impl Rnvpc {
     pub(crate) fn publish_redirect_entries(
         &self,
         pages: &[(NvPageId, PageKey, u64)],
-        visibility_generation: u64,
+        _visibility_generation: u64,
         fault: Option<FaultPoint>,
     ) -> Result<Vec<Arc<DirtyNvExtentEntry>>> {
         self.publish_redirect_entries_inner(
             pages,
-            visibility_generation,
+            1,
             RedirectEntryFault::Point(fault),
         )
     }
@@ -936,12 +938,12 @@ impl Rnvpc {
     pub(crate) fn publish_redirect_entries_counted(
         &self,
         pages: &[(NvPageId, PageKey, u64)],
-        visibility_generation: u64,
+        _visibility_generation: u64,
         fault: Option<crate::fs::rnvpc::fault::FaultSpec>,
     ) -> Result<Vec<Arc<DirtyNvExtentEntry>>> {
         self.publish_redirect_entries_inner(
             pages,
-            visibility_generation,
+            1,
             RedirectEntryFault::Counted(fault),
         )
     }
@@ -949,7 +951,7 @@ impl Rnvpc {
     fn publish_redirect_entries_inner(
         &self,
         pages: &[(NvPageId, PageKey, u64)],
-        visibility_generation: u64,
+        _visibility_generation: u64,
         fault: RedirectEntryFault,
     ) -> Result<Vec<Arc<DirtyNvExtentEntry>>> {
         if pages.is_empty() {
@@ -959,7 +961,7 @@ impl Rnvpc {
             return_errno_with_message!(Errno::EINVAL, "redirect publication exceeds 128 pages");
         }
         let metrics_started = batch_metrics::now();
-        let legacy = visibility_generation == 0;
+        let legacy = false;
         let mut legacy_prepared = Vec::new();
         if legacy {
             legacy_prepared
@@ -968,8 +970,7 @@ impl Rnvpc {
         }
         let mut slots = BTreeSet::new();
         for (page, key, ssd_target) in pages {
-            if *ssd_target == 0
-                || !slots.insert(page.index())
+            if !slots.insert(page.index())
                 || self.lookup_dirty_nv_entry(*key).is_some()
             {
                 self.release_legacy_entry_publication_pins(&legacy_prepared);
@@ -1014,12 +1015,20 @@ impl Rnvpc {
                     == Some(prepared[range_end].1.page_index)
                 && prepared[range_end - 1].0.index().checked_add(1)
                     == Some(prepared[range_end].0.index())
-                && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)
+                && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
+                    || (prepared[range_end - 1].2 != 0
+                        && prepared[range_end - 1].2.checked_add(1)
+                            == Some(prepared[range_end].2)))
             {
                 range_end += 1;
             }
             let (head_page, head_key, head_ssd) = prepared[range_start];
-            let record = NvRedirectExtentRecord::new_with_visibility(
+            let latest_copy = if head_ssd == 0 {
+                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+            } else {
+                NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            };
+            let record = NvRedirectExtentRecord::new(
                 head_key.fs_id,
                 head_key.inode,
                 head_key.page_index,
@@ -1031,9 +1040,7 @@ impl Rnvpc {
                     }
                 },
                 head_page.index() as u64,
-                head_ssd,
-                NvRedirectLatestCopy::LatestOnNv,
-                visibility_generation,
+                latest_copy,
             );
             match record {
                 Ok(record) => records.push(record),
@@ -1057,6 +1064,13 @@ impl Rnvpc {
                 return Err(error);
             }
         };
+        for (entry, record) in entries.iter().zip(&records) {
+            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnNvWithSsdMapping {
+                let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                entry.publish_ssd_mapping_start(prepared[offset].2)?;
+            }
+        }
         let data_slots = prepared
             .iter()
             .map(|(page, _, _)| page.index())

@@ -895,6 +895,9 @@ impl Ext4 {
         }
         let target_started = pp::now();
         let migration_leases = Vec::new();
+        if self.rnvpc_extend_enabled() {
+            self.prepare_nv_entry_targets(&pool, &nv_entries)?;
+        }
         pp::NV_TARGET_PREPARE.record_since(target_started, selected_pages);
         let submitted = selected_pages;
         if submitted == 0 {
@@ -1321,6 +1324,47 @@ impl Ext4 {
         Ok(group_reservation)
     }
 
+    /// Materializes mapping-free redirect ranges in native EXT4 metadata.
+    /// Allocation metadata and the file extent mapping become NVM-latest; no
+    /// SSD metadata I/O is required before the data BIO is submitted.
+    fn prepare_nv_entry_targets(
+        &self,
+        pool: &Arc<rnvpc::frame::Rnvpc>,
+        entries: &[NvExtentEntryLease],
+    ) -> Result<()> {
+        for lease in entries {
+            let entry = lease.entry();
+            if entry.ssd_block_range().start != 0 {
+                continue;
+            }
+            let page_count = u32::from(entry.page_count());
+            let ranges = self.allocate_rnvpce_foreground_blocks(page_count, None)?;
+            if ranges.len() != 1 || ranges[0].end - ranges[0].start != u64::from(page_count) {
+                // The final redirect contains no physical identity, so a
+                // fragmented allocation must be represented by separately
+                // claimed redirect ranges rather than an implicit scatter map.
+                // Keep any ambiguous allocation allocated for recovery/fsck.
+                return_errno_with_message!(
+                    Errno::EAGAIN,
+                    "migration target is not one contiguous native extent"
+                );
+            }
+            let target = ranges[0].start;
+            let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let inode = self.read_inode(ino)?;
+            inode.materialize_rnvpce_ssd_range(
+                self,
+                entry.logical_start(),
+                target,
+                entry.page_count(),
+            )?;
+            pool.publish_nv_entry_ssd_mapping(lease, target)?;
+            let credits = Ext4::delayed_ssd_credits(u64::from(entry.page_count()))?;
+            let _unused = self.consume_delayed_ssd_space(credits, u64::from(page_count))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn process_nv_completions(&self) -> Result<usize> {
         if self.rnvpc_extend_enabled() {
             let mut failure = self.rtio_durability.try_advance(self, None).err();
@@ -1669,11 +1713,7 @@ impl Ext4 {
                 break;
             }
         }
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        for ino in pool.fixed_inode_ids(self.rnvpc_fs_id())? {
-            self.read_inode(ino.try_into().map_err(|_| Error::new(Errno::EOVERFLOW))?)?
-                .export_rnvpce_extents(self)?;
-        }
+        let _pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         // After the device flush, exact-generation transitions transfer
         // source of truth back to SSD and release the resident bitmap chunks.
         let _allocation_export = self.nv_migration_lock.lock();
@@ -1684,6 +1724,7 @@ impl Ext4 {
         for (group, generation, _) in resident {
             self.writeback_rnvpce_allocation_group(group, generation)?;
         }
+        while self.writeback_native_metadata_batch(128)? != 0 {}
         batch_metrics::dump();
         Ok(())
     }
