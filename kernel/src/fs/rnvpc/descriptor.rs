@@ -76,7 +76,8 @@ impl NvRedirectExtentRecord {
             return_errno_with_message!(Errno::E2BIG, "NV redirect extent exceeds 128 pages");
         }
         let length = u64::from(page_count);
-        if logical_start.checked_add(length).is_none() || nv_slot_start.checked_add(length).is_none()
+        if logical_start.checked_add(length).is_none()
+            || nv_slot_start.checked_add(length).is_none()
         {
             return_errno_with_message!(Errno::EOVERFLOW, "NV redirect extent range overflow");
         }

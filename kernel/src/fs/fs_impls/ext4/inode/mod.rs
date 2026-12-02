@@ -39,7 +39,7 @@ use core::{
 };
 
 use aster_block::bio::BioDirection;
-use ostd::mm::{HasPaddr, io::util::HasVmReaderWriter};
+use ostd::mm::{HasPaddr, Segment, io::util::HasVmReaderWriter};
 
 use super::{
     checksum::{self, InodeCsumSeed},

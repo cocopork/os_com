@@ -1,6 +1,6 @@
 # 029：原生EXT4元数据驻留与持久化延迟SSD分配
 
-日期：2026-12-01，2026-12-02 重构。状态：**统一设计，实施中。**
+日期：2026-12-01，2026-12-02 重构。状态：**代码实现完成，待整体验收与实机测量。**
 
 ## 1. 定位
 
@@ -283,3 +283,21 @@ SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态�
 
 详细任务见
 [`docs/superpowers/plans/2026-12-01-rnvpce-durable-delayed-allocation.md`](../../../superpowers/plans/2026-12-01-rnvpce-durable-delayed-allocation.md)。
+
+## 14. 2026-12-02 实现状态
+
+代码已完成以下收敛：
+
+- 前台首次写和append只发布NVPage、mapping-free redirect及必要的原生inode可见性镜像；
+- SSD admission credit在前台预留，SSD物理块在rTIO中才选择；
+- data BIO与原生bitmap/GDT/extent元数据发布是两个无先后依赖的迁移分支；
+- join同时检查两个分支、当前mapping和redirty，BIO完成后即解除内容固定；
+- 恢复按原生inode `i_size`裁剪或解除未完成EOF扩展留下的redirect；
+- sync/unmount排空mapping-free数据并写回原生元数据镜像；
+- 正式构建禁止发布旧自定义inode/extent/allocation记录，恢复遇到这类记录返回`EUCLEAN`；
+- 旧自定义记录只在`ktest`构建中作为历史故障夹具保留，不属于正式运行时格式；
+- 已提供九个聚合测试执行器及五轮fio/碎片化实验执行器。
+
+正式构建与`--ktests`构建均已通过。当前容器中的部分QEMU聚合测试在UEFI阶段以
+`WARNING: no console`退出，未产生guest断言结果；实机崩溃矩阵、独立SSD镜像检查和五轮性能测量留待
+整体验收时使用既有设备harness执行，不改变本节的代码完成状态。

@@ -72,6 +72,13 @@ impl PersistentMetadataHeader {
         inode: u64,
         generation: u64,
     ) -> Result<Self> {
+        #[cfg(not(ktest))]
+        if kind != PersistentMetadataKind::NativeMetadataResidency {
+            return_errno_with_message!(
+                Errno::EOPNOTSUPP,
+                "retired custom rNVPCe metadata cannot be published in the final pool format"
+            );
+        }
         let payload_len = u32::try_from(payload_len).map_err(|_| Error::new(Errno::EOVERFLOW))?;
         Ok(Self {
             magic: PERSISTENT_METADATA_MAGIC,

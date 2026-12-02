@@ -232,4 +232,61 @@ mod tests {
         assert_eq!(runtime.data_complete_depth(), 1);
         assert!(batch.metadata_succeeded());
     }
+
+    #[ktest]
+    fn orderless_batch_accepts_metadata_first_completion() {
+        let trigger = Arc::new(ostd::sync::WaitQueue::new());
+        let runtime = RtioWorkerRuntime::new(0, trigger);
+        let arbiter = DurabilityArbiter::new();
+        arbiter.note_submitted_pages(4);
+        let batch = MigrationBatch::new(1, 4, Vec::new(), Vec::new(), Some(0), true);
+
+        batch.complete_metadata_for_owner(true, &runtime, &arbiter);
+        assert_eq!(runtime.data_complete_depth(), 0);
+        batch.complete_data_for_owner(
+            CompletionJob {
+                status: BioStatus::Complete,
+                pages: Vec::new(),
+            },
+            &runtime,
+            &arbiter,
+        );
+
+        assert_eq!(runtime.data_complete_depth(), 1);
+        assert!(batch.metadata_succeeded());
+    }
+
+    #[ktest]
+    fn orderless_batch_preserves_each_branch_failure() {
+        let trigger = Arc::new(ostd::sync::WaitQueue::new());
+        let runtime = RtioWorkerRuntime::new(0, trigger);
+        let arbiter = DurabilityArbiter::new();
+        arbiter.note_submitted_pages(2);
+        let metadata_failure = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(0), true);
+        metadata_failure.complete_metadata_for_owner(false, &runtime, &arbiter);
+        metadata_failure.complete_data_for_owner(
+            CompletionJob {
+                status: BioStatus::Complete,
+                pages: Vec::new(),
+            },
+            &runtime,
+            &arbiter,
+        );
+        assert!(!metadata_failure.metadata_succeeded());
+
+        let data_failure = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(0), true);
+        data_failure.complete_metadata_for_owner(true, &runtime, &arbiter);
+        data_failure.complete_data_for_owner(
+            CompletionJob {
+                status: BioStatus::IoError,
+                pages: Vec::new(),
+            },
+            &runtime,
+            &arbiter,
+        );
+        assert_eq!(runtime.data_complete_depth(), 2);
+        let jobs = data_failure.take_jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, BioStatus::IoError);
+    }
 }

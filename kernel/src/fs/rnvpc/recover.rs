@@ -4,35 +4,42 @@
 
 #[cfg(ktest)]
 use super::id::NvPageId;
+#[cfg(ktest)]
 use super::{
     allocation_metadata::{AllocationGroupDirectoryRecord, AllocationMetadataCache},
-    capacity::PoolClass,
-    descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
     extent_mutation::ExtentMutation,
-    frame::{FIXED_INODE_LOGICAL_INDEX, Rnvpc},
+    frame::FIXED_INODE_LOGICAL_INDEX,
     id::NvFrameId,
-    index::{PageKey, ReverseExtentRef},
+    index::ReverseExtentRef,
     metadata::{
         ALLOCATION_INTENT_LOGICAL_INDICES, AllocationIntentRecord, AllocationRecord, ExtentDataRef,
         ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PersistentMetadataKind,
         PersistentObjectRef, SpaceReservationRecord,
     },
-    native_metadata::is_native_image_object_key,
-    pcache_layout::{InodePcAnchor, PcObjectType, PersistentPageRef, WAL_FRAME_COUNT},
-    pcache_store::{PersistentMetadataStore, typed_object_index, typed_object_type},
-    persist::PersistEngine,
     write_transaction::{
         INITIAL_ALLOCATION_LOGICAL_INDEX, SPACE_RESERVATION_LOGICAL_INDEX, reconcile_ssd_capacity,
     },
 };
+use super::{
+    capacity::PoolClass,
+    descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
+    frame::Rnvpc,
+    index::PageKey,
+    native_metadata::{is_native_image_object_key, is_native_residency_object_key},
+    pcache_layout::{InodePcAnchor, PcObjectType, PersistentPageRef, WAL_FRAME_COUNT},
+    pcache_store::{PersistentMetadataStore, typed_object_index, typed_object_type},
+    persist::PersistEngine,
+};
 use crate::prelude::*;
 
+#[cfg(ktest)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ObjectIdentity {
     slot: u64,
     allocation_seq: u64,
 }
 
+#[cfg(ktest)]
 impl ObjectIdentity {
     fn from_ref(reference: PersistentObjectRef) -> Result<Self> {
         Ok(Self {
@@ -42,6 +49,7 @@ impl ObjectIdentity {
     }
 }
 
+#[cfg(ktest)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct InodeIdentity {
     fs_id: u64,
@@ -66,6 +74,7 @@ pub(crate) struct RecoveryProfile {
     pub(crate) reverse_entries: usize,
 }
 
+#[cfg(ktest)]
 #[derive(Default)]
 struct TraversalStats {
     extent_nodes: usize,
@@ -270,6 +279,40 @@ pub(super) fn reconcile(pool: &Arc<Rnvpc>) -> Result<()> {
 }
 
 pub(super) fn reconcile_profiled(
+    pool: &Arc<Rnvpc>,
+    mut profile: Option<&mut RecoveryProfile>,
+) -> Result<()> {
+    #[cfg(ktest)]
+    {
+        return reconcile_legacy_profiled(pool, profile);
+    }
+
+    #[cfg(not(ktest))]
+    {
+        let profiling = profile.is_some();
+        let discovery_start = now_ns(profiling);
+        for reference in pool.committed_metadata_refs() {
+            let key = pool.persistent_metadata_key(reference)?;
+            if typed_object_type(key.page_index).is_some()
+                || is_native_image_object_key(key)
+                || is_native_residency_object_key(key)
+            {
+                continue;
+            }
+            return_errno_with_message!(
+                Errno::EUCLEAN,
+                "final RNVPC image contains a retired custom metadata record"
+            );
+        }
+        if let Some(profile) = profile.as_deref_mut() {
+            profile.metadata_discovery_ns = elapsed_ns(true, discovery_start);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(ktest)]
+fn reconcile_legacy_profiled(
     pool: &Arc<Rnvpc>,
     mut profile: Option<&mut RecoveryProfile>,
 ) -> Result<()> {
@@ -622,6 +665,7 @@ pub(super) fn reconcile_profiled(
     Ok(())
 }
 
+#[cfg(ktest)]
 fn trace_extent_tree(
     pool: &Arc<Rnvpc>,
     owner: InodeIdentity,
@@ -789,6 +833,7 @@ fn trace_extent_tree(
     Ok(())
 }
 
+#[cfg(ktest)]
 fn reclaim_unreachable(
     pool: &Arc<Rnvpc>,
     managed: &BTreeSet<InodeIdentity>,

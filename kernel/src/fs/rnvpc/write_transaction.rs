@@ -931,16 +931,20 @@ where
 
     let mut published_entries = Vec::new();
     let extended_existing = try_extend_preceding_redirect(pool, &pending)?;
-    for batch in pending.chunks(128).take(if extended_existing { 0 } else { usize::MAX }) {
+    for batch in pending
+        .chunks(128)
+        .take(if extended_existing { 0 } else { usize::MAX })
+    {
         match pool.publish_redirect_entries(batch, 1, None) {
             Ok(entries) => published_entries.extend(entries),
             Err(error) => {
                 if !pool.redirect_publication_uncertain() {
                     pool.abort_redirect_entries(&published_entries)?;
                     for (page, _, _) in &pending {
-                        if !published_entries.iter().any(|entry| {
-                            entry.nv_slot_range().contains(&(page.index() as u64))
-                        }) {
+                        if !published_entries
+                            .iter()
+                            .any(|entry| entry.nv_slot_range().contains(&(page.index() as u64)))
+                        {
                             let _ = pool.free_native_data_range(page.index()..page.index() + 1);
                         }
                     }

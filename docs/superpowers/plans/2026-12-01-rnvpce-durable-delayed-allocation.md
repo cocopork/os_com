@@ -10,6 +10,8 @@
 
 **Spec:** `docs/os_com_implementation/os_com_refactor_plan/029-durable-delayed-allocation/README.md`
 
+**Implementation status (2026-12-02):** Tasks 1--6 and the Task 7 instrumentation/harness code are complete. Real-device crash, standalone-image and five-run performance measurements are deferred to the integrated acceptance run. Historical custom-record helpers remain available only to `ktest`; production publication and recovery accept the final native-image format only.
+
 ## Global Constraints
 
 - Implement only the final pool format; do not preserve runtime compatibility with the old eager-allocation path.
