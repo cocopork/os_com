@@ -480,10 +480,27 @@ impl Ext4 {
     /// `data` is the raw `mount(2)` option string; see
     /// [`Ext4MountOptions::parse`] for what is honored.
     pub(super) fn open(device: Arc<dyn BlockDevice>, data: Option<&CStr>) -> Result<Arc<Self>> {
-        let raw_super_block = device.read_val::<RawSuperBlock>(SUPER_BLOCK_OFFSET)?;
-        let super_block = SuperBlock::try_from(raw_super_block)?;
         let mount_options = Ext4MountOptions::parse(data);
         let rnvpc_mode = mount_options.rnvpc_mode()?;
+        let mut raw_super_block = device.read_val::<RawSuperBlock>(SUPER_BLOCK_OFFSET)?;
+        if rnvpc_mode.mode() == RnvpcMode::RnvpcExtend
+            && let Some(pool) = crate::fs::rnvpc::pool()
+        {
+            let fs_id = u64::from_le_bytes(raw_super_block.uuid[..8].try_into().unwrap());
+            let key = NativeMetadataKey::new(fs_id, 0);
+            if let Some(sidecar) = pool.native_metadata_latest_record(key)?
+                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            {
+                if sidecar.kind()? != NativeMetadataKind::Superblock {
+                    return_errno_with_message!(Errno::EUCLEAN, "superblock sidecar has wrong kind");
+                }
+                let mut image = [0u8; PAGE_SIZE];
+                let _ = pool.read_native_metadata(key, &mut image)?;
+                let end = SUPER_BLOCK_OFFSET + size_of::<RawSuperBlock>();
+                raw_super_block = RawSuperBlock::from_bytes(&image[SUPER_BLOCK_OFFSET..end]);
+            }
+        }
+        let super_block = SuperBlock::try_from(raw_super_block)?;
         let submission_queues = device.metadata().nr_submission_queues;
         // Reject impossible policies before recovery, metadata writes, or spawning.
         let rtio_workers =
@@ -1574,8 +1591,7 @@ impl Ext4 {
     /// `ext4_inode_to_goal_block`) — keeping a file's data near its inode
     /// instead of piling every hint-less allocation into group 0.
     pub(super) fn delalloc_enabled(&self) -> bool {
-        !self.mount_options.nodelalloc
-            && self.rnvpc_mode() == crate::fs::rnvpc::mode::RnvpcMode::Native
+        !self.mount_options.nodelalloc && self.rnvpc_mode() == RnvpcMode::Native
     }
 
     pub(super) fn delayed_account(&self) -> super::allocator::DelayedAccount {
@@ -2170,10 +2186,11 @@ impl Ext4 {
             };
             sb.dec_free_inodes()?;
             sb.journal_capture(handle, sb.last_orphan())?;
-            if handle.is_none() && self.rnvpc_extend_enabled() {
+            let publish_native = handle.is_none() && self.rnvpc_extend_enabled();
+            drop(sb);
+            if publish_native {
                 group.publish_native_inode_allocation(self.rnvpc_fs_id)?;
-                self.publish_native_superblock_image(&sb)?;
-                sb.clear_dirty();
+                self.publish_native_superblock_image()?;
             }
 
             return Ok(ino);
@@ -2197,10 +2214,11 @@ impl Ext4 {
         if was_allocated {
             sb.inc_free_inodes()?;
             sb.journal_capture(handle, sb.last_orphan())?;
-            if handle.is_none() && self.rnvpc_extend_enabled() {
+            let publish_native = handle.is_none() && self.rnvpc_extend_enabled();
+            drop(sb);
+            if publish_native {
                 group.publish_native_inode_allocation(self.rnvpc_fs_id)?;
-                self.publish_native_superblock_image(&sb)?;
-                sb.clear_dirty();
+                self.publish_native_superblock_image()?;
             }
         }
 
@@ -2930,8 +2948,10 @@ impl Ext4 {
         Ok(())
     }
 
-    fn publish_native_superblock_image(&self, sb: &SuperBlock) -> Result<()> {
+    fn publish_native_superblock_image(&self) -> Result<()> {
+        let mut published = None;
         self.mutate_native_metadata_block(0, NativeMetadataKind::Superblock, |block| {
+            let sb = self.super_block.read();
             let start = SUPER_BLOCK_OFFSET % BLOCK_SIZE;
             let end = start + size_of::<RawSuperBlock>();
             let mut raw = RawSuperBlock::from_bytes(&block[start..end]);
@@ -2942,22 +2962,40 @@ impl Ext4 {
                 raw.checksum = SuperBlock::superblock_checksum(&raw);
             }
             block[start..end].copy_from_slice(raw.as_bytes());
+            published = Some((
+                sb.free_blocks_count(),
+                sb.free_inodes_count(),
+                sb.feature_incompat().bits(),
+            ));
             Ok(())
         })?;
+        let published = published.expect("native superblock patch records its snapshot");
+        let mut sb = self.super_block.write();
+        let current = (
+            sb.free_blocks_count(),
+            sb.free_inodes_count(),
+            sb.feature_incompat().bits(),
+        );
+        if current == published {
+            sb.clear_dirty();
+        }
         Ok(())
     }
 
     fn sync_superblock_metadata(&self) -> Result<()> {
-        let mut sb = self.super_block.write();
-        if self.rnvpc_mode() == RnvpcMode::RnvpcExtend {
-            sb.reconcile_free_blocks(self.block_capacity.physical_free())?;
-        }
-        if sb.is_dirty() {
-            if self.rnvpc_extend_enabled() {
-                self.publish_native_superblock_image(&sb)?;
-                sb.clear_dirty();
-                return Ok(());
+        if self.rnvpc_extend_enabled() {
+            {
+                let mut sb = self.super_block.write();
+                sb.reconcile_free_blocks(self.block_capacity.physical_free())?;
+                if !sb.is_dirty() {
+                    return Ok(());
+                }
             }
+            return self.publish_native_superblock_image();
+        }
+
+        let mut sb = self.super_block.write();
+        if sb.is_dirty() {
             // RMW the on-disk superblock: patch only the free-block and
             // free-inode counters and the incompatible-feature bits so every
             // other on-disk field is preserved losslessly. `feature_incompat` is

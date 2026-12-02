@@ -1616,6 +1616,196 @@ fn nv_route_rnvpc_failed_allocation_flush_does_not_append_wal() {
     assert_eq!(fixture.read_raw_inode(11).size_lo, 31);
 }
 
+#[ktest]
+fn rnvpce_shared_inode_table_updates_survive_native_batch_writeback() {
+    use crate::fs::{
+        fs_impls::ext4::inode::RawInode,
+        rnvpc::native_metadata::{NativeMetadataKey, NativeMetadataLatestCopyState},
+    };
+
+    crate::fs::rnvpc::init_for_ext4_tests();
+    crate::time::clocks::init_for_ktest();
+    let fixture = Ext4FixtureBuilder::new(2048, 256, 2048)
+        .with_block_bitmap_metadata_marked()
+        .with_inode_bitmap_metadata_marked()
+        .with_uuid([0xd6; 16])
+        .with_mount_options("rnvpce=on,rtio=off")
+        .build()
+        .unwrap();
+    for ino in [11, 12] {
+        fixture.write_raw_inode(ino, &make_empty_file_inode());
+    }
+
+    let mut first = fixture.ext4.read_inode_desc(11).unwrap();
+    let mut second = fixture.ext4.read_inode_desc(12).unwrap();
+    first.set_link_count(3);
+    second.set_link_count(5);
+    fixture
+        .ext4
+        .write_back_inode_desc(11, &first, first.raw_block(), None)
+        .unwrap();
+    fixture
+        .ext4
+        .write_back_inode_desc(12, &second, second.raw_block(), None)
+        .unwrap();
+
+    let inode_table_block = fixture.ext4.inode_table_offset(11).unwrap() / BLOCK_SIZE;
+    assert_eq!(
+        inode_table_block,
+        fixture.ext4.inode_table_offset(12).unwrap() / BLOCK_SIZE
+    );
+    let key = NativeMetadataKey::new(fixture.ext4.rnvpc_fs_id(), inode_table_block as u64);
+    let pool = crate::fs::rnvpc::pool().unwrap();
+    let mut nvm_image = [0u8; BLOCK_SIZE];
+    pool.read_native_metadata(key, &mut nvm_image).unwrap();
+    let first_offset = fixture.ext4.inode_table_offset(11).unwrap() % BLOCK_SIZE;
+    let second_offset = fixture.ext4.inode_table_offset(12).unwrap() % BLOCK_SIZE;
+    assert_eq!(
+        RawInode::from_bytes(&nvm_image[first_offset..first_offset + size_of::<RawInode>()])
+            .link_count,
+        3
+    );
+    assert_eq!(
+        RawInode::from_bytes(&nvm_image[second_offset..second_offset + size_of::<RawInode>()])
+            .link_count,
+        5
+    );
+
+    let flushes = fixture.disk.flush_count();
+    assert_eq!(
+        fixture
+            .ext4
+            .writeback_native_metadata_batch_for_test(32)
+            .unwrap(),
+        1
+    );
+    assert_eq!(fixture.disk.flush_count() - flushes, 1);
+    let mut ssd_image = [0u8; BLOCK_SIZE];
+    fixture
+        .disk
+        .segment()
+        .read_bytes(inode_table_block * BLOCK_SIZE, &mut ssd_image)
+        .unwrap();
+    assert_eq!(ssd_image, nvm_image);
+    assert_eq!(
+        pool.native_metadata_latest_record(key)
+            .unwrap()
+            .unwrap()
+            .state()
+            .unwrap(),
+        NativeMetadataLatestCopyState::LatestOnSsd
+    );
+}
+
+#[ktest]
+fn rnvpce_shared_gdt_and_superblock_updates_survive_reopen_and_batch_writeback() {
+    use crate::fs::{
+        fs_impls::ext4::{
+            block_group::RawBlockGroup,
+            super_block::{RawSuperBlock, SUPER_BLOCK_OFFSET},
+        },
+        rnvpc::native_metadata::NativeMetadataKey,
+    };
+
+    crate::fs::rnvpc::init_for_ext4_tests();
+    crate::time::clocks::init_for_ktest();
+    let fixture = Ext4FixtureBuilder::new(2048, 256, 4096)
+        .with_block_bitmap_metadata_marked()
+        .with_inode_bitmap_metadata_marked()
+        .with_uuid([0xd7; 16])
+        .with_mount_options("rnvpce=on,rtio=off")
+        .build()
+        .unwrap();
+    let initial_free = fixture.ext4.free_blocks_count();
+    let before_group0: RawBlockGroup = fixture.disk.segment().read_val(BLOCK_SIZE).unwrap();
+    let before_group1: RawBlockGroup = fixture
+        .disk
+        .segment()
+        .read_val(BLOCK_SIZE + size_of::<RawBlockGroup>())
+        .unwrap();
+
+    let first = fixture
+        .ext4
+        .allocate_rnvpce_foreground_blocks(1, Some(100))
+        .unwrap();
+    let second = fixture
+        .ext4
+        .allocate_rnvpce_foreground_blocks(1, Some(2200))
+        .unwrap();
+    assert_eq!(
+        fixture
+            .ext4
+            .block_group_index_for_block(first[0].start)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        fixture
+            .ext4
+            .block_group_index_for_block(second[0].start)
+            .unwrap(),
+        1
+    );
+
+    let pool = crate::fs::rnvpc::pool().unwrap();
+    let fs_id = fixture.ext4.rnvpc_fs_id();
+    let mut gdt_image = [0u8; BLOCK_SIZE];
+    pool.read_native_metadata(NativeMetadataKey::new(fs_id, 1), &mut gdt_image)
+        .unwrap();
+    let after_group0 = RawBlockGroup::from_bytes(&gdt_image[..size_of::<RawBlockGroup>()]);
+    let after_group1 = RawBlockGroup::from_bytes(
+        &gdt_image[size_of::<RawBlockGroup>()..2 * size_of::<RawBlockGroup>()],
+    );
+    assert_eq!(
+        after_group0.free_blocks_count_lo + 1,
+        before_group0.free_blocks_count_lo
+    );
+    assert_eq!(
+        after_group1.free_blocks_count_lo + 1,
+        before_group1.free_blocks_count_lo
+    );
+
+    let mut super_image = [0u8; BLOCK_SIZE];
+    pool.read_native_metadata(NativeMetadataKey::new(fs_id, 0), &mut super_image)
+        .unwrap();
+    let raw_super = RawSuperBlock::from_bytes(
+        &super_image[SUPER_BLOCK_OFFSET..SUPER_BLOCK_OFFSET + size_of::<RawSuperBlock>()],
+    );
+    assert_eq!(u64::from(raw_super.free_blocks_count), initial_free - 2);
+
+    let reopened = Ext4::open(
+        fixture.disk.clone() as Arc<dyn BlockDevice>,
+        Some(CString::new("rnvpce=on,rtio=off").unwrap().as_c_str()),
+    )
+    .unwrap();
+    assert_eq!(reopened.free_blocks_count(), initial_free - 2);
+    drop(reopened);
+
+    let flushes = fixture.disk.flush_count();
+    assert_eq!(
+        fixture
+            .ext4
+            .writeback_native_metadata_batch_for_test(32)
+            .unwrap(),
+        2
+    );
+    assert_eq!(fixture.disk.flush_count() - flushes, 1);
+    let mut ssd_gdt = [0u8; BLOCK_SIZE];
+    fixture
+        .disk
+        .segment()
+        .read_bytes(BLOCK_SIZE, &mut ssd_gdt)
+        .unwrap();
+    assert_eq!(ssd_gdt, gdt_image);
+    let mut ssd_super = [0u8; BLOCK_SIZE];
+    fixture
+        .disk
+        .segment()
+        .read_bytes(0, &mut ssd_super)
+        .unwrap();
+    assert_eq!(ssd_super, super_image);
+}
+
 fn nv_route_mount_rejects_switching_persistent_latest_copy_mode() {
     crate::fs::rnvpc::init_for_ext4_tests();
     crate::time::clocks::init_for_ktest();

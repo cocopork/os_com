@@ -130,7 +130,7 @@ pub(super) struct RawBlockGroup64 {
 ///
 /// Block numbers are `Ext4Bid` (`u64`) so the `64BIT` high halves slot in later
 /// without widening; in Phase 2 they are the 32-bit low halves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BlockGroupDesc {
     block_bitmap_bid: Ext4Bid,
     inode_bitmap_bid: Ext4Bid,
@@ -945,12 +945,12 @@ impl BlockGroup {
     }
 
     pub(super) fn publish_native_group_descriptor(&self, fs_id: u64) -> Result<u64> {
-        let metadata = self.metadata.read();
         self.publish_native_block(
             fs_id,
             self.descriptor_block_bid(),
             NativeMetadataKind::GroupDescriptorTable,
             |block| {
+                let metadata = self.metadata.read();
                 metadata.desc.patch_into(block, self.desc_offset);
                 self.stamp_desc_csum_in_block(block, &metadata);
                 Ok(())
@@ -959,16 +959,13 @@ impl BlockGroup {
     }
 
     pub(super) fn publish_native_inode_allocation(&self, fs_id: u64) -> Result<()> {
-        let metadata = self.metadata.read();
-        let bitmap = metadata.inode_bitmap.as_bytes().to_vec();
-        let bitmap_bid = metadata.desc.inode_bitmap_bid();
-        drop(metadata);
+        let bitmap_bid = self.inode_bitmap_bid();
         self.publish_native_block(
             fs_id,
             bitmap_bid,
             NativeMetadataKind::InodeBitmap,
             |block| {
-                block.copy_from_slice(&bitmap);
+                block.copy_from_slice(self.metadata.read().inode_bitmap.as_bytes());
                 Ok(())
             },
         )?;
@@ -977,54 +974,78 @@ impl BlockGroup {
     }
 
     /// Publishes every dirty native allocation block to NVM without writing an
-    /// NVM-latest block directly to SSD. The group metadata write lock keeps
-    /// the snapshots and the dirty-bit clear in one serialization domain.
+    /// NVM-latest block directly to SSD.
+    ///
+    /// The native-block publication gate is acquired before each short group
+    /// metadata snapshot. Device reads and persistence happen after that group
+    /// lock is released. A dirty bit is cleared only when the cached bytes still
+    /// match the published snapshot; a concurrent mutation therefore remains
+    /// dirty for the next pass instead of being lost.
     pub(super) fn publish_native_dirty_metadata(&self, fs_id: u64) -> Result<()> {
-        let mut metadata = self.metadata.write();
-
-        if metadata.block_bitmap.is_dirty() {
-            let bitmap_bid = metadata.desc.block_bitmap_bid();
-            let bitmap = metadata.block_bitmap.as_bytes().to_vec();
+        if self.metadata.read().block_bitmap.is_dirty() {
+            let bitmap_bid = self.block_bitmap_bid();
+            let mut published = None;
             self.publish_native_block(
                 fs_id,
                 bitmap_bid,
                 NativeMetadataKind::BlockBitmap,
                 |block| {
+                    let bitmap = self.metadata.read().block_bitmap.as_bytes().to_vec();
                     block.copy_from_slice(&bitmap);
+                    published = Some(bitmap);
                     Ok(())
                 },
             )?;
-            metadata.block_bitmap.clear_dirty();
+            let published = published.expect("native bitmap patch records its snapshot");
+            let mut metadata = self.metadata.write();
+            if metadata.block_bitmap.as_bytes() == published.as_slice() {
+                metadata.block_bitmap.clear_dirty();
+            }
+            drop(metadata);
             self.allocation_gate.lock().set_native_bitmap_resident();
         }
 
-        if metadata.inode_bitmap.is_dirty() {
-            let bitmap_bid = metadata.desc.inode_bitmap_bid();
-            let bitmap = metadata.inode_bitmap.as_bytes().to_vec();
+        if self.metadata.read().inode_bitmap.is_dirty() {
+            let bitmap_bid = self.inode_bitmap_bid();
+            let mut published = None;
             self.publish_native_block(
                 fs_id,
                 bitmap_bid,
                 NativeMetadataKind::InodeBitmap,
                 |block| {
+                    let bitmap = self.metadata.read().inode_bitmap.as_bytes().to_vec();
                     block.copy_from_slice(&bitmap);
+                    published = Some(bitmap);
                     Ok(())
                 },
             )?;
-            metadata.inode_bitmap.clear_dirty();
+            let published = published.expect("native inode bitmap patch records its snapshot");
+            let mut metadata = self.metadata.write();
+            if metadata.inode_bitmap.as_bytes() == published.as_slice() {
+                metadata.inode_bitmap.clear_dirty();
+            }
         }
 
-        if metadata.desc.is_dirty() {
+        if self.metadata.read().desc.is_dirty() {
+            let mut published = None;
             self.publish_native_block(
                 fs_id,
                 self.descriptor_block_bid(),
                 NativeMetadataKind::GroupDescriptorTable,
                 |block| {
+                    let metadata = self.metadata.read();
+                    let desc = *metadata.desc;
                     metadata.desc.patch_into(block, self.desc_offset);
                     self.stamp_desc_csum_in_block(block, &metadata);
+                    published = Some(desc);
                     Ok(())
                 },
             )?;
-            metadata.desc.clear_dirty();
+            let published = published.expect("native GDT patch records its snapshot");
+            let mut metadata = self.metadata.write();
+            if *metadata.desc == published {
+                metadata.desc.clear_dirty();
+            }
         }
 
         Ok(())

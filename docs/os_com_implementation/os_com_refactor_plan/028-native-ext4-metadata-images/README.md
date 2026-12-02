@@ -1,6 +1,23 @@
 # 028：NVM 原生 EXT4 元数据镜像与独立最新副本控制层
 
-日期：2026-12-01。状态：Planned，设计已确认；本轮仅形成计划，不修改源码。
+日期：2026-12-01，2026-12-02 更新。状态：实施中；Task 1--5 主体及 Task 6 的共享块接入已完成，
+Task 7--10 尚未完成。
+
+## 0. 当前实施边界
+
+截至 2026-12-02，代码已经具备完整 4 KiB 原生镜像、独立 sidecar、物理块 publication gate、恢复扫描、
+generation 检查和通用批量写回。block bitmap、GDT、superblock、inode bitmap 与 inode-table 已接入该接口。
+本轮进一步完成：
+
+- mount 初始 superblock 读取按 sidecar 选择 SSD 或 NVM 原生镜像；
+- 两个 inode 共享同一 inode-table block 时，通过物理块 gate 合并相邻槽位更新；
+- 多个 block group 共享同一 GDT block 时，保留各 descriptor 的更新；
+- metadata batch 先提交所有 4 KiB BIO，再等待并整批执行一次设备 flush；
+- group metadata 只在锁内生成短时快照，设备读取和 NVM 持久化均移到 group 锁外；仅当缓存仍匹配已发布
+  快照时清除 dirty 标志。
+
+仍未完成的部分包括 native extent resolver、自定义 inode/extent graph 的替换、目录与命名空间操作、旧格式
+删除、完整 crash-boundary 注入和元数据容量水位策略。因此当前结果不能视为 028 全部完成。
 
 ## 1. 问题
 

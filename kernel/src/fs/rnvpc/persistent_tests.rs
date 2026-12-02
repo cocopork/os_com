@@ -367,6 +367,34 @@ fn native_metadata_recovery_and_stale_handoff_keep_new_nvm_image() {
 }
 
 #[ktest]
+fn native_metadata_recovery_preserves_disjoint_updates_to_one_shared_block() {
+    let (image, config, pool) = restartable_pool();
+    let key = NativeMetadataKey::new(44, 321);
+    let baseline = [0u8; PAGE_SIZE];
+    for (offset, value) in [(256usize, 0xa5), (768usize, 0x5a)] {
+        let mut mutation = pool
+            .acquire_native_metadata(
+                key.fs_id(),
+                key.native_block(),
+                NativeMetadataKind::InodeTable,
+                &baseline,
+            )
+            .unwrap();
+        mutation.bytes_mut()[offset] = value;
+        let checksum = mutation.image_checksum();
+        pool.publish_native_mutation(mutation, checksum).unwrap();
+    }
+
+    drop(pool);
+    image.simulate_crash();
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    let mut bytes = [0u8; PAGE_SIZE];
+    recovered.read_native_metadata(key, &mut bytes).unwrap();
+    assert_eq!(bytes[256], 0xa5);
+    assert_eq!(bytes[768], 0x5a);
+}
+
+#[ktest]
 fn native_metadata_writeback_candidates_skip_allocation_bitmap() {
     let pool = pool();
     let fs_id = 43;

@@ -599,6 +599,11 @@ impl Ext4 {
         Ok(completed)
     }
 
+    #[cfg(ktest)]
+    pub(super) fn writeback_native_metadata_batch_for_test(&self, limit: usize) -> Result<usize> {
+        self.writeback_native_metadata_batch(limit)
+    }
+
     pub(super) fn wake_nv_capacity_waiters(&self) {
         if let Some(pool) = rnvpc::pool() {
             pool.wake_data_capacity_waiters();

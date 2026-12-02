@@ -154,6 +154,14 @@ Run: `make ktest KTEST_FILTER=rnvpc::persistent_tests`
 
 ### Task 6: Cover shared GDT, superblock, inode bitmap and inode-table blocks
 
+**2026-12-02 implementation note:** Resolver-backed paths now cover mount-time superblock selection,
+GDT/block/inode bitmap restoration, and inode-table reads and mutations. Shared inode-table and shared
+GDT/superblock ktests plus a device-level multi-block/one-flush check have been added. Group metadata
+publication now snapshots under the group lock and performs device/NVM I/O after releasing it. The
+new shared-block tests and the affected recovery, candidate-selection, and sync-publication regressions
+pass under KVM. Keep the checklist open because the remaining Task 6 crash boundaries and Tasks 7--10
+are not implemented yet.
+
 **Files:**
 - Modify: `kernel/src/fs/fs_impls/ext4/block_group.rs`
 - Modify: `kernel/src/fs/fs_impls/ext4/fs.rs`
