@@ -1674,10 +1674,7 @@ fn nv_route_rnvpc_failed_allocation_flush_does_not_append_wal() {
 
 #[ktest]
 fn rnvpce_shared_inode_table_updates_survive_native_batch_writeback() {
-    use crate::fs::{
-        fs_impls::ext4::inode::RawInode,
-        rnvpc::native_metadata::{NativeMetadataKey, NativeMetadataLatestCopyState},
-    };
+    use crate::fs::{fs_impls::ext4::inode::RawInode, rnvpc::native_metadata::NativeMetadataKey};
 
     crate::fs::rnvpc::init_for_ext4_tests();
     crate::time::clocks::init_for_ktest();
@@ -1743,13 +1740,10 @@ fn rnvpce_shared_inode_table_updates_survive_native_batch_writeback() {
         .read_bytes(inode_table_block * BLOCK_SIZE, &mut ssd_image)
         .unwrap();
     assert_eq!(ssd_image, nvm_image);
-    assert_eq!(
-        pool.native_metadata_latest_record(key)
+    assert!(
+        pool.native_metadata_residency_record(key)
             .unwrap()
-            .unwrap()
-            .state()
-            .unwrap(),
-        NativeMetadataLatestCopyState::LatestOnSsd
+            .is_none()
     );
 }
 

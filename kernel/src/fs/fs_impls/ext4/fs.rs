@@ -33,9 +33,7 @@ use crate::{
         rnvpc::{
             allocation_metadata::AllocationRangePersistFailure,
             mode::{RnvpcMode, RnvpcModeConfig, parse_onoff},
-            native_metadata::{
-                NativeMetadataKey, NativeMetadataKind, NativeMetadataLatestCopyState,
-            },
+            native_metadata::{NativeMetadataKey, NativeMetadataKind},
         },
         vfs::file_system::FsEventSubscriberStats,
     },
@@ -380,13 +378,11 @@ impl Ext4 {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         for block_group in &self.block_groups {
             let gdt_block = block_group.descriptor_block_bid();
-            if let Some(sidecar) = pool.native_metadata_latest_record(NativeMetadataKey::new(
-                self.rnvpc_fs_id,
-                gdt_block,
-            ))? && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
-            {
-                if sidecar.kind()? != NativeMetadataKind::GroupDescriptorTable {
-                    return_errno_with_message!(Errno::EUCLEAN, "GDT sidecar has wrong kind");
+            if let Some(residency) = pool.native_metadata_residency_record(
+                NativeMetadataKey::new(self.rnvpc_fs_id, gdt_block),
+            )? {
+                if residency.kind()? != NativeMetadataKind::GroupDescriptorTable {
+                    return_errno_with_message!(Errno::EUCLEAN, "GDT residency has wrong kind");
                 }
                 let mut image = [0u8; PAGE_SIZE];
                 let _ = pool.read_native_metadata(
@@ -398,21 +394,19 @@ impl Ext4 {
 
             let native_block = block_group.block_bitmap_bid();
             let key = NativeMetadataKey::new(self.rnvpc_fs_id, native_block);
-            if let Some(sidecar) = pool.native_metadata_latest_record(key)?
-                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
-            {
+            if let Some(residency) = pool.native_metadata_residency_record(key)? {
                 let mut bitmap = [0u8; PAGE_SIZE];
                 let _ = pool.read_native_metadata(key, &mut bitmap)?;
                 let free_blocks = bitmap.iter().map(|byte| byte.count_zeros()).sum();
                 let image = crate::fs::rnvpc::allocation_metadata::AllocationGroupImage::new(
-                    sidecar.header().generation(),
+                    residency.header().generation(),
                     bitmap,
                     free_blocks,
                 )?;
-                if sidecar.kind()? != NativeMetadataKind::BlockBitmap {
+                if residency.kind()? != NativeMetadataKind::BlockBitmap {
                     return_errno_with_message!(
                         Errno::EUCLEAN,
-                        "allocation sidecar is not a bitmap"
+                        "allocation residency is not a bitmap"
                     );
                 }
                 block_group.install_latest_allocation_image(&image)?;
@@ -421,13 +415,11 @@ impl Ext4 {
 
             let inode_bitmap_block = block_group.inode_bitmap_bid();
             let inode_key = NativeMetadataKey::new(self.rnvpc_fs_id, inode_bitmap_block);
-            if let Some(sidecar) = pool.native_metadata_latest_record(inode_key)?
-                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
-            {
-                if sidecar.kind()? != NativeMetadataKind::InodeBitmap {
+            if let Some(residency) = pool.native_metadata_residency_record(inode_key)? {
+                if residency.kind()? != NativeMetadataKind::InodeBitmap {
                     return_errno_with_message!(
                         Errno::EUCLEAN,
-                        "inode bitmap sidecar has wrong kind"
+                        "inode bitmap residency has wrong kind"
                     );
                 }
                 let mut image = [0u8; PAGE_SIZE];
@@ -461,15 +453,12 @@ impl Ext4 {
                 continue;
             }
             let key = NativeMetadataKey::new(self.rnvpc_fs_id, block_group.block_bitmap_bid());
-            let Some(sidecar) = pool.native_metadata_latest_record(key)? else {
+            let Some(residency) = pool.native_metadata_residency_record(key)? else {
                 continue;
             };
-            if sidecar.state()? == NativeMetadataLatestCopyState::LatestOnSsd {
-                continue;
-            }
             resident.push((
                 u32::try_from(group).map_err(|_| Error::new(Errno::EOVERFLOW))?,
-                sidecar.header().generation(),
+                residency.header().generation(),
                 block_group.free_blocks_count(),
             ));
         }
@@ -488,11 +477,12 @@ impl Ext4 {
         {
             let fs_id = u64::from_le_bytes(raw_super_block.uuid[..8].try_into().unwrap());
             let key = NativeMetadataKey::new(fs_id, 0);
-            if let Some(sidecar) = pool.native_metadata_latest_record(key)?
-                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
-            {
-                if sidecar.kind()? != NativeMetadataKind::Superblock {
-                    return_errno_with_message!(Errno::EUCLEAN, "superblock sidecar has wrong kind");
+            if let Some(residency) = pool.native_metadata_residency_record(key)? {
+                if residency.kind()? != NativeMetadataKind::Superblock {
+                    return_errno_with_message!(
+                        Errno::EUCLEAN,
+                        "superblock residency has wrong kind"
+                    );
                 }
                 let mut image = [0u8; PAGE_SIZE];
                 let _ = pool.read_native_metadata(key, &mut image)?;
@@ -840,11 +830,10 @@ impl Ext4 {
         }
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         let key = NativeMetadataKey::new(self.rnvpc_fs_id, native_block);
-        let Some(sidecar) = pool.native_metadata_latest_record(key)? else {
+        let Some(residency) = pool.native_metadata_residency_record(key)? else {
             return Ok(None);
         };
-        if sidecar.kind()? != kind || sidecar.state()? == NativeMetadataLatestCopyState::LatestOnSsd
-        {
+        if residency.kind()? != kind {
             return Ok(None);
         }
         let mut block = [0u8; BLOCK_SIZE];
@@ -2894,7 +2883,7 @@ impl Ext4 {
         drop(state);
 
         let native_key = NativeMetadataKey::new(self.rnvpc_fs_id, block_group.block_bitmap_bid());
-        let writeback = match pool.begin_native_handoff(native_key) {
+        let writeback = match pool.capture_native_metadata_writeback(native_key) {
             Ok(writeback) if writeback.generation() == generation => writeback,
             Ok(_) => {
                 block_group.lock_allocation().abort(writeback_generation);
@@ -2938,7 +2927,7 @@ impl Ext4 {
             self.request_allocation_writeback();
             return_errno_with_message!(Errno::ESTALE, "allocation changed during writeback");
         }
-        if let Err(error) = pool.finish_native_handoff(native_key, generation) {
+        if let Err(error) = pool.remove_native_metadata_residency(native_key, generation) {
             state.abort(writeback_generation);
             return Err(error);
         }

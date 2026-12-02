@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Native EXT4 metadata images and their independent latest-copy selectors.
+//! Native EXT4 metadata images and their NVM-residency records.
 
 use ostd::sync::WaitQueue;
 
@@ -16,23 +16,23 @@ use crate::prelude::*;
 
 /// Descriptor namespace used for raw native images.
 pub(super) const NATIVE_IMAGE_OBJECT_INODE: u64 = u64::MAX - 2;
-/// Descriptor namespace used for native-block latest-copy sidecars.
-pub(super) const NATIVE_SIDECAR_LOGICAL_INDEX: u64 = u64::MAX - 2;
+/// Descriptor namespace used for native-block residency records.
+pub(super) const NATIVE_RESIDENCY_LOGICAL_INDEX: u64 = u64::MAX - 2;
 
 pub(super) const fn native_image_object_key(fs_id: u64, slot: u64) -> PageKey {
     PageKey::new(fs_id, NATIVE_IMAGE_OBJECT_INODE, slot)
 }
 
-pub(super) const fn native_sidecar_object_key(key: NativeMetadataKey) -> PageKey {
-    PageKey::new(key.fs_id, key.native_block, NATIVE_SIDECAR_LOGICAL_INDEX)
+pub(super) const fn native_residency_object_key(key: NativeMetadataKey) -> PageKey {
+    PageKey::new(key.fs_id, key.native_block, NATIVE_RESIDENCY_LOGICAL_INDEX)
 }
 
 pub(super) const fn is_native_image_object_key(key: PageKey) -> bool {
     key.inode == NATIVE_IMAGE_OBJECT_INODE
 }
 
-pub(super) const fn is_native_sidecar_object_key(key: PageKey) -> bool {
-    key.page_index == NATIVE_SIDECAR_LOGICAL_INDEX
+pub(super) const fn is_native_residency_object_key(key: PageKey) -> bool {
+    key.page_index == NATIVE_RESIDENCY_LOGICAL_INDEX
 }
 
 /// Identifies one native EXT4 metadata block independently of its current medium.
@@ -91,31 +91,6 @@ impl NativeMetadataKind {
     }
 }
 
-/// Selects which medium contains the latest recoverable native block.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u16)]
-pub(crate) enum NativeMetadataLatestCopyState {
-    LatestOnSsd = 1,
-    LatestOnNvm = 2,
-    NvmWriteback = 3,
-}
-
-impl NativeMetadataLatestCopyState {
-    fn from_u16(value: u16) -> Result<Self> {
-        match value {
-            1 => Ok(Self::LatestOnSsd),
-            2 => Ok(Self::LatestOnNvm),
-            3 => Ok(Self::NvmWriteback),
-            _ => {
-                return_errno_with_message!(
-                    Errno::EINVAL,
-                    "invalid native metadata latest-copy state"
-                )
-            }
-        }
-    }
-}
-
 /// One byte-identical EXT4 metadata block without an embedded rNVPC header.
 #[repr(transparent)]
 pub(crate) struct NativeMetadataImage {
@@ -145,90 +120,33 @@ impl NativeMetadataImage {
 
 const _: () = assert!(size_of::<NativeMetadataImage>() == PAGE_SIZE);
 
-/// Persistent sidecar selecting the latest copy of one native EXT4 block.
+/// Persistent record that exists exactly while one native EXT4 block is NVM-resident.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(crate) struct NativeMetadataLatestCopyRecord {
+pub(crate) struct NativeMetadataResidencyRecord {
     header: PersistentMetadataHeader,
     native_block: u64,
     metadata_kind: u16,
-    latest_copy_state: u16,
+    reserved_state: u16,
     reserved_align: u32,
     image_ref: PersistentObjectRef,
     image_checksum: u32,
     reserved0: u32,
-    ssd_durable_generation: u64,
+    reserved_generation: u64,
     reserved: [u8; 32],
 }
 
-impl NativeMetadataLatestCopyRecord {
-    pub(crate) fn latest_on_nvm(
+impl NativeMetadataResidencyRecord {
+    pub(crate) fn resident(
         key: NativeMetadataKey,
         kind: NativeMetadataKind,
         generation: u64,
         image_ref: PersistentObjectRef,
         image_checksum: u32,
-        ssd_durable_generation: u64,
-    ) -> Result<Self> {
-        Self::new(
-            key,
-            kind,
-            generation,
-            NativeMetadataLatestCopyState::LatestOnNvm,
-            image_ref,
-            image_checksum,
-            ssd_durable_generation,
-        )
-    }
-
-    pub(crate) fn nvm_writeback(
-        key: NativeMetadataKey,
-        kind: NativeMetadataKind,
-        generation: u64,
-        image_ref: PersistentObjectRef,
-        image_checksum: u32,
-        ssd_durable_generation: u64,
-    ) -> Result<Self> {
-        Self::new(
-            key,
-            kind,
-            generation,
-            NativeMetadataLatestCopyState::NvmWriteback,
-            image_ref,
-            image_checksum,
-            ssd_durable_generation,
-        )
-    }
-
-    pub(crate) fn latest_on_ssd(
-        key: NativeMetadataKey,
-        kind: NativeMetadataKind,
-        generation: u64,
-    ) -> Result<Self> {
-        Self::new(
-            key,
-            kind,
-            generation,
-            NativeMetadataLatestCopyState::LatestOnSsd,
-            PersistentObjectRef::NONE,
-            0,
-            generation,
-        )
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn new(
-        key: NativeMetadataKey,
-        kind: NativeMetadataKind,
-        generation: u64,
-        state: NativeMetadataLatestCopyState,
-        image_ref: PersistentObjectRef,
-        image_checksum: u32,
-        ssd_durable_generation: u64,
     ) -> Result<Self> {
         let record = Self {
             header: PersistentMetadataHeader::new(
-                PersistentMetadataKind::NativeMetadataLatestCopy,
+                PersistentMetadataKind::NativeMetadataResidency,
                 size_of::<Self>() - size_of::<PersistentMetadataHeader>(),
                 key.fs_id,
                 key.native_block,
@@ -236,12 +154,12 @@ impl NativeMetadataLatestCopyRecord {
             )?,
             native_block: key.native_block,
             metadata_kind: kind as u16,
-            latest_copy_state: state as u16,
+            reserved_state: 0,
             reserved_align: 0,
             image_ref,
             image_checksum,
             reserved0: 0,
-            ssd_durable_generation,
+            reserved_generation: 0,
             reserved: [0; 32],
         };
         record.validate()?;
@@ -250,7 +168,7 @@ impl NativeMetadataLatestCopyRecord {
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() != size_of::<Self>() {
-            return_errno_with_message!(Errno::EINVAL, "invalid native metadata sidecar size");
+            return_errno_with_message!(Errno::EINVAL, "invalid native metadata residency size");
         }
         let record = Self::from_bytes(bytes);
         record.validate()?;
@@ -259,38 +177,23 @@ impl NativeMetadataLatestCopyRecord {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.header.validate(
-            PersistentMetadataKind::NativeMetadataLatestCopy,
+            PersistentMetadataKind::NativeMetadataResidency,
             size_of::<Self>() - size_of::<PersistentMetadataHeader>(),
         )?;
         self.image_ref.validate()?;
-        let state = self.state()?;
-        if self.header.generation() == 0
-            || self.header.inode() != self.native_block
-            || self.ssd_durable_generation > self.header.generation()
-        {
+        if self.header.generation() == 0 || self.header.inode() != self.native_block {
             return_errno_with_message!(Errno::EINVAL, "invalid native metadata generation");
         }
-        match state {
-            NativeMetadataLatestCopyState::LatestOnSsd => {
-                if !self.image_ref.is_none()
-                    || self.image_checksum != 0
-                    || self.ssd_durable_generation != self.header.generation()
-                {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "SSD-latest native metadata retains an NVM image"
-                    );
-                }
-            }
-            NativeMetadataLatestCopyState::LatestOnNvm
-            | NativeMetadataLatestCopyState::NvmWriteback => {
-                if self.image_ref.is_none() {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "NVM-latest native metadata has no image"
-                    );
-                }
-            }
+        if self.image_ref.is_none() {
+            return_errno_with_message!(Errno::EUCLEAN, "NVM residency has no native image");
+        }
+        if self.reserved_state != 0
+            || self.reserved_align != 0
+            || self.reserved0 != 0
+            || self.reserved_generation != 0
+            || self.reserved != [0; 32]
+        {
+            return_errno_with_message!(Errno::EUCLEAN, "native residency reserved fields are set");
         }
         self.kind()?;
         Ok(())
@@ -308,10 +211,6 @@ impl NativeMetadataLatestCopyRecord {
         NativeMetadataKind::from_u16(self.metadata_kind)
     }
 
-    pub(crate) fn state(&self) -> Result<NativeMetadataLatestCopyState> {
-        NativeMetadataLatestCopyState::from_u16(self.latest_copy_state)
-    }
-
     pub(crate) const fn image_ref(&self) -> PersistentObjectRef {
         self.image_ref
     }
@@ -319,13 +218,9 @@ impl NativeMetadataLatestCopyRecord {
     pub(crate) const fn image_checksum(&self) -> u32 {
         self.image_checksum
     }
-
-    pub(crate) const fn ssd_durable_generation(&self) -> u64 {
-        self.ssd_durable_generation
-    }
 }
 
-impl PersistentMetadataRecord for NativeMetadataLatestCopyRecord {
+impl PersistentMetadataRecord for NativeMetadataResidencyRecord {
     fn metadata_header(&self) -> &PersistentMetadataHeader {
         self.header()
     }
@@ -339,7 +234,7 @@ impl PersistentMetadataRecord for NativeMetadataLatestCopyRecord {
     }
 }
 
-impl LatestCopyRecord for NativeMetadataLatestCopyRecord {}
+impl LatestCopyRecord for NativeMetadataResidencyRecord {}
 
 pub(crate) fn native_metadata_checksum(bytes: &[u8]) -> u32 {
     let mut hash = 0x811c_9dc5u32;
@@ -352,11 +247,11 @@ pub(crate) fn native_metadata_checksum(bytes: &[u8]) -> u32 {
 
 #[derive(Default)]
 struct NativeMetadataDirectoryState {
-    latest: BTreeMap<NativeMetadataKey, PersistentObjectRef>,
+    resident: BTreeMap<NativeMetadataKey, PersistentObjectRef>,
     mutating: BTreeSet<NativeMetadataKey>,
 }
 
-/// DRAM acceleration for persistent sidecars and per-native-block publication gates.
+/// DRAM acceleration for residency records and per-native-block publication gates.
 pub(super) struct NativeMetadataDirectory {
     state: Mutex<NativeMetadataDirectoryState>,
     waiters: WaitQueue,
@@ -370,22 +265,31 @@ impl NativeMetadataDirectory {
         }
     }
 
-    fn latest(&self, key: NativeMetadataKey) -> Option<PersistentObjectRef> {
-        self.state.lock().latest.get(&key).copied()
+    fn resident(&self, key: NativeMetadataKey) -> Option<PersistentObjectRef> {
+        self.state.lock().resident.get(&key).copied()
     }
 
     fn install(&self, key: NativeMetadataKey, reference: PersistentObjectRef) {
-        self.state.lock().latest.insert(key, reference);
+        self.state.lock().resident.insert(key, reference);
     }
 
-    fn replace_all(&self, latest: BTreeMap<NativeMetadataKey, PersistentObjectRef>) {
-        self.state.lock().latest = latest;
+    fn remove_if_current(&self, key: NativeMetadataKey, reference: PersistentObjectRef) -> bool {
+        let mut state = self.state.lock();
+        if state.resident.get(&key).copied() != Some(reference) {
+            return false;
+        }
+        state.resident.remove(&key);
+        true
+    }
+
+    fn replace_all(&self, resident: BTreeMap<NativeMetadataKey, PersistentObjectRef>) {
+        self.state.lock().resident = resident;
     }
 
     fn keys_for_fs(&self, fs_id: u64) -> Vec<NativeMetadataKey> {
         self.state
             .lock()
-            .latest
+            .resident
             .keys()
             .copied()
             .filter(|key| key.fs_id() == fs_id)
@@ -421,10 +325,9 @@ pub(crate) struct NativeMetadataGuard {
     pool: Arc<Rnvpc>,
     key: NativeMetadataKey,
     kind: NativeMetadataKind,
-    current_sidecar: Option<PersistentObjectRef>,
+    current_residency: Option<PersistentObjectRef>,
     current_image: Option<PersistentObjectRef>,
     generation: u64,
-    ssd_durable_generation: u64,
     image: NativeMetadataImage,
 }
 
@@ -494,24 +397,22 @@ impl Rnvpc {
             if candidates.len() == limit {
                 break;
             }
-            let Some(sidecar) = self.native_metadata_latest_record(key)? else {
+            let Some(residency) = self.native_metadata_residency_record(key)? else {
                 continue;
             };
-            if sidecar.kind()? != NativeMetadataKind::BlockBitmap
-                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
-            {
+            if residency.kind()? != NativeMetadataKind::BlockBitmap {
                 candidates.push(key);
             }
         }
         Ok(candidates)
     }
 
-    pub(crate) fn native_metadata_latest_record(
+    pub(crate) fn native_metadata_residency_record(
         self: &Arc<Self>,
         key: NativeMetadataKey,
-    ) -> Result<Option<NativeMetadataLatestCopyRecord>> {
+    ) -> Result<Option<NativeMetadataResidencyRecord>> {
         self.native_metadata
-            .latest(key)
+            .resident(key)
             .map(|reference| self.read_latest_metadata(reference))
             .transpose()
     }
@@ -521,18 +422,15 @@ impl Rnvpc {
         self: &Arc<Self>,
         key: NativeMetadataKey,
     ) -> Result<Option<PersistentObjectRef>> {
-        let Some(sidecar_ref) = self.native_metadata.latest(key) else {
+        let Some(residency_ref) = self.native_metadata.resident(key) else {
             return Ok(None);
         };
-        let sidecar = self.read_latest_metadata::<NativeMetadataLatestCopyRecord>(sidecar_ref)?;
-        if sidecar.key() != key {
+        let residency =
+            self.read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)?;
+        if residency.key() != key {
             return_errno_with_message!(Errno::EUCLEAN, "native metadata index key mismatch");
         }
-        match sidecar.state()? {
-            NativeMetadataLatestCopyState::LatestOnSsd => Ok(None),
-            NativeMetadataLatestCopyState::LatestOnNvm
-            | NativeMetadataLatestCopyState::NvmWriteback => Ok(Some(sidecar.image_ref())),
-        }
+        Ok(Some(residency.image_ref()))
     }
 
     /// Resolves a native block and copies NVM-resident bytes into `dst`.
@@ -548,49 +446,41 @@ impl Rnvpc {
             );
         }
         loop {
-            let Some(sidecar_ref) = self.native_metadata.latest(key) else {
+            let Some(residency_ref) = self.native_metadata.resident(key) else {
                 return Ok(NativeMetadataSource::Ssd {
                     native_block: key.native_block(),
                 });
             };
-            let sidecar = self
-                .read_latest_metadata::<NativeMetadataLatestCopyRecord>(sidecar_ref)
+            let residency = self
+                .read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)
                 .map_err(|error| {
-                    if self.native_metadata.latest(key) != Some(sidecar_ref) {
+                    if self.native_metadata.resident(key) != Some(residency_ref) {
                         Error::new(Errno::ESTALE)
                     } else {
                         error
                     }
                 });
-            let sidecar = match sidecar {
-                Ok(sidecar) => sidecar,
+            let residency = match residency {
+                Ok(residency) => residency,
                 Err(error) if error.error() == Errno::ESTALE => continue,
                 Err(error) => return Err(error),
             };
-            if sidecar.key() != key {
+            if residency.key() != key {
                 return_errno_with_message!(Errno::EUCLEAN, "native metadata index key mismatch");
             }
-            if sidecar.state()? == NativeMetadataLatestCopyState::LatestOnSsd {
-                if self.native_metadata.latest(key) == Some(sidecar_ref) {
-                    return Ok(NativeMetadataSource::Ssd {
-                        native_block: key.native_block(),
-                    });
-                }
-                continue;
-            }
-            let image_ref = sidecar.image_ref();
+            let image_ref = residency.image_ref();
             let image = match self.read_native_metadata_image(image_ref) {
                 Ok(image) => image,
-                Err(_) if self.native_metadata.latest(key) != Some(sidecar_ref) => continue,
+                Err(_) if self.native_metadata.resident(key) != Some(residency_ref) => continue,
                 Err(_) => return_errno!(Errno::EUCLEAN),
             };
-            if image.checksum() != sidecar.image_checksum() {
+            if image.checksum() != residency.image_checksum() {
                 return_errno_with_message!(
                     Errno::EUCLEAN,
                     "native metadata image checksum mismatch"
                 );
             }
-            if self.native_metadata.latest(key) != Some(sidecar_ref) {
+            if self.native_metadata.resident(key) != Some(residency_ref) {
                 continue;
             }
             dst.copy_from_slice(image.bytes());
@@ -610,50 +500,41 @@ impl Rnvpc {
         let fallback = NativeMetadataImage::from_bytes(ssd_bytes)?;
         self.native_metadata.acquire(key);
         let acquired = (|| {
-            let Some(sidecar_ref) = self.native_metadata.latest(key) else {
+            let Some(residency_ref) = self.native_metadata.resident(key) else {
                 return Ok(NativeMetadataGuard {
                     pool: self.clone(),
                     key,
                     kind,
-                    current_sidecar: None,
+                    current_residency: None,
                     current_image: None,
                     generation: 0,
-                    ssd_durable_generation: 0,
                     image: fallback,
                 });
             };
-            let sidecar =
-                self.read_latest_metadata::<NativeMetadataLatestCopyRecord>(sidecar_ref)?;
-            if sidecar.key() != key || sidecar.kind()? != kind {
+            let residency =
+                self.read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)?;
+            if residency.key() != key || residency.kind()? != kind {
                 return_errno_with_message!(
                     Errno::EUCLEAN,
-                    "native metadata sidecar identity mismatch"
+                    "native metadata residency identity mismatch"
                 );
             }
-            let (image, current_image) = match sidecar.state()? {
-                NativeMetadataLatestCopyState::LatestOnSsd => (fallback, None),
-                NativeMetadataLatestCopyState::LatestOnNvm
-                | NativeMetadataLatestCopyState::NvmWriteback => {
-                    let image = self
-                        .read_native_metadata_image(sidecar.image_ref())
-                        .map_err(|_| Error::new(Errno::EUCLEAN))?;
-                    if image.checksum() != sidecar.image_checksum() {
-                        return_errno_with_message!(
-                            Errno::EUCLEAN,
-                            "native metadata image checksum mismatch"
-                        );
-                    }
-                    (image, Some(sidecar.image_ref()))
-                }
-            };
+            let image = self
+                .read_native_metadata_image(residency.image_ref())
+                .map_err(|_| Error::new(Errno::EUCLEAN))?;
+            if image.checksum() != residency.image_checksum() {
+                return_errno_with_message!(
+                    Errno::EUCLEAN,
+                    "native metadata image checksum mismatch"
+                );
+            }
             Ok(NativeMetadataGuard {
                 pool: self.clone(),
                 key,
                 kind,
-                current_sidecar: Some(sidecar_ref),
-                current_image,
-                generation: sidecar.header().generation(),
-                ssd_durable_generation: sidecar.ssd_durable_generation(),
+                current_residency: Some(residency_ref),
+                current_image: Some(residency.image_ref()),
+                generation: residency.header().generation(),
                 image,
             })
         })();
@@ -663,7 +544,7 @@ impl Rnvpc {
         acquired
     }
 
-    /// Persists a private image and atomically publishes it through the sidecar.
+    /// Persists a private image and atomically publishes its residency record.
     pub(crate) fn publish_native_mutation(
         self: &Arc<Self>,
         guard: NativeMetadataGuard,
@@ -677,81 +558,70 @@ impl Rnvpc {
             .checked_add(1)
             .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
         let image_ref = self.persist_native_metadata_image(guard.key, &guard.image, None)?;
-        let record = NativeMetadataLatestCopyRecord::latest_on_nvm(
+        let record = NativeMetadataResidencyRecord::resident(
             guard.key,
             guard.kind,
             generation,
             image_ref,
             image_checksum,
-            guard.ssd_durable_generation,
         )?;
-        let sidecar_ref = match guard.current_sidecar {
+        let residency_ref = match guard.current_residency {
             Some(current) => self.replace_latest_metadata(current, &record, None),
             None => {
-                self.persist_latest_metadata(native_sidecar_object_key(guard.key), &record, None)
+                self.persist_latest_metadata(native_residency_object_key(guard.key), &record, None)
             }
         };
-        let sidecar_ref = match sidecar_ref {
+        let residency_ref = match residency_ref {
             Ok(reference) => reference,
             Err(error) => return Err(error),
         };
-        self.native_metadata.install(guard.key, sidecar_ref);
+        self.native_metadata.install(guard.key, residency_ref);
         // Publication has committed at this point. Retirement is opportunistic:
         // a concurrent resolver may still pin the previous generation, and a
         // failed retirement must not turn a committed mutation into an error.
-        // Recovery traces the selected sidecars and reclaims any leftovers.
+        // Recovery traces selected residency records and reclaims leftovers.
         if let Some(old_image) = guard.current_image {
             let _ = self.reclaim_committed_metadata(old_image);
         }
-        if let Some(old_sidecar) = guard.current_sidecar {
-            let _ = self.reclaim_committed_metadata(old_sidecar);
+        if let Some(old_residency) = guard.current_residency {
+            let _ = self.reclaim_committed_metadata(old_residency);
         }
         Ok(generation)
     }
 
-    /// Marks a native NVM image as being written to its final SSD block.
-    pub(crate) fn begin_native_handoff(
+    /// Captures an immutable DRAM snapshot for asynchronous SSD writeback.
+    ///
+    /// Capturing does not change persistent state: the residency record remains
+    /// the latest-copy selector until the SSD write is durable and removal wins
+    /// the generation check.
+    pub(crate) fn capture_native_metadata_writeback(
         self: &Arc<Self>,
         key: NativeMetadataKey,
     ) -> Result<NativeMetadataWriteback> {
         self.native_metadata.acquire(key);
         let result = (|| {
-            let sidecar_ref = self
+            let residency_ref = self
                 .native_metadata
-                .latest(key)
+                .resident(key)
                 .ok_or_else(|| Error::new(Errno::ENOENT))?;
-            let sidecar =
-                self.read_latest_metadata::<NativeMetadataLatestCopyRecord>(sidecar_ref)?;
-            let state = sidecar.state()?;
-            if state == NativeMetadataLatestCopyState::LatestOnSsd {
-                return_errno_with_message!(Errno::ESTALE, "native metadata is already SSD-latest");
+            let residency =
+                self.read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)?;
+            if residency.key() != key {
+                return_errno_with_message!(Errno::EUCLEAN, "native residency key mismatch");
             }
             let image = self
-                .read_native_metadata_image(sidecar.image_ref())
+                .read_native_metadata_image(residency.image_ref())
                 .map_err(|_| Error::new(Errno::EUCLEAN))?;
-            if image.checksum() != sidecar.image_checksum() {
+            if image.checksum() != residency.image_checksum() {
                 return_errno_with_message!(
                     Errno::EUCLEAN,
                     "native metadata image checksum mismatch"
                 );
             }
-            if state == NativeMetadataLatestCopyState::LatestOnNvm {
-                let writeback = NativeMetadataLatestCopyRecord::nvm_writeback(
-                    key,
-                    sidecar.kind()?,
-                    sidecar.header().generation(),
-                    sidecar.image_ref(),
-                    sidecar.image_checksum(),
-                    sidecar.ssd_durable_generation(),
-                )?;
-                let replacement = self.replace_latest_metadata(sidecar_ref, &writeback, None)?;
-                self.native_metadata.install(key, replacement);
-                let _ = self.reclaim_committed_metadata(sidecar_ref);
-            }
             Ok(NativeMetadataWriteback {
                 key,
-                generation: sidecar.header().generation(),
-                image_ref: sidecar.image_ref(),
+                generation: residency.header().generation(),
+                image_ref: residency.image_ref(),
                 bytes: image,
             })
         })();
@@ -759,31 +629,31 @@ impl Rnvpc {
         result
     }
 
-    /// Publishes SSD as latest only if the completed generation is still current.
-    pub(crate) fn finish_native_handoff(
+    /// Removes NVM residency only if SSD contains the current generation.
+    pub(crate) fn remove_native_metadata_residency(
         self: &Arc<Self>,
         key: NativeMetadataKey,
         generation: u64,
     ) -> Result<()> {
         self.native_metadata.acquire(key);
         let result = (|| {
-            let sidecar_ref = self
+            let residency_ref = self
                 .native_metadata
-                .latest(key)
+                .resident(key)
                 .ok_or_else(|| Error::new(Errno::ESTALE))?;
-            let sidecar =
-                self.read_latest_metadata::<NativeMetadataLatestCopyRecord>(sidecar_ref)?;
-            if sidecar.header().generation() != generation
-                || sidecar.state()? != NativeMetadataLatestCopyState::NvmWriteback
-            {
+            let residency =
+                self.read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)?;
+            if residency.key() != key || residency.header().generation() != generation {
                 return_errno_with_message!(Errno::ESTALE, "native metadata generation changed");
             }
-            let clean =
-                NativeMetadataLatestCopyRecord::latest_on_ssd(key, sidecar.kind()?, generation)?;
-            let replacement = self.replace_latest_metadata(sidecar_ref, &clean, None)?;
-            self.native_metadata.install(key, replacement);
-            let _ = self.reclaim_committed_metadata(sidecar.image_ref());
-            let _ = self.reclaim_committed_metadata(sidecar_ref);
+            // Removing the persistent selector is the commit point: its absence
+            // means SSD is latest. A crash before this point retains the NVM
+            // image; a crash after it may only leak an unreferenced image.
+            self.reclaim_committed_metadata(residency_ref)?;
+            if !self.native_metadata.remove_if_current(key, residency_ref) {
+                return_errno_with_message!(Errno::ESTALE, "native residency changed");
+            }
+            let _ = self.reclaim_committed_metadata(residency.image_ref());
             Ok(())
         })();
         self.native_metadata.release(key);
@@ -792,53 +662,51 @@ impl Rnvpc {
 
     /// Rebuilds the native-block resolver and reclaims unreferenced raw images.
     pub(super) fn recover_native_metadata(self: &Arc<Self>) -> Result<()> {
-        let mut latest = BTreeMap::new();
+        let mut resident = BTreeMap::new();
         let mut live_images = Vec::new();
         let mut raw_images = Vec::new();
-        let mut obsolete_sidecars = Vec::new();
+        let mut obsolete_residencies = Vec::new();
         for reference in self.committed_metadata_refs() {
             let object_key = self.persistent_metadata_key(reference)?;
             if is_native_image_object_key(object_key) {
                 raw_images.push(reference);
                 continue;
             }
-            if !is_native_sidecar_object_key(object_key) {
+            if !is_native_residency_object_key(object_key) {
                 continue;
             }
             if self.current_metadata_ref(object_key) != Some(reference) {
-                obsolete_sidecars.push(reference);
+                obsolete_residencies.push(reference);
                 continue;
             }
-            let sidecar = self
-                .read_latest_metadata::<NativeMetadataLatestCopyRecord>(reference)
+            let residency = self
+                .read_latest_metadata::<NativeMetadataResidencyRecord>(reference)
                 .map_err(|_| Error::new(Errno::EUCLEAN))?;
-            if native_sidecar_object_key(sidecar.key()) != object_key
-                || latest.insert(sidecar.key(), reference).is_some()
+            if native_residency_object_key(residency.key()) != object_key
+                || resident.insert(residency.key(), reference).is_some()
             {
-                return_errno_with_message!(Errno::EUCLEAN, "duplicate native metadata sidecar");
+                return_errno_with_message!(Errno::EUCLEAN, "duplicate native metadata residency");
             }
-            if sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd {
-                let image = self
-                    .read_native_metadata_image(sidecar.image_ref())
-                    .map_err(|_| Error::new(Errno::EUCLEAN))?;
-                if image.checksum() != sidecar.image_checksum() {
-                    return_errno_with_message!(
-                        Errno::EUCLEAN,
-                        "native metadata image checksum mismatch"
-                    );
-                }
-                if !live_images.contains(&sidecar.image_ref()) {
-                    live_images.push(sidecar.image_ref());
-                }
+            let image = self
+                .read_native_metadata_image(residency.image_ref())
+                .map_err(|_| Error::new(Errno::EUCLEAN))?;
+            if image.checksum() != residency.image_checksum() {
+                return_errno_with_message!(
+                    Errno::EUCLEAN,
+                    "native metadata image checksum mismatch"
+                );
+            }
+            if !live_images.contains(&residency.image_ref()) {
+                live_images.push(residency.image_ref());
             }
         }
-        self.native_metadata.replace_all(latest);
+        self.native_metadata.replace_all(resident);
         for reference in raw_images {
             if !live_images.contains(&reference) {
                 self.reclaim_committed_metadata(reference)?;
             }
         }
-        for reference in obsolete_sidecars {
+        for reference in obsolete_residencies {
             self.reclaim_committed_metadata(reference)?;
         }
         Ok(())

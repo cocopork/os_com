@@ -12,8 +12,8 @@ use super::{
     frame::Rnvpc,
     layout::NvImageHeader,
     native_metadata::{
-        NativeMetadataImage, NativeMetadataKey, NativeMetadataKind, NativeMetadataLatestCopyRecord,
-        NativeMetadataLatestCopyState,
+        NativeMetadataImage, NativeMetadataKey, NativeMetadataKind, NativeMetadataResidencyRecord,
+        NativeMetadataSource,
     },
     pcache_store::PcFaultPoint,
 };
@@ -289,32 +289,162 @@ fn persistent_wal_and_soft_update_owners_recover_in_shared_pool() {
 }
 
 #[ktest]
-fn native_metadata_image_and_sidecar_preserve_separate_formats() {
+fn native_metadata_image_and_residency_preserve_separate_formats() {
     assert_eq!(size_of::<NativeMetadataImage>(), PAGE_SIZE);
     let image = NativeMetadataImage::from_bytes(&[0x5a; PAGE_SIZE]).unwrap();
     assert_eq!(image.bytes(), &[0x5a; PAGE_SIZE]);
 
     let reference = super::metadata::PersistentObjectRef::new(7, 3).unwrap();
     let key = NativeMetadataKey::new(41, 99);
-    let sidecar = NativeMetadataLatestCopyRecord::latest_on_nvm(
+    let residency = NativeMetadataResidencyRecord::resident(
         key,
         NativeMetadataKind::BlockBitmap,
         1,
         reference,
         image.checksum(),
-        0,
     )
     .unwrap();
-    assert_eq!(sidecar.key(), key);
-    assert_eq!(
-        sidecar.state().unwrap(),
-        NativeMetadataLatestCopyState::LatestOnNvm
-    );
-    sidecar.validate().unwrap();
+    assert_eq!(residency.key(), key);
+    residency.validate().unwrap();
 }
 
 #[ktest]
-fn native_metadata_recovery_and_stale_handoff_keep_new_nvm_image() {
+fn rnvpce_native_metadata_residency() {
+    assert_eq!(size_of::<NativeMetadataImage>(), PAGE_SIZE);
+
+    let key = NativeMetadataKey::new(52, 700);
+    let image = NativeMetadataImage::from_bytes(&[0x3c; PAGE_SIZE]).unwrap();
+    let reference = super::metadata::PersistentObjectRef::new(9, 4).unwrap();
+    let residency = NativeMetadataResidencyRecord::resident(
+        key,
+        NativeMetadataKind::InodeTable,
+        1,
+        reference,
+        image.checksum(),
+    )
+    .unwrap();
+    assert_eq!(residency.key(), key);
+    assert_eq!(residency.image_ref(), reference);
+    residency.validate().unwrap();
+    let mut encoded = residency.as_bytes().to_vec();
+    let reserved_state_offset = size_of::<super::metadata::PersistentMetadataHeader>() + 8 + 2;
+    encoded[reserved_state_offset] = 1;
+    assert!(NativeMetadataResidencyRecord::decode(&encoded).is_err());
+    assert!(
+        NativeMetadataResidencyRecord::resident(
+            key,
+            NativeMetadataKind::InodeTable,
+            1,
+            super::metadata::PersistentObjectRef::NONE,
+            image.checksum(),
+        )
+        .is_err()
+    );
+
+    let (orphan_image, config, orphan_pool) = restartable_pool();
+    let orphan = orphan_pool
+        .persist_native_metadata_image(key, &image, None)
+        .unwrap();
+    drop(orphan_pool);
+    orphan_image.simulate_crash();
+    let recovered =
+        Arc::new(Rnvpc::recover(Arc::new(orphan_image.attach()), config, None).unwrap());
+    assert!(!recovered.committed_metadata_refs().contains(&orphan));
+    let mut bytes = [0u8; PAGE_SIZE];
+    assert_eq!(
+        recovered.read_native_metadata(key, &mut bytes).unwrap(),
+        NativeMetadataSource::Ssd {
+            native_block: key.native_block()
+        }
+    );
+
+    let mut mutation = recovered
+        .acquire_native_metadata(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            &[0u8; PAGE_SIZE],
+        )
+        .unwrap();
+    mutation.bytes_mut()[0] = 1;
+    let checksum = mutation.image_checksum();
+    recovered
+        .publish_native_mutation(mutation, checksum)
+        .unwrap();
+    let writeback = recovered.capture_native_metadata_writeback(key).unwrap();
+
+    let mut newer = recovered
+        .acquire_native_metadata(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            &[0u8; PAGE_SIZE],
+        )
+        .unwrap();
+    newer.bytes_mut()[0] = 2;
+    let checksum = newer.image_checksum();
+    recovered.publish_native_mutation(newer, checksum).unwrap();
+    assert_eq!(
+        recovered
+            .remove_native_metadata_residency(key, writeback.generation())
+            .unwrap_err()
+            .error(),
+        Errno::ESTALE
+    );
+
+    let current = recovered.capture_native_metadata_writeback(key).unwrap();
+    recovered
+        .remove_native_metadata_residency(key, current.generation())
+        .unwrap();
+    assert!(
+        recovered
+            .native_metadata_residency_record(key)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        recovered.read_native_metadata(key, &mut bytes).unwrap(),
+        NativeMetadataSource::Ssd {
+            native_block: key.native_block()
+        }
+    );
+
+    let (corrupt_image, corrupt_config, corrupt_pool) = restartable_pool();
+    let mut mutation = corrupt_pool
+        .acquire_native_metadata(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            &[0u8; PAGE_SIZE],
+        )
+        .unwrap();
+    mutation.bytes_mut()[7] = 0x5a;
+    let checksum = mutation.image_checksum();
+    corrupt_pool
+        .publish_native_mutation(mutation, checksum)
+        .unwrap();
+    let referenced = corrupt_pool
+        .native_metadata_residency_record(key)
+        .unwrap()
+        .unwrap()
+        .image_ref();
+    corrupt_pool
+        .write_native_metadata_image(
+            referenced,
+            &NativeMetadataImage::from_bytes(&[0xa5; PAGE_SIZE]).unwrap(),
+        )
+        .unwrap();
+    drop(corrupt_pool);
+    corrupt_image.simulate_crash();
+    let error = match Rnvpc::recover(Arc::new(corrupt_image.attach()), corrupt_config, None) {
+        Ok(_) => panic!("corrupt referenced native image recovered successfully"),
+        Err(error) => error,
+    };
+    assert_eq!(error.error(), Errno::EUCLEAN);
+}
+
+#[ktest]
+fn native_metadata_recovery_and_stale_writeback_keep_new_nvm_image() {
     let (image, config, pool) = restartable_pool();
     let key = NativeMetadataKey::new(42, 123);
     let baseline = [0u8; PAGE_SIZE];
@@ -337,7 +467,7 @@ fn native_metadata_recovery_and_stale_handoff_keep_new_nvm_image() {
     recovered.read_native_metadata(key, &mut bytes).unwrap();
     assert_eq!(bytes[17], 0xa5);
 
-    let writeback = recovered.begin_native_handoff(key).unwrap();
+    let writeback = recovered.capture_native_metadata_writeback(key).unwrap();
     assert_eq!(writeback.generation(), 1);
     let mut mutation = recovered
         .acquire_native_metadata(
@@ -357,7 +487,7 @@ fn native_metadata_recovery_and_stale_handoff_keep_new_nvm_image() {
     );
     assert_eq!(
         recovered
-            .finish_native_handoff(key, writeback.generation())
+            .remove_native_metadata_residency(key, writeback.generation())
             .unwrap_err()
             .error(),
         Errno::ESTALE

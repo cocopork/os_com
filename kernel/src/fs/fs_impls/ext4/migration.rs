@@ -564,7 +564,7 @@ impl Ext4 {
         let mut io_batch = IoBatch::new();
         let mut submitted = Vec::new();
         for key in candidates {
-            let writeback = match pool.begin_native_handoff(key) {
+            let writeback = match pool.capture_native_metadata_writeback(key) {
                 Ok(writeback) => writeback,
                 Err(error)
                     if matches!(error.error(), Errno::ESTALE | Errno::EBUSY | Errno::ENOENT) =>
@@ -590,7 +590,7 @@ impl Ext4 {
         }
         let mut completed = 0;
         for writeback in submitted {
-            match pool.finish_native_handoff(writeback.key(), writeback.generation()) {
+            match pool.remove_native_metadata_residency(writeback.key(), writeback.generation()) {
                 Ok(()) => completed += 1,
                 Err(error) if error.error() == Errno::ESTALE => {}
                 Err(error) => return Err(error),

@@ -23,7 +23,7 @@ pub(crate) enum PersistentMetadataKind {
     AllocationGroupDirectory = 8,
     AllocationBitmapChunk = 9,
     AllocationIntent = 10,
-    NativeMetadataLatestCopy = 11,
+    NativeMetadataResidency = 11,
 }
 
 impl PersistentMetadataKind {
@@ -37,7 +37,7 @@ impl PersistentMetadataKind {
             8 => Ok(Self::AllocationGroupDirectory),
             9 => Ok(Self::AllocationBitmapChunk),
             10 => Ok(Self::AllocationIntent),
-            11 => Ok(Self::NativeMetadataLatestCopy),
+            11 => Ok(Self::NativeMetadataResidency),
             _ => return_errno_with_message!(Errno::EINVAL, "unknown persistent metadata kind"),
         }
     }

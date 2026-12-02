@@ -2598,7 +2598,7 @@ impl Rnvpc {
     /// Persists one byte-identical native EXT4 metadata block.
     ///
     /// The descriptor identifies this slot as a raw image; the page itself has
-    /// no rNVPC header and becomes live only after a sidecar references it.
+    /// no rNVPC header and becomes live only after a residency record references it.
     pub(crate) fn persist_native_metadata_image(
         self: &Arc<Self>,
         key: NativeMetadataKey,
@@ -2621,7 +2621,7 @@ impl Rnvpc {
         }
     }
 
-    /// Reads a raw native EXT4 metadata image selected by a sidecar.
+    /// Reads a raw native EXT4 metadata image selected by a residency record.
     pub(crate) fn read_native_metadata_image(
         self: &Arc<Self>,
         reference: PersistentObjectRef,
