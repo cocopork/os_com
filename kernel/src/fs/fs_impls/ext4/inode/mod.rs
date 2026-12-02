@@ -984,34 +984,6 @@ struct RnvpceSpanPreparation {
     )>,
 }
 
-struct RnvpceSsdAllocations {
-    ranges: Vec<Range<u64>>,
-    records: Vec<crate::fs::rnvpc::write_transaction::WriteAllocation>,
-}
-
-struct RnvpceCommitAttempt {
-    result: Result<crate::fs::rnvpc::write_transaction::CommittedRangeWrite>,
-    allocation_intents: Option<[crate::fs::rnvpc::metadata::PersistentObjectRef; 2]>,
-    transaction_generation: u64,
-}
-
-struct RnvpceCommitControl<'control, 'reader> {
-    fs: &'control Arc<Ext4>,
-    pool: &'control Arc<crate::fs::rnvpc::frame::Rnvpc>,
-    fs_id: u64,
-    inode_id: u64,
-    offset: usize,
-    range: &'control RnvpceWriteRange,
-    reader: &'control mut VmReader<'reader>,
-    loaded_latest_inode: crate::fs::rnvpc::frame::LoadedFixedInode,
-    mutation: crate::fs::rnvpc::extent_mutation::ExtentMutation,
-    reservation: crate::fs::rnvpc::frame::CapacityReservation,
-    plan: crate::fs::rnvpc::write_transaction::RangeWritePlan,
-    prepared: &'control RnvpceSpanPreparation,
-    allocated: &'control RnvpceSsdAllocations,
-    span_prepare_started: u64,
-}
-
 /// A single ext4 inode: shared metadata plus type-specific payload.
 pub struct Inode {
     ino: Ext4Ino,
@@ -1032,17 +1004,6 @@ pub struct Inode {
     /// I/O, no allocation, no other lock) and drops it before touching the
     /// page cache, so it never nests under `inner`.
     ra: SpinLock<RaState>,
-    /// Best-effort physical end of this inode's latest rNVPCe allocation.
-    /// It is only a locality hint; stale values are revalidated by the group
-    /// bitmap allocator and are therefore harmless.
-    rnvpce_allocation_hint: AtomicU64,
-    /// Stable identity of this inode's fixed rNVPCe source of truth record.
-    rnvpce_latest_inode_ref: Once<crate::fs::rnvpc::metadata::PersistentObjectRef>,
-    /// Two stable allocation-intent frames. They enter the global metadata
-    /// directory once; foreground appends thereafter update them by reference.
-    rnvpce_allocation_intent_refs: Once<[crate::fs::rnvpc::metadata::PersistentObjectRef; 2]>,
-    /// Inode-local publication coordinator, retained for the inode lifetime.
-    rnvpce_publication: Once<Arc<crate::fs::rnvpc::frame::InodePublication>>,
     /// Volatile hot-data index. Its writer lock only publishes page-slot Arcs;
     /// page copy, persistence, I/O, and waiting happen after that lock is dropped.
     rnvpce_page_cache: RnvpcePageCache,
@@ -1138,10 +1099,6 @@ impl Inode {
             self_weak: self_weak.clone(),
             pipe,
             ra: SpinLock::new(RaState::cold()),
-            rnvpce_allocation_hint: AtomicU64::new(inode_goal),
-            rnvpce_latest_inode_ref: Once::new(),
-            rnvpce_allocation_intent_refs: Once::new(),
-            rnvpce_publication: Once::new(),
             rnvpce_page_cache: RnvpcePageCache::new(),
             cache_work_registered: AtomicBool::new(false),
             extension: Extension::new(),
@@ -2087,23 +2044,35 @@ impl Inode {
         inner.write_back_inode_desc_forced(fs, self.ino, op.get())
     }
 
-    pub(super) fn rnvpce_native_ssd_mapping(
+    pub(super) fn rnvpce_native_ssd_mappings(
         &self,
         logical_start: u64,
         page_count: u16,
-    ) -> Result<u64> {
+    ) -> Result<Vec<Range<u64>>> {
         let inner = self.inner.read();
-        let mapping = inner
-            .extent_manager()?
-            .map_blocks(Iblock::try_from(logical_start).map_err(|_| Error::new(Errno::EOVERFLOW))?)?;
-        match mapping {
-            extent_manager::Mapping::Mapped {
+        let manager = inner.extent_manager()?;
+        let mut logical = logical_start;
+        let end = logical_start
+            .checked_add(u64::from(page_count))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        let mut runs = Vec::new();
+        while logical < end {
+            let mapping = manager.map_blocks(
+                Iblock::try_from(logical).map_err(|_| Error::new(Errno::EOVERFLOW))?,
+            )?;
+            let extent_manager::Mapping::Mapped {
                 pblock,
                 len,
                 written: true,
-            } if len >= u32::from(page_count) => Ok(pblock),
-            _ => return_errno_with_message!(Errno::EUCLEAN, "redirect native mapping is incomplete"),
+            } = mapping
+            else {
+                return_errno_with_message!(Errno::EUCLEAN, "redirect native mapping is incomplete");
+            };
+            let pages = u64::from(len).min(end - logical);
+            runs.push(pblock..pblock + pages);
+            logical += pages;
         }
+        Ok(runs)
     }
 
     pub(super) fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
@@ -2275,6 +2244,7 @@ impl Inode {
         Ok(false)
     }
 
+    #[cfg(any())]
     fn ensure_rnvpce_inode_record(
         &self,
         pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
@@ -2311,6 +2281,7 @@ impl Inode {
         Ok(())
     }
 
+    #[cfg(any())]
     fn plan_rnvpce_write(
         &self,
         pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
@@ -2604,6 +2575,7 @@ impl Inode {
         })
     }
 
+    #[cfg(any())]
     fn allocate_rnvpce_ssd_blocks(
         &self,
         fs: &Arc<Ext4>,
@@ -2699,6 +2671,7 @@ impl Inode {
         }
     }
 
+    #[cfg(any())]
     fn commit_rnvpce_write_attempt(
         &self,
         commit_control: RnvpceCommitControl<'_, '_>,
@@ -2789,6 +2762,7 @@ impl Inode {
         })
     }
 
+    #[cfg(any())]
     fn finish_rnvpce_write(
         &self,
         fs: &Arc<Ext4>,
@@ -2841,6 +2815,7 @@ impl Inode {
         Ok(committed.copied())
     }
 
+    #[cfg(any())]
     fn rollback_rnvpce_write_attempt(
         fs: &Arc<Ext4>,
         pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,

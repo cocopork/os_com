@@ -474,14 +474,14 @@ impl Rnvpc {
     pub(crate) fn publish_nv_entry_ssd_mapping(
         &self,
         lease: &NvExtentEntryLease,
-        ssd_start: u64,
+        runs: &[Range<u64>],
     ) -> Result<()> {
         let entry = lease.entry();
         let record = entry
             .record_snapshot()?
             .with_latest_copy(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)?;
         self.persist.publish_redirect_extents(&[record], None)?;
-        entry.publish_ssd_mapping_start(ssd_start)
+        entry.publish_ssd_mapping_runs(runs)
     }
 
     /// Releases clean NV cache ranges after PageCache has stopped naming them.

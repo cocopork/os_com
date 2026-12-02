@@ -80,7 +80,7 @@ fn rnvpce_invalid_allocation_hint_falls_back() {
 
     let ranges = fixture
         .ext4
-        .allocate_rnvpce_foreground_blocks(1, Some(2048))
+        .allocate_rnvpce_migration_blocks(1, Some(2048))
         .expect("an out-of-range locality hint must fall back to normal group selection");
     assert_eq!(
         ranges
@@ -1776,11 +1776,11 @@ fn rnvpce_shared_gdt_and_superblock_updates_survive_reopen_and_batch_writeback()
 
     let first = fixture
         .ext4
-        .allocate_rnvpce_foreground_blocks(1, Some(100))
+        .allocate_rnvpce_migration_blocks(1, Some(100))
         .unwrap();
     let second = fixture
         .ext4
-        .allocate_rnvpce_foreground_blocks(1, Some(2200))
+        .allocate_rnvpce_migration_blocks(1, Some(2200))
         .unwrap();
     assert_eq!(
         fixture

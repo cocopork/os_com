@@ -918,20 +918,23 @@ impl Ext4 {
                 let mut offset = 0usize;
                 while offset < page_count {
                     let chunk = (page_count - offset).min(max_segments);
-                    let target = entry
-                        .ssd_block_range()
-                        .start
-                        .checked_add(offset as u64)
-                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-                    let mut segments = Vec::with_capacity(chunk);
-                    for page_offset in offset..offset + chunk {
+                    let target = entry.ssd_target_at(offset)?;
+                    let mut contiguous = 1usize;
+                    while contiguous < chunk
+                        && entry.ssd_target_at(offset + contiguous)?
+                            == target + contiguous as u64
+                    {
+                        contiguous += 1;
+                    }
+                    let mut segments = Vec::with_capacity(contiguous);
+                    for page_offset in offset..offset + contiguous {
                         segments.push(BioSegment::new_from_segment(
                             pool.data_segment_for_migration(lease, page_offset)?,
                             BioDirection::ToDevice,
                         ));
                     }
                     submissions.push((target, segments, Vec::new()));
-                    offset += chunk;
+                    offset += contiguous;
                 }
             }
         } else {
@@ -1121,7 +1124,7 @@ impl Ext4 {
     /// Allocates first-write SSD homes before the foreground transaction
     /// publishes its redirects and baseline extent. Allocation metadata is
     /// NVM-latest before any file mapping can name the returned blocks.
-    pub(super) fn allocate_rnvpce_foreground_blocks(
+    pub(super) fn allocate_rnvpce_migration_blocks(
         &self,
         count: u32,
         goal: Option<Ext4Bid>,
@@ -1154,17 +1157,7 @@ impl Ext4 {
                     let op = self.begin_op(self.single_block_map_credits(0))?;
                     let block_started = pp::now();
                     let allowed = BTreeSet::from([group]);
-                    let allocation_goal = next_goal
-                        .filter(|block| {
-                            self.block_group_index_for_block(*block).ok() == Some(group)
-                        })
-                        .unwrap_or_else(|| self.block_group(group).first_block());
-                    match self.alloc_rnvpce_blocks_at_in_groups(
-                        remaining,
-                        allocation_goal,
-                        &allowed,
-                        op.get(),
-                    ) {
+                    match self.alloc_rnvpce_blocks_in_groups(remaining, &allowed, op.get()) {
                         Ok(range) => {
                             pp::NV_FOREGROUND_BLOCK_ALLOCATE
                                 .record_since(block_started, (range.end - range.start) as usize);
@@ -1338,27 +1331,19 @@ impl Ext4 {
                 continue;
             }
             let page_count = u32::from(entry.page_count());
-            let ranges = self.allocate_rnvpce_foreground_blocks(page_count, None)?;
-            if ranges.len() != 1 || ranges[0].end - ranges[0].start != u64::from(page_count) {
-                // The final redirect contains no physical identity, so a
-                // fragmented allocation must be represented by separately
-                // claimed redirect ranges rather than an implicit scatter map.
-                // Keep any ambiguous allocation allocated for recovery/fsck.
-                return_errno_with_message!(
-                    Errno::EAGAIN,
-                    "migration target is not one contiguous native extent"
-                );
-            }
-            let target = ranges[0].start;
+            let ranges = self.allocate_rnvpce_migration_blocks(page_count, None)?;
             let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             let inode = self.read_inode(ino)?;
-            inode.materialize_rnvpce_ssd_range(
-                self,
-                entry.logical_start(),
-                target,
-                entry.page_count(),
-            )?;
-            pool.publish_nv_entry_ssd_mapping(lease, target)?;
+            let mut logical = entry.logical_start();
+            for run in &ranges {
+                let pages = u16::try_from(run.end - run.start)
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                inode.materialize_rnvpce_ssd_range(self, logical, run.start, pages)?;
+                logical = logical
+                    .checked_add(u64::from(pages))
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+            }
+            pool.publish_nv_entry_ssd_mapping(lease, &ranges)?;
             let credits = Ext4::delayed_ssd_credits(u64::from(entry.page_count()))?;
             let _unused = self.consume_delayed_ssd_space(credits, u64::from(page_count))?;
         }

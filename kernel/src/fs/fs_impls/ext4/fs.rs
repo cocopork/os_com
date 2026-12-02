@@ -406,10 +406,10 @@ impl Ext4 {
                 continue;
             }
             let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-            let target = self
+            let targets = self
                 .read_inode(ino)?
-                .rnvpce_native_ssd_mapping(entry.logical_start(), entry.page_count())?;
-            entry.publish_ssd_mapping_start(target)?;
+                .rnvpce_native_ssd_mappings(entry.logical_start(), entry.page_count())?;
+            entry.publish_ssd_mapping_runs(&targets)?;
         }
         let free_blocks = self.block_groups.iter().try_fold(0u64, |total, group| {
             total

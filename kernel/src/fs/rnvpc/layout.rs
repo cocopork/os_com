@@ -10,7 +10,7 @@ use crate::prelude::*;
 pub(super) const NV_IMAGE_MAGIC: u64 = 0x4e56_504f_4f4c_3031;
 /// Version 10 permits an active redirect copy's aligned header word to advance
 /// its committed page count after newly appended data reaches persistence.
-pub(super) const NV_IMAGE_VERSION: u32 = 10;
+pub(super) const NV_IMAGE_VERSION: u32 = 11;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod)]

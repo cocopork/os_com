@@ -930,7 +930,8 @@ where
     }
 
     let mut published_entries = Vec::new();
-    for batch in pending.chunks(128) {
+    let extended_existing = try_extend_preceding_redirect(pool, &pending)?;
+    for batch in pending.chunks(128).take(if extended_existing { 0 } else { usize::MAX }) {
         match pool.publish_redirect_entries(batch, 1, None) {
             Ok(entries) => published_entries.extend(entries),
             Err(error) => {
@@ -2486,7 +2487,7 @@ fn try_extend_preceding_redirect(
     let logical_start = entry.logical_range().end;
     let nv_start =
         usize::try_from(entry.nv_slot_range().end).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-    let ssd_start = entry.ssd_block_range().end;
+    let ssd_range = entry.ssd_block_range();
     if pending
         .iter()
         .enumerate()
@@ -2494,7 +2495,8 @@ fn try_extend_preceding_redirect(
             (key.fs_id, key.inode) != (entry.fs_id(), entry.inode())
                 || key.page_index != logical_start + offset as u64
                 || page.index() != nv_start + offset
-                || *ssd_block != ssd_start + offset as u64
+                || (ssd_range.start == 0 && *ssd_block != 0)
+                || (ssd_range.start != 0 && *ssd_block != ssd_range.end + offset as u64)
         })
     {
         return Ok(false);

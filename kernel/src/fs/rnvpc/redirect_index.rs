@@ -69,6 +69,7 @@ pub(crate) struct DirtyNvExtentEntry {
     /// Volatile migration target cache. Persistent SSD identity lives only in
     /// the native EXT4 extent tree.
     ssd_mapping_start: AtomicU64,
+    ssd_mapping_runs: SpinLock<Vec<Range<u64>>>,
     state: AtomicU8,
     readers: AtomicUsize,
     writers: AtomicUsize,
@@ -98,6 +99,7 @@ impl DirtyNvExtentEntry {
         Ok(Self {
             committed_pages: AtomicU16::new(record.page_count()),
             ssd_mapping_start: AtomicU64::new(0),
+            ssd_mapping_runs: SpinLock::new(Vec::new()),
             record,
             state: AtomicU8::new(state as u8),
             readers: AtomicUsize::new(0),
@@ -160,10 +162,58 @@ impl DirtyNvExtentEntry {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                *self.ssd_mapping_runs.lock() = vec![start..start + u64::from(self.page_count())];
+                Ok(())
+            }
             Err(current) if current == start => Ok(()),
             Err(_) => Err(Error::new(Errno::ESTALE)),
         }
+    }
+
+    pub(crate) fn publish_ssd_mapping_runs(&self, runs: &[Range<u64>]) -> Result<()> {
+        if runs.is_empty()
+            || runs.iter().any(Range::is_empty)
+            || runs
+                .iter()
+                .try_fold(0u64, |total, run| total.checked_add(run.end - run.start))
+                != Some(u64::from(self.page_count()))
+        {
+            return_errno_with_message!(Errno::EINVAL, "invalid SSD mapping runs");
+        }
+        let first = runs[0].start;
+        match self.ssd_mapping_start.compare_exchange(
+            0,
+            first,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                *self.ssd_mapping_runs.lock() = runs.to_vec();
+                Ok(())
+            }
+            Err(current) if current == first && *self.ssd_mapping_runs.lock() == runs => Ok(()),
+            Err(_) => Err(Error::new(Errno::ESTALE)),
+        }
+    }
+
+    pub(crate) fn ssd_mapping_runs(&self) -> Vec<Range<u64>> {
+        self.ssd_mapping_runs.lock().clone()
+    }
+
+    pub(crate) fn ssd_target_at(&self, mut page_offset: usize) -> Result<u64> {
+        for run in self.ssd_mapping_runs.lock().iter() {
+            let pages = usize::try_from(run.end - run.start)
+                .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            if page_offset < pages {
+                return run
+                    .start
+                    .checked_add(page_offset as u64)
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW));
+            }
+            page_offset -= pages;
+        }
+        return_errno_with_message!(Errno::ENOENT, "SSD mapping is not materialized")
     }
 
     fn transition(&self, from: NvExtentEntryState, to: NvExtentEntryState) -> Result<()> {
