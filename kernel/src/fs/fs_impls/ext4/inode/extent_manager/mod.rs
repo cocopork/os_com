@@ -43,6 +43,66 @@ mod tree;
 use self::es::EsCoverage;
 pub(super) use self::{es::RnvpceSsdRoute, tree::ExtentTree};
 
+#[cfg(ktest)]
+pub(in crate::fs::fs_impls::ext4) mod test_support {
+    use super::{
+        RAW_BLOCK_PTRS_LEN,
+        node::{ENTRY_SIZE, EXTENT_MAGIC, NODE_CAPACITY, RawExtent, RawExtentHeader, RawExtentIdx},
+    };
+    use crate::fs::fs_impls::ext4::prelude::*;
+
+    pub(in crate::fs::fs_impls::ext4) fn index_root(
+        children: &[(Iblock, Ext4Bid)],
+    ) -> [u32; RAW_BLOCK_PTRS_LEN] {
+        let mut root = [0u32; RAW_BLOCK_PTRS_LEN];
+        let bytes = root.as_mut_bytes();
+        let header = RawExtentHeader {
+            magic: EXTENT_MAGIC,
+            entries: children.len() as u16,
+            max: 4,
+            depth: 1,
+            generation: 0,
+        };
+        bytes[..ENTRY_SIZE].copy_from_slice(header.as_bytes());
+        for (index, &(logical_block, child)) in children.iter().enumerate() {
+            let entry = RawExtentIdx {
+                block: logical_block,
+                leaf_lo: child as u32,
+                leaf_hi: (child >> 32) as u16,
+                unused: 0,
+            };
+            let start = ENTRY_SIZE * (index + 1);
+            bytes[start..start + ENTRY_SIZE].copy_from_slice(entry.as_bytes());
+        }
+        root
+    }
+
+    pub(in crate::fs::fs_impls::ext4) fn leaf(
+        extents: &[(Iblock, u16, Ext4Bid)],
+    ) -> [u8; BLOCK_SIZE] {
+        let mut block = [0u8; BLOCK_SIZE];
+        let header = RawExtentHeader {
+            magic: EXTENT_MAGIC,
+            entries: extents.len() as u16,
+            max: NODE_CAPACITY as u16,
+            depth: 0,
+            generation: 0,
+        };
+        block[..ENTRY_SIZE].copy_from_slice(header.as_bytes());
+        for (index, &(logical_block, length, start_block)) in extents.iter().enumerate() {
+            let extent = RawExtent {
+                block: logical_block,
+                len: length,
+                start_hi: (start_block >> 32) as u16,
+                start_lo: start_block as u32,
+            };
+            let start = ENTRY_SIZE * (index + 1);
+            block[start..start + ENTRY_SIZE].copy_from_slice(extent.as_bytes());
+        }
+        block
+    }
+}
+
 /// State of a mapped logical block — the three-way view tests assert against
 /// (production code pattern-matches [`Mapping`] directly).
 #[cfg(ktest)]

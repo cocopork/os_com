@@ -55,6 +55,8 @@ use super::{
 mod delalloc;
 mod dir;
 mod extent_manager;
+#[cfg(ktest)]
+pub(in crate::fs::fs_impls::ext4) use extent_manager::test_support as extent_test_support;
 mod rnvpce_page_cache;
 mod symlink;
 

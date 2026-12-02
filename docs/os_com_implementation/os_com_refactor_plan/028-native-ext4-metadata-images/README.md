@@ -16,8 +16,12 @@ generation 检查和通用批量写回。block bitmap、GDT、superblock、inode
 - group metadata 只在锁内生成短时快照，设备读取和 NVM 持久化均移到 group 锁外；仅当缓存仍匹配已发布
   快照时清除 dirty 标志。
 
-仍未完成的部分包括 native extent resolver、自定义 inode/extent graph 的替换、目录与命名空间操作、旧格式
+仍未完成的部分包括 native extent mutation、自定义 inode/extent graph 的替换、目录与命名空间操作、旧格式
 删除、完整 crash-boundary 注入和元数据容量水位策略。因此当前结果不能视为 028 全部完成。
+
+Task 7 的第一阶段已经使原生 extent 外部节点读取经过 native-block resolver：树中的 child pointer 保持
+SSD block 号不变，resolver按sidecar选择NVM镜像或现有journal/SSD读取漏斗。当前仅完成混合位置遍历，
+原生extent修改与split持久化协议仍未完成。
 
 ## 1. 问题
 

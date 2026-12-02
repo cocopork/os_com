@@ -91,6 +91,62 @@ fn rnvpce_invalid_allocation_hint_falls_back() {
     );
 }
 
+#[ktest]
+fn rnvpce_native_extent_traversal_resolves_mixed_nvm_and_ssd_nodes() {
+    use super::inode::extent_test_support::{index_root, leaf};
+    use crate::fs::rnvpc::native_metadata::NativeMetadataKind;
+
+    crate::fs::rnvpc::init_for_ext4_tests();
+    crate::time::clocks::init_for_ktest();
+    let fixture = Ext4FixtureBuilder::new(2048, 256, 4096)
+        .with_block_bitmap_metadata_marked()
+        .with_inode_bitmap_metadata_marked()
+        .with_uuid([0xd8; 16])
+        .with_mount_options("rnvpce=on,rtio=off")
+        .build()
+        .unwrap();
+    fixture.write_raw_inode(11, &make_empty_file_inode());
+
+    const NVM_LEAF: Ext4Bid = 300;
+    const SSD_LEAF: Ext4Bid = 301;
+    let stale_nvm_leaf = leaf(&[(0, 10, 500)]);
+    let latest_nvm_leaf = leaf(&[(0, 10, 600)]);
+    let ssd_leaf = leaf(&[(10, 2, 700)]);
+    fixture.write_data_block(NVM_LEAF as u32, &stale_nvm_leaf);
+    fixture.write_data_block(SSD_LEAF as u32, &ssd_leaf);
+
+    let pool = crate::fs::rnvpc::pool().unwrap();
+    let mut mutation = pool
+        .acquire_native_metadata(
+            fixture.ext4.rnvpc_fs_id(),
+            NVM_LEAF,
+            NativeMetadataKind::ExtentNode,
+            &stale_nvm_leaf,
+        )
+        .unwrap();
+    mutation.bytes_mut().copy_from_slice(&latest_nvm_leaf);
+    let checksum = mutation.image_checksum();
+    pool.publish_native_mutation(mutation, checksum).unwrap();
+
+    let mut desc = fixture.ext4.read_inode_desc(11).unwrap();
+    let root = index_root(&[(0, NVM_LEAF), (10, SSD_LEAF)]);
+    desc.set_raw_block(root);
+    desc.set_size(12 * BLOCK_SIZE as u64);
+    desc.set_sector_count(14 * (BLOCK_SIZE / SECTOR_SIZE) as u64);
+    fixture
+        .ext4
+        .write_back_inode_desc(11, &desc, &root, None)
+        .unwrap();
+
+    let reopened_desc = fixture.ext4.read_inode_desc(11).unwrap();
+    assert_eq!(
+        reopened_desc
+            .map_all_blocks(Arc::downgrade(&fixture.ext4), 12)
+            .unwrap(),
+        (600..610).chain(700..702).collect::<Vec<_>>()
+    );
+}
+
 /// Keep real EXT4/NVM state and disk I/O; control only device submission timing.
 pub(super) struct QueueRecordingDisk {
     pub(super) disk: Arc<super::test_utils::Ext4MemoryDisk>,

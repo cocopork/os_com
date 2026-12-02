@@ -830,7 +830,7 @@ impl Ext4 {
         &self.block_device
     }
 
-    fn read_native_metadata_block(
+    pub(in crate::fs::fs_impls::ext4) fn read_native_metadata_block(
         &self,
         native_block: Ext4Bid,
         kind: NativeMetadataKind,

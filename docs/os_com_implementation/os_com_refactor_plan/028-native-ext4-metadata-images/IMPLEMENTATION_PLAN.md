@@ -186,6 +186,12 @@ are not implemented yet.
 
 ### Task 7: Replace custom inode and extent records with native blocks
 
+**2026-12-02 traversal stage:** External native extent nodes are now resolved by their unchanged
+SSD physical block number. `NodeBuf::read()` selects an NVM `ExtentNode` image when its sidecar says
+NVM is latest and otherwise preserves the existing journal/SSD read funnel. A mixed-location ktest
+covers an inode root in the native inode-table image, one external leaf in NVM, and one leaf on SSD.
+Native extent mutation, split crash boundaries, and retirement of the custom graph remain open.
+
 **Files:**
 - Modify: `kernel/src/fs/rnvpc/write_transaction.rs`
 - Modify: `kernel/src/fs/rnvpc/extent_mutation.rs`

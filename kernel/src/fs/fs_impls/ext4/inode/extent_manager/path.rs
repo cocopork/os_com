@@ -38,9 +38,15 @@ impl NodeBuf {
     /// the direct write until checkpoint), so a bare device read here would
     /// walk a stale tree.
     pub(super) fn read(fs: &Ext4, bid: Ext4Bid) -> Result<Self> {
-        let journal = fs.journal();
-        let bytes =
-            journal::read_metadata_block(journal.as_deref(), fs.block_device().as_ref(), bid)?;
+        let bytes = if let Some(bytes) = fs.read_native_metadata_block(
+            bid,
+            crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+        )? {
+            bytes
+        } else {
+            let journal = fs.journal();
+            journal::read_metadata_block(journal.as_deref(), fs.block_device().as_ref(), bid)?
+        };
         let header = ExtentHeader::try_from(&RawExtentHeader::from_bytes(&bytes[0..ENTRY_SIZE]))?;
         if ENTRY_SIZE * (1 + header.entries() as usize) > BLOCK_SIZE {
             return_errno_with_message!(Errno::EUCLEAN, "extent node entries overrun node");
