@@ -33,6 +33,9 @@ use crate::{
         rnvpc::{
             allocation_metadata::AllocationRangePersistFailure,
             mode::{RnvpcMode, RnvpcModeConfig, parse_onoff},
+            native_metadata::{
+                NativeMetadataKey, NativeMetadataKind, NativeMetadataLatestCopyState,
+            },
         },
         vfs::file_system::FsEventSubscriberStats,
     },
@@ -375,12 +378,63 @@ impl Ext4 {
     /// Overlays SSD writeback images with NVM-latest allocation images.
     fn restore_rnvpce_allocation_metadata(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let cache =
-            crate::fs::rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
-        for (group, block_group) in self.block_groups.iter().enumerate() {
-            let group = u32::try_from(group).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-            if let Some(image) = cache.selected_image(self.rnvpc_fs_id, group)? {
+        for block_group in &self.block_groups {
+            let gdt_block = block_group.descriptor_block_bid();
+            if let Some(sidecar) = pool
+                .native_metadata_latest_record(NativeMetadataKey::new(
+                    self.rnvpc_fs_id,
+                    gdt_block,
+                ))?
+                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            {
+                if sidecar.kind()? != NativeMetadataKind::GroupDescriptorTable {
+                    return_errno_with_message!(Errno::EUCLEAN, "GDT sidecar has wrong kind");
+                }
+                let mut image = [0u8; PAGE_SIZE];
+                let _ = pool.read_native_metadata(
+                    NativeMetadataKey::new(self.rnvpc_fs_id, gdt_block),
+                    &mut image,
+                )?;
+                block_group.install_native_group_descriptor(&image)?;
+            }
+
+            let native_block = block_group.block_bitmap_bid();
+            let key = NativeMetadataKey::new(self.rnvpc_fs_id, native_block);
+            if let Some(sidecar) = pool.native_metadata_latest_record(key)?
+                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            {
+                let mut bitmap = [0u8; PAGE_SIZE];
+                let _ = pool.read_native_metadata(key, &mut bitmap)?;
+                let free_blocks = bitmap.iter().map(|byte| byte.count_zeros()).sum();
+                let image = crate::fs::rnvpc::allocation_metadata::AllocationGroupImage::new(
+                    sidecar.header().generation(),
+                    bitmap,
+                    free_blocks,
+                )?;
+                if sidecar.kind()? != NativeMetadataKind::BlockBitmap {
+                    return_errno_with_message!(
+                        Errno::EUCLEAN,
+                        "allocation sidecar is not a bitmap"
+                    );
+                }
                 block_group.install_latest_allocation_image(&image)?;
+                block_group.lock_allocation().set_native_bitmap_resident();
+            }
+
+            let inode_bitmap_block = block_group.inode_bitmap_bid();
+            let inode_key = NativeMetadataKey::new(self.rnvpc_fs_id, inode_bitmap_block);
+            if let Some(sidecar) = pool.native_metadata_latest_record(inode_key)?
+                && sidecar.state()? != NativeMetadataLatestCopyState::LatestOnSsd
+            {
+                if sidecar.kind()? != NativeMetadataKind::InodeBitmap {
+                    return_errno_with_message!(
+                        Errno::EUCLEAN,
+                        "inode bitmap sidecar has wrong kind"
+                    );
+                }
+                let mut image = [0u8; PAGE_SIZE];
+                let _ = pool.read_native_metadata(inode_key, &mut image)?;
+                block_group.install_native_inode_bitmap(&image)?;
             }
         }
         let free_blocks = self.block_groups.iter().try_fold(0u64, |total, group| {
@@ -388,11 +442,40 @@ impl Ext4 {
                 .checked_add(u64::from(group.free_blocks_count()))
                 .ok_or_else(|| Error::new(Errno::EOVERFLOW))
         })?;
-        self.super_block
-            .write()
-            .reconcile_free_blocks(free_blocks)?;
+        let free_inodes = self.block_groups.iter().try_fold(0u32, |total, group| {
+            total
+                .checked_add(group.free_inodes_count())
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+        })?;
+        let mut sb = self.super_block.write();
+        sb.reconcile_free_blocks(free_blocks)?;
+        sb.reconcile_free_inodes(free_inodes)?;
+        drop(sb);
         self.block_capacity.reset(free_blocks);
         Ok(())
+    }
+
+    pub(super) fn resident_native_allocation_groups(&self) -> Result<Vec<(u32, u64, u32)>> {
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let mut resident = Vec::new();
+        for (group, block_group) in self.block_groups.iter().enumerate() {
+            if !block_group.lock_allocation().native_bitmap_resident() {
+                continue;
+            }
+            let key = NativeMetadataKey::new(self.rnvpc_fs_id, block_group.block_bitmap_bid());
+            let Some(sidecar) = pool.native_metadata_latest_record(key)? else {
+                continue;
+            };
+            if sidecar.state()? == NativeMetadataLatestCopyState::LatestOnSsd {
+                continue;
+            }
+            resident.push((
+                u32::try_from(group).map_err(|_| Error::new(Errno::EOVERFLOW))?,
+                sidecar.header().generation(),
+                block_group.free_blocks_count(),
+            ));
+        }
+        Ok(resident)
     }
     /// Mounts an ext4 volume from a block device.
     ///
@@ -730,6 +813,46 @@ impl Ext4 {
 
     pub(super) fn block_device(&self) -> &Arc<dyn BlockDevice> {
         &self.block_device
+    }
+
+    fn read_native_metadata_block(
+        &self,
+        native_block: Ext4Bid,
+        kind: NativeMetadataKind,
+    ) -> Result<Option<[u8; BLOCK_SIZE]>> {
+        if !self.rnvpc_extend_enabled() {
+            return Ok(None);
+        }
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let key = NativeMetadataKey::new(self.rnvpc_fs_id, native_block);
+        let Some(sidecar) = pool.native_metadata_latest_record(key)? else {
+            return Ok(None);
+        };
+        if sidecar.kind()? != kind || sidecar.state()? == NativeMetadataLatestCopyState::LatestOnSsd
+        {
+            return Ok(None);
+        }
+        let mut block = [0u8; BLOCK_SIZE];
+        let _ = pool.read_native_metadata(key, &mut block)?;
+        Ok(Some(block))
+    }
+
+    fn mutate_native_metadata_block(
+        &self,
+        native_block: Ext4Bid,
+        kind: NativeMetadataKind,
+        patch_fn: impl FnOnce(&mut [u8; BLOCK_SIZE]) -> Result<()>,
+    ) -> Result<u64> {
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let mut baseline = [0u8; BLOCK_SIZE];
+        self.block_device
+            .read_bytes(Bid::new(native_block).to_offset(), &mut baseline)
+            .map_err(|_| Error::with_message(Errno::EIO, "failed to read native metadata block"))?;
+        let mut guard =
+            pool.acquire_native_metadata(self.rnvpc_fs_id, native_block, kind, &baseline)?;
+        patch_fn(guard.bytes_mut())?;
+        let checksum = guard.image_checksum();
+        pool.publish_native_mutation(guard, checksum)
     }
 
     /// Returns a clone of the loaded journal, or `None` on a non-journaled volume.
@@ -2047,6 +2170,11 @@ impl Ext4 {
             };
             sb.dec_free_inodes()?;
             sb.journal_capture(handle, sb.last_orphan())?;
+            if handle.is_none() && self.rnvpc_extend_enabled() {
+                group.publish_native_inode_allocation(self.rnvpc_fs_id)?;
+                self.publish_native_superblock_image(&sb)?;
+                sb.clear_dirty();
+            }
 
             return Ok(ino);
         }
@@ -2069,6 +2197,11 @@ impl Ext4 {
         if was_allocated {
             sb.inc_free_inodes()?;
             sb.journal_capture(handle, sb.last_orphan())?;
+            if handle.is_none() && self.rnvpc_extend_enabled() {
+                group.publish_native_inode_allocation(self.rnvpc_fs_id)?;
+                self.publish_native_superblock_image(&sb)?;
+                sb.clear_dirty();
+            }
         }
 
         Ok(())
@@ -2564,7 +2697,15 @@ impl Ext4 {
     /// (and whose device bytes are current — recovery has replayed the
     /// log and nothing is in flight).
     fn read_raw_inode(&self, ino: Ext4Ino) -> Result<RawInode> {
-        self.inode_slot(ino)?.read_raw(self.block_device.as_ref())
+        let slot = self.inode_slot(ino)?;
+        if let Some(block) =
+            self.read_native_metadata_block(slot.bid, NativeMetadataKind::InodeTable)?
+        {
+            return Ok(RawInode::from_bytes(
+                &block[slot.offset_in_block..slot.offset_in_block + size_of::<RawInode>()],
+            ));
+        }
+        slot.read_raw(self.block_device.as_ref())
     }
 
     /// Writes back the superblock and every dirty group descriptor/bitmap —
@@ -2592,7 +2733,11 @@ impl Ext4 {
             return Ok(());
         }
         for group in &self.block_groups {
-            group.sync_metadata()?;
+            if self.rnvpc_extend_enabled() {
+                group.publish_native_dirty_metadata(self.rnvpc_fs_id)?;
+            } else {
+                group.sync_metadata()?;
+            }
         }
 
         self.sync_superblock_metadata()
@@ -2645,88 +2790,45 @@ impl Ext4 {
                 "allocation range crosses block group",
             )));
         }
-        let group_u32 = u32::try_from(group)
-            .map_err(|_| AllocationRangePersistFailure::before(Error::new(Errno::EOVERFLOW)))?;
         let pool = crate::fs::rnvpc::pool()
             .ok_or_else(|| AllocationRangePersistFailure::before(Error::new(Errno::EINVAL)))?;
-        let cache =
-            crate::fs::rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
         let block_group = &self.block_groups[group];
-
-        loop {
-            let (mut gate, bits, words) = block_group
-                .lock_allocation_bitmap_words(blocks.clone(), desired_allocated)
-                .map_err(AllocationRangePersistFailure::before)?;
-            if let Some(chunks) = gate.resident_chunks() {
-                allocation_metrics::BITMAP_PERSIST_CALLS.record(1);
-                allocation_metrics::BITMAP_WORDS
-                    .record(u64::try_from(words.len() / size_of::<u64>()).unwrap_or(u64::MAX));
-                let result = if allocated {
-                    cache.persist_allocated_range_with_chunks(
-                        self.rnvpc_fs_id,
-                        group_u32,
-                        bits.clone(),
-                        &words,
-                        chunks,
-                    )
-                } else {
-                    cache.persist_freed_range_with_chunks(
-                        self.rnvpc_fs_id,
-                        group_u32,
-                        bits.clone(),
-                        &words,
-                        chunks,
-                    )
-                };
-                match result {
-                    Ok(()) => {
-                        if release_after_persist {
-                            self.release_rnvpce_range_locked(block_group, &bits, &mut gate)?;
-                        }
-                        break;
-                    }
-                    Err(failure)
-                        if !failure.is_uncertain()
-                            && matches!(failure.errno(), Errno::ENOENT | Errno::ESTALE) =>
-                    {
-                        gate.clear_resident_chunks();
-                        continue;
-                    }
-                    Err(failure) => return Err(failure),
-                }
-            }
-
-            drop(gate);
-            let (mut gate, bitmap, free_blocks) = if let Some(desired) = desired_allocated {
-                block_group
-                    .lock_allocation_bitmap_snapshot_with_override(blocks.clone(), desired)
-                    .map_err(AllocationRangePersistFailure::before)?
-            } else {
-                block_group.lock_allocation_bitmap_snapshot()
-            };
-            if gate.resident_chunks().is_some() {
-                continue;
-            }
-            cache
-                .publish_dirty_bitmap(self.rnvpc_fs_id, group_u32, bitmap, free_blocks)
-                .map_err(AllocationRangePersistFailure::uncertain)?;
-            let chunks = cache
-                .resident_chunk_refs(self.rnvpc_fs_id, group_u32)
-                .map_err(AllocationRangePersistFailure::uncertain)?;
-            gate.set_resident_chunks(chunks);
-            allocation_metrics::BITMAP_PERSIST_CALLS.record(1);
-            allocation_metrics::BITMAP_WORDS.record((BLOCK_SIZE / size_of::<u64>()) as u64);
-            if release_after_persist {
-                let bits =
-                    u16::try_from(blocks.start - block_group.first_block()).map_err(|_| {
-                        AllocationRangePersistFailure::uncertain(Error::new(Errno::EOVERFLOW))
-                    })?
-                        ..u16::try_from(blocks.end - block_group.first_block()).map_err(|_| {
-                            AllocationRangePersistFailure::uncertain(Error::new(Errno::EOVERFLOW))
-                        })?;
-                self.release_rnvpce_range_locked(block_group, &bits, &mut gate)?;
-            }
-            break;
+        let (mut gate, bitmap, _free_blocks) = if let Some(desired) = desired_allocated {
+            block_group
+                .lock_allocation_bitmap_snapshot_with_override(blocks.clone(), desired)
+                .map_err(AllocationRangePersistFailure::before)?
+        } else {
+            block_group.lock_allocation_bitmap_snapshot()
+        };
+        let native_block = block_group.block_bitmap_bid();
+        let mut native = pool
+            .acquire_native_metadata(
+                self.rnvpc_fs_id,
+                native_block,
+                NativeMetadataKind::BlockBitmap,
+                &bitmap,
+            )
+            .map_err(AllocationRangePersistFailure::before)?;
+        native.bytes_mut().copy_from_slice(&bitmap);
+        let checksum = native.image_checksum();
+        pool.publish_native_mutation(native, checksum)
+            .map_err(AllocationRangePersistFailure::uncertain)?;
+        block_group
+            .publish_native_group_descriptor(self.rnvpc_fs_id)
+            .map_err(AllocationRangePersistFailure::uncertain)?;
+        self.sync_superblock_metadata()
+            .map_err(AllocationRangePersistFailure::uncertain)?;
+        gate.set_native_bitmap_resident();
+        allocation_metrics::BITMAP_PERSIST_CALLS.record(1);
+        allocation_metrics::BITMAP_WORDS.record((BLOCK_SIZE / size_of::<u64>()) as u64);
+        if release_after_persist {
+            let bits = u16::try_from(blocks.start - block_group.first_block()).map_err(|_| {
+                AllocationRangePersistFailure::uncertain(Error::new(Errno::EOVERFLOW))
+            })?
+                ..u16::try_from(blocks.end - block_group.first_block()).map_err(|_| {
+                    AllocationRangePersistFailure::uncertain(Error::new(Errno::EOVERFLOW))
+                })?;
+            self.release_rnvpce_range_locked(block_group, &bits, &mut gate)?;
         }
         self.request_allocation_writeback();
         Ok(())
@@ -2763,23 +2865,33 @@ impl Ext4 {
     ) -> Result<()> {
         self.ensure_not_shutdown()?;
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let cache =
-            crate::fs::rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
-        let selected = cache
-            .selected_image(self.rnvpc_fs_id, group)?
-            .ok_or_else(|| Error::new(Errno::ESTALE))?;
-        if selected.generation() != generation {
-            return_errno_with_message!(Errno::ESTALE, "allocation writeback generation changed");
-        }
         let block_group = self
             .block_groups
             .get(usize::try_from(group).map_err(|_| Error::new(Errno::EOVERFLOW))?)
             .ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let (mut state, bitmap, free_blocks) = block_group.lock_allocation_bitmap_snapshot();
+        let (mut state, _, _) = block_group.lock_allocation_bitmap_snapshot();
         let writeback_generation = state.begin().ok_or_else(|| {
             Error::with_message(Errno::EBUSY, "allocation group writeback is already active")
         })?;
         drop(state);
+
+        let native_key = NativeMetadataKey::new(self.rnvpc_fs_id, block_group.block_bitmap_bid());
+        let writeback = match pool.begin_native_handoff(native_key) {
+            Ok(writeback) if writeback.generation() == generation => writeback,
+            Ok(_) => {
+                block_group.lock_allocation().abort(writeback_generation);
+                return_errno_with_message!(
+                    Errno::ESTALE,
+                    "allocation writeback generation changed"
+                );
+            }
+            Err(error) => {
+                block_group.lock_allocation().abort(writeback_generation);
+                return Err(error);
+            }
+        };
+        let bitmap = *writeback.bytes();
+        let free_blocks = bitmap.iter().map(|byte| byte.count_zeros()).sum();
 
         let write_result = (|| {
             block_group.write_allocation_bitmap_snapshot(&bitmap, free_blocks)?;
@@ -2808,13 +2920,30 @@ impl Ext4 {
             self.request_allocation_writeback();
             return_errno_with_message!(Errno::ESTALE, "allocation changed during writeback");
         }
-        if let Err(error) = cache.finish_latest_copy_handoff(self.rnvpc_fs_id, group, generation) {
+        if let Err(error) = pool.finish_native_handoff(native_key, generation) {
             state.abort(writeback_generation);
             return Err(error);
         }
-        state.clear_resident_chunks();
+        state.clear_native_bitmap_resident();
         let handed_off = state.finish(writeback_generation).unwrap_or(false);
         debug_assert!(handed_off);
+        Ok(())
+    }
+
+    fn publish_native_superblock_image(&self, sb: &SuperBlock) -> Result<()> {
+        self.mutate_native_metadata_block(0, NativeMetadataKind::Superblock, |block| {
+            let start = SUPER_BLOCK_OFFSET % BLOCK_SIZE;
+            let end = start + size_of::<RawSuperBlock>();
+            let mut raw = RawSuperBlock::from_bytes(&block[start..end]);
+            sb.write_free_blocks_count(&mut raw);
+            raw.free_inodes_count = sb.free_inodes_count();
+            raw.feature_incompat = sb.feature_incompat().bits();
+            if sb.has_metadata_csum() {
+                raw.checksum = SuperBlock::superblock_checksum(&raw);
+            }
+            block[start..end].copy_from_slice(raw.as_bytes());
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -2824,6 +2953,11 @@ impl Ext4 {
             sb.reconcile_free_blocks(self.block_capacity.physical_free())?;
         }
         if sb.is_dirty() {
+            if self.rnvpc_extend_enabled() {
+                self.publish_native_superblock_image(&sb)?;
+                sb.clear_dirty();
+                return Ok(());
+            }
             // RMW the on-disk superblock: patch only the free-block and
             // free-inode counters and the incompatible-feature bits so every
             // other on-disk field is preserved losslessly. `feature_incompat` is
@@ -2896,6 +3030,25 @@ impl Ext4 {
     /// The owning group performs the on-disk load; this method only routes the
     /// inode number to its group.
     pub(super) fn read_inode_desc(&self, ino: Ext4Ino) -> Result<InodeDesc> {
+        if self.rnvpc_extend_enabled() {
+            let slot = self.inode_slot(ino)?;
+            if let Some(block) =
+                self.read_native_metadata_block(slot.bid, NativeMetadataKind::InodeTable)?
+            {
+                let raw = RawInode::from_bytes(
+                    &block[slot.offset_in_block..slot.offset_in_block + size_of::<RawInode>()],
+                );
+                let sb = self.super_block.read();
+                if sb.has_metadata_csum() {
+                    InodeDesc::verify_inode_checksum(
+                        &raw,
+                        sb.metadata_csum_seed().derive_inode(ino, raw.generation),
+                        sb.inode_size(),
+                    )?;
+                }
+                return InodeDesc::try_from(&raw);
+            }
+        }
         let journal = self.journal();
         self.find_group(ino)?
             .read_inode_desc(ino, journal.as_deref())
@@ -3007,10 +3160,19 @@ impl Ext4 {
         // everything else (`extra_isize`, checksums, generation, xattr tail, osd
         // fields) losslessly, then write it through. The device is current
         // here, so the RMW is safe.
-        let mut raw = self
-            .block_device
-            .read_val::<RawInode>(slot.device_offset())
-            .map_err(|_| Error::with_message(Errno::EIO, "failed to read inode for writeback"))?;
+        let mut raw = if let Some(block) =
+            self.read_native_metadata_block(slot.bid, NativeMetadataKind::InodeTable)?
+        {
+            RawInode::from_bytes(
+                &block[slot.offset_in_block..slot.offset_in_block + size_of::<RawInode>()],
+            )
+        } else {
+            self.block_device
+                .read_val::<RawInode>(slot.device_offset())
+                .map_err(|_| {
+                    Error::with_message(Errno::EIO, "failed to read inode for writeback")
+                })?
+        };
 
         // Size (size_high only carries the high 32 bits for regular files).
         raw.size_lo = desc.size() as u32;
@@ -3057,9 +3219,17 @@ impl Ext4 {
             InodeDesc::stamp_inode_checksum(&mut raw, iseed, inode_size);
         }
 
-        self.block_device
-            .write_val(slot.device_offset(), &raw)
-            .map_err(|_| Error::with_message(Errno::EIO, "failed to write inode"))?;
+        if self.rnvpc_extend_enabled() {
+            self.mutate_native_metadata_block(slot.bid, NativeMetadataKind::InodeTable, |block| {
+                let start = slot.offset_in_block;
+                block[start..start + size_of::<RawInode>()].copy_from_slice(raw.as_bytes());
+                Ok(())
+            })?;
+        } else {
+            self.block_device
+                .write_val(slot.device_offset(), &raw)
+                .map_err(|_| Error::with_message(Errno::EIO, "failed to write inode"))?;
+        }
         Ok(())
     }
 
@@ -3205,9 +3375,21 @@ impl Ext4 {
         // See `write_back_inode_desc`: suppress the direct write under a handle so
         // the inode reaches its final location only via checkpoint (WAL).
         if handle.is_none() {
-            self.block_device
-                .write_val(slot.device_offset(), &raw)
-                .map_err(|_| Error::with_message(Errno::EIO, "failed to write new inode"))?;
+            if self.rnvpc_extend_enabled() {
+                self.mutate_native_metadata_block(
+                    slot.bid,
+                    NativeMetadataKind::InodeTable,
+                    |block| {
+                        let start = slot.offset_in_block;
+                        block[start..start + size_of::<RawInode>()].copy_from_slice(raw.as_bytes());
+                        Ok(())
+                    },
+                )?;
+            } else {
+                self.block_device
+                    .write_val(slot.device_offset(), &raw)
+                    .map_err(|_| Error::with_message(Errno::EIO, "failed to write new inode"))?;
+            }
         }
         Ok(())
     }

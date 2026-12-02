@@ -400,6 +400,19 @@ impl SuperBlock {
         Ok(())
     }
 
+    /// Replaces the recovered free-inode count after rebuilding it from the
+    /// latest inode bitmap images.
+    pub(super) fn reconcile_free_inodes(&mut self, count: u32) -> Result<bool> {
+        if count > self.inodes_count {
+            return_errno_with_message!(Errno::EIO, "free inode counter exceeds total inodes");
+        }
+        if self.free_inodes_count == count {
+            return Ok(false);
+        }
+        self.free_inodes_count = count;
+        Ok(true)
+    }
+
     pub(super) const fn nr_inode_table_blocks_per_group(&self) -> u32 {
         self.nr_inode_table_blocks_per_group
     }

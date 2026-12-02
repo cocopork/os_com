@@ -17,6 +17,7 @@ use super::{
         ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PersistentMetadataKind,
         PersistentObjectRef, SpaceReservationRecord,
     },
+    native_metadata::is_native_image_object_key,
     pcache_layout::{InodePcAnchor, PcObjectType, PersistentPageRef, WAL_FRAME_COUNT},
     pcache_store::{PersistentMetadataStore, typed_object_index, typed_object_type},
     persist::PersistEngine,
@@ -327,6 +328,9 @@ pub(super) fn reconcile_profiled(
             pcache_owners.insert(owner);
             continue;
         }
+        if is_native_image_object_key(key) {
+            continue;
+        }
         match pool.persistent_metadata_kind(reference)? {
             PersistentMetadataKind::AllocationGroupDirectory => {
                 managed.insert(owner);
@@ -405,6 +409,9 @@ pub(super) fn reconcile_profiled(
     // payload remains interpretable recovery evidence for an interrupted
     // allocation transaction.
     for reference in pool.committed_metadata_refs() {
+        if is_native_image_object_key(pool.persistent_metadata_key(reference)?) {
+            continue;
+        }
         if pool.persistent_metadata_kind(reference)? != PersistentMetadataKind::AllocationIntent {
             continue;
         }
@@ -560,6 +567,9 @@ pub(super) fn reconcile_profiled(
     // foreground admission starts.
     for reference in pool.committed_metadata_refs() {
         let key = pool.persistent_metadata_key(reference)?;
+        if is_native_image_object_key(key) {
+            continue;
+        }
         if typed_object_type(key.page_index).is_some() {
             continue;
         }
@@ -585,6 +595,9 @@ pub(super) fn reconcile_profiled(
     let allocation_start = now_ns(profiling);
     for reference in pool.committed_metadata_refs() {
         let key = pool.persistent_metadata_key(reference)?;
+        if is_native_image_object_key(key) {
+            continue;
+        }
         if typed_object_type(key.page_index).is_some() {
             continue;
         }

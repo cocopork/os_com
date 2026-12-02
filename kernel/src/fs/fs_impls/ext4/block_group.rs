@@ -50,7 +50,10 @@ use super::{
     prelude::*,
     super_block::SuperBlock,
 };
-use crate::fs::rnvpc::{allocation_metadata::AllocationGroupImage, metadata::PersistentObjectRef};
+use crate::fs::rnvpc::{
+    allocation_metadata::AllocationGroupImage, metadata::PersistentObjectRef,
+    native_metadata::NativeMetadataKind,
+};
 
 /// `bg_flags` bit: the group's inode bitmap and inode table are uninitialized
 /// (`EXT4_BG_INODE_UNINIT`). No inode has ever been allocated here; the on-disk
@@ -299,7 +302,7 @@ impl BlockGroupDesc {
         self.inode_table_bid
     }
 
-    pub(super) const fn block_bitmap_bid(&self) -> Ext4Bid {
+    pub(super) fn block_bitmap_bid(&self) -> Ext4Bid {
         self.block_bitmap_bid
     }
 
@@ -455,6 +458,7 @@ pub(super) struct AllocationWritebackState {
     data_migration_owner: Option<u64>,
     next_owner_generation: u64,
     resident_chunks: Option<[PersistentObjectRef; 2]>,
+    native_bitmap_resident: bool,
 }
 
 impl AllocationWritebackState {
@@ -466,6 +470,7 @@ impl AllocationWritebackState {
             data_migration_owner: None,
             next_owner_generation: 1,
             resident_chunks: None,
+            native_bitmap_resident: false,
         }
     }
 
@@ -478,6 +483,7 @@ impl AllocationWritebackState {
             data_migration_owner: None,
             next_owner_generation: 1,
             resident_chunks: None,
+            native_bitmap_resident: false,
         }
     }
 
@@ -503,6 +509,18 @@ impl AllocationWritebackState {
 
     pub(super) fn clear_resident_chunks(&mut self) {
         self.resident_chunks = None;
+    }
+
+    pub(super) const fn native_bitmap_resident(&self) -> bool {
+        self.native_bitmap_resident
+    }
+
+    pub(super) fn set_native_bitmap_resident(&mut self) {
+        self.native_bitmap_resident = true;
+    }
+
+    pub(super) fn clear_native_bitmap_resident(&mut self) {
+        self.native_bitmap_resident = false;
     }
 
     pub(super) const fn has_migration_owner(&self) -> bool {
@@ -857,6 +875,175 @@ impl BlockGroup {
         metadata.free_index = Some(FreeSpaceIndex::new(&metadata.block_bitmap));
         self.refresh_allocation_summary(&mut metadata);
         allocation.mark_dirty();
+        Ok(())
+    }
+
+    /// Installs a byte-identical NVM-latest inode bitmap into the allocator's
+    /// runtime view during mount recovery.
+    pub(super) fn install_native_inode_bitmap(&self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() != BLOCK_SIZE {
+            return_errno_with_message!(Errno::EINVAL, "native inode bitmap is not block-sized");
+        }
+        let capacity = u16::try_from(self.nr_inodes_per_group)
+            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        let bitmap = IdBitmap::from_buf(bytes.to_vec().into_boxed_slice(), capacity);
+        let mut metadata = self.metadata.write();
+        metadata.inode_bitmap = Dirty::new(bitmap);
+        Ok(())
+    }
+
+    /// Installs this group's descriptor from its shared native GDT block.
+    pub(super) fn install_native_group_descriptor(&self, block: &[u8]) -> Result<()> {
+        if block.len() != BLOCK_SIZE {
+            return_errno_with_message!(Errno::EINVAL, "native GDT image is not block-sized");
+        }
+        let off = self.desc_offset % BLOCK_SIZE;
+        let desc = if self.desc_size as usize >= size_of::<RawBlockGroup64>() {
+            let raw = RawBlockGroup64 {
+                lo: RawBlockGroup::from_bytes(&block[off..off + size_of::<RawBlockGroup>()]),
+                hi: RawBlockGroupHi::from_bytes(
+                    &block[off + size_of::<RawBlockGroup>()
+                        ..off + size_of::<RawBlockGroup64>()],
+                ),
+            };
+            if let Some(seed) = self.csum_seed {
+                BlockGroupDesc::verify_group_desc_checksum(
+                    &raw.lo,
+                    Some(&raw.hi),
+                    self.group_idx as u32,
+                    seed,
+                )?;
+            }
+            BlockGroupDesc::from_raw(&raw.lo, Some(&raw.hi))
+        } else {
+            let raw = RawBlockGroup::from_bytes(&block[off..off + size_of::<RawBlockGroup>()]);
+            if let Some(seed) = self.csum_seed {
+                BlockGroupDesc::verify_group_desc_checksum(
+                    &raw,
+                    None,
+                    self.group_idx as u32,
+                    seed,
+                )?;
+            }
+            BlockGroupDesc::from_raw(&raw, None)
+        };
+        self.metadata.write().desc = Dirty::new(desc);
+        Ok(())
+    }
+
+    pub(super) fn block_bitmap_bid(&self) -> Ext4Bid {
+        self.metadata.read().desc.block_bitmap_bid()
+    }
+
+    pub(super) fn inode_bitmap_bid(&self) -> Ext4Bid {
+        self.metadata.read().desc.inode_bitmap_bid()
+    }
+
+    pub(super) fn descriptor_block_bid(&self) -> Ext4Bid {
+        (self.desc_offset / BLOCK_SIZE) as Ext4Bid
+    }
+
+    fn publish_native_block(
+        &self,
+        fs_id: u64,
+        native_block: Ext4Bid,
+        kind: NativeMetadataKind,
+        patch_fn: impl FnOnce(&mut [u8; BLOCK_SIZE]) -> Result<()>,
+    ) -> Result<u64> {
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let mut baseline = [0u8; BLOCK_SIZE];
+        self.block_device
+            .read_bytes(Bid::new(native_block).to_offset(), &mut baseline)
+            .map_err(|_| Error::with_message(Errno::EIO, "failed to read native metadata block"))?;
+        let mut guard = pool.acquire_native_metadata(fs_id, native_block, kind, &baseline)?;
+        patch_fn(guard.bytes_mut())?;
+        let checksum = guard.image_checksum();
+        pool.publish_native_mutation(guard, checksum)
+    }
+
+    pub(super) fn publish_native_group_descriptor(&self, fs_id: u64) -> Result<u64> {
+        let metadata = self.metadata.read();
+        self.publish_native_block(
+            fs_id,
+            self.descriptor_block_bid(),
+            NativeMetadataKind::GroupDescriptorTable,
+            |block| {
+                metadata.desc.patch_into(block, self.desc_offset);
+                self.stamp_desc_csum_in_block(block, &metadata);
+                Ok(())
+            },
+        )
+    }
+
+    pub(super) fn publish_native_inode_allocation(&self, fs_id: u64) -> Result<()> {
+        let metadata = self.metadata.read();
+        let bitmap = metadata.inode_bitmap.as_bytes().to_vec();
+        let bitmap_bid = metadata.desc.inode_bitmap_bid();
+        drop(metadata);
+        self.publish_native_block(
+            fs_id,
+            bitmap_bid,
+            NativeMetadataKind::InodeBitmap,
+            |block| {
+                block.copy_from_slice(&bitmap);
+                Ok(())
+            },
+        )?;
+        self.publish_native_group_descriptor(fs_id)?;
+        Ok(())
+    }
+
+    /// Publishes every dirty native allocation block to NVM without writing an
+    /// NVM-latest block directly to SSD. The group metadata write lock keeps
+    /// the snapshots and the dirty-bit clear in one serialization domain.
+    pub(super) fn publish_native_dirty_metadata(&self, fs_id: u64) -> Result<()> {
+        let mut metadata = self.metadata.write();
+
+        if metadata.block_bitmap.is_dirty() {
+            let bitmap_bid = metadata.desc.block_bitmap_bid();
+            let bitmap = metadata.block_bitmap.as_bytes().to_vec();
+            self.publish_native_block(
+                fs_id,
+                bitmap_bid,
+                NativeMetadataKind::BlockBitmap,
+                |block| {
+                    block.copy_from_slice(&bitmap);
+                    Ok(())
+                },
+            )?;
+            metadata.block_bitmap.clear_dirty();
+            self.allocation_gate.lock().set_native_bitmap_resident();
+        }
+
+        if metadata.inode_bitmap.is_dirty() {
+            let bitmap_bid = metadata.desc.inode_bitmap_bid();
+            let bitmap = metadata.inode_bitmap.as_bytes().to_vec();
+            self.publish_native_block(
+                fs_id,
+                bitmap_bid,
+                NativeMetadataKind::InodeBitmap,
+                |block| {
+                    block.copy_from_slice(&bitmap);
+                    Ok(())
+                },
+            )?;
+            metadata.inode_bitmap.clear_dirty();
+        }
+
+        if metadata.desc.is_dirty() {
+            self.publish_native_block(
+                fs_id,
+                self.descriptor_block_bid(),
+                NativeMetadataKind::GroupDescriptorTable,
+                |block| {
+                    metadata.desc.patch_into(block, self.desc_offset);
+                    self.stamp_desc_csum_in_block(block, &metadata);
+                    Ok(())
+                },
+            )?;
+            metadata.desc.clear_dirty();
+        }
+
         Ok(())
     }
 

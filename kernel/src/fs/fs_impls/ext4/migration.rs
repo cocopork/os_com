@@ -523,22 +523,18 @@ impl Ext4 {
 
     fn writeback_one_allocation_group(&self) -> Result<bool> {
         let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let cache = rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
-        let mut resident = cache.resident_groups(self.rnvpc_fs_id())?;
+        let mut resident = self.resident_native_allocation_groups()?;
         if resident.len() < pool.allocation_group_cache_limit() {
             return Ok(false);
         }
         // Full groups cannot satisfy a future allocation. Otherwise evict the
         // group with the least remaining space before broad free groups.
-        resident.sort_by_key(|group| (group.free_blocks != 0, group.free_blocks, group.group));
+        resident.sort_by_key(|(group, _, free_blocks)| (*free_blocks != 0, *free_blocks, *group));
         let victim = resident[0];
         // This lock coordinates only the pager with sync's final allocation
         // export. rNVPCe data migration does not acquire it.
         let _allocation_export = self.nv_migration_lock.lock();
-        let Some(current) = cache.selected_image(self.rnvpc_fs_id(), victim.group)? else {
-            return Ok(true);
-        };
-        match self.writeback_rnvpce_allocation_group(victim.group, current.generation()) {
+        match self.writeback_rnvpce_allocation_group(victim.0, victim.1) {
             Ok(()) => {}
             Err(error) if matches!(error.error(), Errno::ESTALE | Errno::EBUSY) => {}
             Err(error) => return Err(error),
@@ -1619,13 +1615,12 @@ impl Ext4 {
         // After the device flush, exact-generation transitions transfer
         // source of truth back to SSD and release the resident bitmap chunks.
         let _allocation_export = self.nv_migration_lock.lock();
-        let cache = rnvpc::allocation_metadata::AllocationMetadataCache::new(pool.clone());
         // Export may allocate native extent metadata after the last rTIO
         // target publication. Refresh every resident group so the generation
         // written back below names the exact post-export allocation image.
-        let resident = cache.resident_groups(self.rnvpc_fs_id())?;
-        for group in resident {
-            self.writeback_rnvpce_allocation_group(group.group, group.generation)?;
+        let resident = self.resident_native_allocation_groups()?;
+        for (group, generation, _) in resident {
+            self.writeback_rnvpce_allocation_group(group, generation)?;
         }
         batch_metrics::dump();
         Ok(())

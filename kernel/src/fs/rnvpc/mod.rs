@@ -30,6 +30,7 @@ pub(crate) mod index;
 pub(crate) mod layout;
 pub(crate) mod metadata;
 pub(crate) mod mode;
+pub(crate) mod native_metadata;
 pub(crate) mod pcache_layout;
 pub(crate) mod pcache_store;
 pub(crate) mod persist;

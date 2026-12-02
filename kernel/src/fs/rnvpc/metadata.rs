@@ -23,6 +23,7 @@ pub(crate) enum PersistentMetadataKind {
     AllocationGroupDirectory = 8,
     AllocationBitmapChunk = 9,
     AllocationIntent = 10,
+    NativeMetadataLatestCopy = 11,
 }
 
 impl PersistentMetadataKind {
@@ -36,6 +37,7 @@ impl PersistentMetadataKind {
             8 => Ok(Self::AllocationGroupDirectory),
             9 => Ok(Self::AllocationBitmapChunk),
             10 => Ok(Self::AllocationIntent),
+            11 => Ok(Self::NativeMetadataLatestCopy),
             _ => return_errno_with_message!(Errno::EINVAL, "unknown persistent metadata kind"),
         }
     }
@@ -175,7 +177,7 @@ impl PersistentObjectRef {
         self.slot_plus_one
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if self.is_none() {
             if self.allocation_seq != 0 {
                 return_errno_with_message!(Errno::EINVAL, "null object reference has a generation");
@@ -1321,11 +1323,19 @@ impl PersistentMetadataRecord for InodeRecord {
 
 pub(crate) trait LatestCopyRecord: PersistentMetadataRecord {}
 
-impl LatestCopyRecord for SpaceReservationRecord {}
-impl LatestCopyRecord for AllocationRecord {}
-impl LatestCopyRecord for AllocationIntentRecord {}
 impl LatestCopyRecord for ExtentNodeRecord {}
 impl LatestCopyRecord for InodeRecord {}
+
+/// Marks durable recovery evidence for an in-progress rNVPC protocol.
+///
+/// Protocol records are not selectors for a native EXT4 block's latest copy.
+/// Keeping the classes distinct prevents reservations and intents from
+/// accidentally entering native metadata resolution.
+pub(crate) trait ProtocolRecord: PersistentMetadataRecord {}
+
+impl ProtocolRecord for SpaceReservationRecord {}
+impl ProtocolRecord for AllocationRecord {}
+impl ProtocolRecord for AllocationIntentRecord {}
 
 pub(crate) trait PersistentMetadataRecord: Copy + Pod {
     fn metadata_header(&self) -> &PersistentMetadataHeader;
@@ -1688,7 +1698,7 @@ impl PersistentMetadataRecord for PendingExtentMutationRecord {
     }
 }
 
-impl LatestCopyRecord for PendingExtentMutationRecord {}
+impl ProtocolRecord for PendingExtentMutationRecord {}
 
 // Recovery regression tests: these are newly authored, not recovered source.
 #[cfg(any(test, ktest))]

@@ -38,6 +38,10 @@ use super::{
         PersistentMetadataHeader, PersistentMetadataKind, PersistentMetadataRecord,
         PersistentObjectRef, extent_entry_field_offset,
     },
+    native_metadata::{
+        NativeMetadataDirectory, NativeMetadataImage, NativeMetadataKey,
+        is_native_image_object_key, native_image_object_key,
+    },
     persist::PersistEngine,
     recover,
     redirect_index::{
@@ -439,6 +443,7 @@ pub(crate) struct Rnvpc {
     // Completion checks this inode-sharded directory instead of `state`.
     pending_extent_index: PendingExtentIndex,
     redirects: RedirectDirectory,
+    pub(super) native_metadata: NativeMetadataDirectory,
     recovered_pcache: Mutex<Option<recover::RecoveredPcacheCatalog>>,
     objects: ObjectTable,
     // Diagnostic total only. Admission/freeing uses the slot-protected pins.
@@ -787,6 +792,7 @@ impl Rnvpc {
             repair_workspace: Mutex::new(RepairWorkspace::new(config.meta_reserve_pages())),
             pending_extent_index: PendingExtentIndex::new(),
             redirects: RedirectDirectory::new()?,
+            native_metadata: NativeMetadataDirectory::new(),
             recovered_pcache: Mutex::new(None),
             allocation: AllocationState::new(config)?,
             state: SpinLock::new(PoolState {
@@ -1069,6 +1075,7 @@ impl Rnvpc {
         }
         pool.persist = persist;
         let pool = Arc::new(pool);
+        pool.recover_native_metadata()?;
         recover::reconcile_profiled(&pool, profile.then_some(&mut recovery_profile))?;
         recovery_profile.total_ns = recovery_elapsed_ns(profile, total_start);
         let pool = Arc::try_unwrap(pool)
@@ -2588,6 +2595,62 @@ impl Rnvpc {
         self.persist_metadata_record_inner(key, record, fault, false, None)
     }
 
+    /// Persists one byte-identical native EXT4 metadata block.
+    ///
+    /// The descriptor identifies this slot as a raw image; the page itself has
+    /// no rNVPC header and becomes live only after a sidecar references it.
+    pub(crate) fn persist_native_metadata_image(
+        self: &Arc<Self>,
+        key: NativeMetadataKey,
+        image: &NativeMetadataImage,
+        fault: Option<FaultPoint>,
+    ) -> Result<PersistentObjectRef> {
+        let frame = self.alloc_frame(PoolClass::Metadata)?;
+        let write_result = self.pin_frame(frame)?.write(image.bytes());
+        if let Err(error) = write_result {
+            let _ = self.free_frame(frame);
+            return Err(error);
+        }
+        let object_key = native_image_object_key(key.fs_id(), frame.index() as u64);
+        match self.commit_metadata_frame(frame, object_key, u64::MAX, fault, false, None) {
+            Ok(_) => self.persistent_metadata_ref(frame),
+            Err(error) => {
+                let _ = self.free_frame(frame);
+                Err(error)
+            }
+        }
+    }
+
+    /// Reads a raw native EXT4 metadata image selected by a sidecar.
+    pub(crate) fn read_native_metadata_image(
+        self: &Arc<Self>,
+        reference: PersistentObjectRef,
+    ) -> Result<NativeMetadataImage> {
+        let (_, key) = self.metadata_identity(reference)?;
+        if !is_native_image_object_key(key) {
+            return_errno_with_message!(Errno::EINVAL, "metadata object is not a native image");
+        }
+        let pin = self.pin_persistent_metadata(reference)?;
+        let mut bytes = [0u8; PAGE_SIZE];
+        pin.read(&mut bytes)?;
+        NativeMetadataImage::from_bytes(&bytes)
+    }
+
+    /// Replaces all bytes of an already published native metadata image.
+    pub(crate) fn write_native_metadata_image(
+        self: &Arc<Self>,
+        reference: PersistentObjectRef,
+        image: &NativeMetadataImage,
+    ) -> Result<()> {
+        let (_, key) = self.metadata_identity(reference)?;
+        if !is_native_image_object_key(key) {
+            return_errno_with_message!(Errno::EINVAL, "metadata object is not a native image");
+        }
+        self.persist_latest_metadata_range(reference, 0, image.bytes())
+            .map_err(MetadataRangePersistFailure::into_error)?;
+        self.finish_latest_metadata_range_persist()
+    }
+
     /// Persists a repair record without putting repair images in the global
     /// metadata index. Pending mutation marks pass `indexed = true` because
     /// runtime completion and recovery locate them by logical key.
@@ -3240,6 +3303,9 @@ impl Rnvpc {
     fn extent_references_data(self: &Arc<Self>, target: PersistentObjectRef) -> Result<bool> {
         for reference in self.committed_metadata_refs() {
             let key = self.persistent_metadata_key(reference)?;
+            if is_native_image_object_key(key) {
+                continue;
+            }
             if super::pcache_store::typed_object_type(key.page_index).is_some() {
                 continue;
             }
