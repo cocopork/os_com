@@ -317,6 +317,7 @@ impl NodeBuf {
     /// bytes unchanged, and the cache's untouched old copy still matches them.
     pub(super) fn write_back(
         &mut self,
+        fs: Option<&Ext4>,
         device: &dyn BlockDevice,
         handle: Option<&journal::Handle>,
         csum_seed: Option<InodeCsumSeed>,
@@ -330,7 +331,18 @@ impl NodeBuf {
         if !access.is_live()
             && !cache.is_some_and(|cache| cache.defer_write(self.bid, self.bytes.as_ref()))
         {
-            device.write_val(Bid::new(self.bid).to_offset(), self.bytes.as_ref())?;
+            let published_native = if let Some(fs) = fs {
+                fs.publish_native_metadata_block(
+                    self.bid,
+                    crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+                    self.bytes.as_ref(),
+                )?
+            } else {
+                false
+            };
+            if !published_native {
+                device.write_val(Bid::new(self.bid).to_offset(), self.bytes.as_ref())?;
+            }
         }
         if let Some(cache) = cache {
             cache.store(self.bid, self.bytes.as_ref());

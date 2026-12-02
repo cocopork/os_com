@@ -6041,7 +6041,7 @@ impl InodeInner {
         if !self.is_dirty() {
             return Ok(());
         }
-        if fs.journal().is_none() {
+        if fs.journal().is_none() && !fs.rnvpc_extend_enabled() {
             if let Ok(em) = self.extent_manager() {
                 em.flush_delayed_metadata()?;
             }
@@ -6107,6 +6107,11 @@ impl InodeInner {
         }
 
         fs.write_back_inode_desc(ino, &capture_desc, &root, None)?;
+        if fs.rnvpc_extend_enabled()
+            && let Ok(em) = self.extent_manager()
+        {
+            em.flush_deferred_native_updates()?;
+        }
         self.mapped_size = capture_desc.size() as usize;
         self.clear_dirty();
         if self

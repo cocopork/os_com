@@ -554,12 +554,12 @@ impl ExtentManager {
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let fs = self.fs()?;
-        let nojournal = fs.journal().is_none();
+        let nojournal = fs.journal().is_none() && !fs.rnvpc_extend_enabled();
         {
             let mut tree = self.state.write();
             if nojournal {
                 // Retry retained after-images before another tree edit.
-                tree.finish_metadata_batch(fs.block_device().as_ref())?;
+                tree.finish_metadata_batch(&fs)?;
                 tree.begin_metadata_batch();
             }
             assert!(tree.delayed_owner.replace(owner).is_none());
@@ -568,7 +568,7 @@ impl ExtentManager {
         let mut tree = self.state.write();
         tree.delayed_owner = None;
         let persisted = if nojournal {
-            tree.finish_metadata_batch(fs.block_device().as_ref())
+            tree.finish_metadata_batch(&fs)
         } else {
             Ok(())
         };
@@ -580,9 +580,12 @@ impl ExtentManager {
 
     pub(super) fn flush_delayed_metadata(&self) -> Result<()> {
         let fs = self.fs()?;
-        self.state
-            .write()
-            .finish_metadata_batch(fs.block_device().as_ref())
+        self.state.write().finish_metadata_batch(&fs)
+    }
+
+    pub(super) fn flush_deferred_native_updates(&self) -> Result<()> {
+        let fs = self.fs()?;
+        self.state.write().flush_deferred_native_updates(&fs)
     }
 
     /// Coalesces nojournal node after-images under the owning inode write lock.
@@ -593,19 +596,16 @@ impl ExtentManager {
         operation: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let fs = self.fs()?;
-        if fs.journal().is_some() {
+        if fs.journal().is_some() || fs.rnvpc_extend_enabled() {
             return operation();
         }
         {
             let tree = self.state.write();
-            tree.finish_metadata_batch(fs.block_device().as_ref())?;
+            tree.finish_metadata_batch(&fs)?;
             tree.begin_metadata_batch();
         }
         let result = operation();
-        let persisted = self
-            .state
-            .write()
-            .finish_metadata_batch(fs.block_device().as_ref());
+        let persisted = self.state.write().finish_metadata_batch(&fs);
         match result {
             Ok(value) => persisted.map(|()| value),
             Err(error) => Err(error),

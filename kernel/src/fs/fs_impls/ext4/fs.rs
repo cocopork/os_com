@@ -841,7 +841,7 @@ impl Ext4 {
         Ok(Some(block))
     }
 
-    fn mutate_native_metadata_block(
+    pub(in crate::fs::fs_impls::ext4) fn mutate_native_metadata_block(
         &self,
         native_block: Ext4Bid,
         kind: NativeMetadataKind,
@@ -859,6 +859,25 @@ impl Ext4 {
         let generation = pool.publish_native_mutation(guard, checksum)?;
         self.request_allocation_writeback();
         Ok(generation)
+    }
+
+    /// Publishes one complete native EXT4 metadata block into its NVM image.
+    /// Returns `false` when rNVPCe is disabled and the caller must use its
+    /// ordinary journal/device write path.
+    pub(in crate::fs::fs_impls::ext4) fn publish_native_metadata_block(
+        &self,
+        native_block: Ext4Bid,
+        kind: NativeMetadataKind,
+        bytes: &[u8; BLOCK_SIZE],
+    ) -> Result<bool> {
+        if !self.rnvpc_extend_enabled() {
+            return Ok(false);
+        }
+        self.mutate_native_metadata_block(native_block, kind, |image| {
+            image.copy_from_slice(bytes);
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     /// Returns a clone of the loaded journal, or `None` on a non-journaled volume.

@@ -444,6 +444,48 @@ fn rnvpce_native_metadata_residency() {
 }
 
 #[ktest]
+fn native_range_write_orders_redirect_before_inode_visibility() {
+    use core::cell::Cell;
+
+    use super::native_write_transaction::{NativeRangeWritePlan, commit_native_range_write};
+
+    let pool = pool();
+    let plan = NativeRangeWritePlan::new(
+        53,
+        11,
+        800,
+        256,
+        256,
+        0..PAGE_SIZE as u64,
+        0,
+        Vec::new(),
+        true,
+    )
+    .unwrap();
+    let redirect_published = Cell::new(false);
+    let committed = commit_native_range_write(
+        &pool,
+        &plan,
+        &[0u8; PAGE_SIZE],
+        || {
+            redirect_published.set(true);
+            Ok(7u64)
+        },
+        |inode| {
+            assert!(redirect_published.get());
+            inode[0] = 0xa5;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(committed.into_redirect_result(), 7);
+    let mut image = [0u8; PAGE_SIZE];
+    pool.read_native_metadata(plan.inode_key(), &mut image)
+        .unwrap();
+    assert_eq!(image[256], 0xa5);
+}
+
+#[ktest]
 fn native_metadata_recovery_and_stale_writeback_keep_new_nvm_image() {
     let (image, config, pool) = restartable_pool();
     let key = NativeMetadataKey::new(42, 123);

@@ -51,6 +51,15 @@ const INTERIOR_MAX: usize = NODE_CAPACITY;
 /// 512-byte sectors per filesystem block; the unit `i_blocks` is counted in.
 const SECTORS_PER_BLOCK: u64 = (BLOCK_SIZE / SECTOR_SIZE) as u64;
 
+/// Native extent-split persistence boundaries exercised by crash tests.
+#[cfg(ktest)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeSplitFault {
+    FreshChildrenPersisted,
+    RoutingPointerPersisted,
+    OldNodesCleaned,
+}
+
 // Benchmark-only observability switches. `node_cache=0` preserves the old
 // journal-funnel read path while leaving all mapping and journal semantics
 // untouched, which makes it a valid A/B control for NodeCache.
@@ -262,7 +271,7 @@ impl NodeCache {
         inner.batching = true;
     }
 
-    fn finish_batch(&self, device: &dyn BlockDevice) -> Result<()> {
+    fn finish_batch(&self, fs: &Ext4, device: &dyn BlockDevice) -> Result<()> {
         self.inner.lock().batching = false;
         loop {
             // The owning extent-tree write lock serializes edits across this
@@ -276,7 +285,13 @@ impl NodeCache {
             let Some((bid, bytes)) = next else {
                 return Ok(());
             };
-            device.write_val(Bid::new(bid).to_offset(), bytes.as_ref())?;
+            if !fs.publish_native_metadata_block(
+                bid,
+                crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+                bytes.as_ref(),
+            )? {
+                device.write_val(Bid::new(bid).to_offset(), bytes.as_ref())?;
+            }
             self.inner.lock().pending.remove(&bid);
         }
     }
@@ -383,6 +398,12 @@ pub(in crate::fs::fs_impls::ext4::inode) struct ExtentTree {
     /// manager) can record its visited extents and probe its no-hole fast
     /// path (Q3) — via [`Self::es_cache`], the field itself stays private.
     es_cache: EsCache,
+    /// Old-node after-images that may be published only after an inline-root
+    /// update has reached the native inode-table image. Until then the old SSD
+    /// tree remains complete and fresh split nodes are unreachable orphans.
+    deferred_native_updates: BTreeMap<Ext4Bid, Box<[u8; BLOCK_SIZE]>>,
+    #[cfg(ktest)]
+    native_split_fault: Option<NativeSplitFault>,
     pub(super) delayed_owner: Option<u64>,
 }
 
@@ -414,6 +435,9 @@ impl ExtentTree {
             dirty: false,
             node_cache: NodeCache::new(),
             es_cache: EsCache::new(),
+            deferred_native_updates: BTreeMap::new(),
+            #[cfg(ktest)]
+            native_split_fault: None,
             delayed_owner: None,
         })
     }
@@ -433,6 +457,9 @@ impl ExtentTree {
             dirty: false,
             node_cache: NodeCache::new(),
             es_cache: EsCache::new(),
+            deferred_native_updates: BTreeMap::new(),
+            #[cfg(ktest)]
+            native_split_fault: None,
             delayed_owner: None,
         }
     }
@@ -710,8 +737,43 @@ impl ExtentTree {
         self.node_cache.begin_batch();
     }
 
-    pub(super) fn finish_metadata_batch(&self, device: &dyn BlockDevice) -> Result<()> {
-        self.node_cache.finish_batch(device)
+    pub(super) fn finish_metadata_batch(&self, fs: &Ext4) -> Result<()> {
+        self.node_cache.finish_batch(fs, fs.block_device().as_ref())
+    }
+
+    /// Publishes old-node cleanup images after the native inode root that
+    /// exposes their split siblings is durable in NVM.
+    pub(super) fn flush_deferred_native_updates(&mut self, fs: &Ext4) -> Result<()> {
+        loop {
+            let Some((bid, bytes)) = self
+                .deferred_native_updates
+                .first_key_value()
+                .map(|(&bid, bytes)| (bid, bytes.clone()))
+            else {
+                return Ok(());
+            };
+            fs.publish_native_metadata_block(
+                bid,
+                crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+                bytes.as_ref(),
+            )?;
+            self.node_cache.store(bid, bytes.as_ref());
+            self.deferred_native_updates.remove(&bid);
+        }
+    }
+
+    #[cfg(ktest)]
+    fn set_native_split_fault(&mut self, fault: NativeSplitFault) {
+        self.native_split_fault = Some(fault);
+    }
+
+    #[cfg(ktest)]
+    fn inject_native_split_fault(&mut self, point: NativeSplitFault) -> Result<()> {
+        if self.native_split_fault == Some(point) {
+            self.native_split_fault = None;
+            return_errno_with_message!(Errno::EIO, "injected native extent-split crash");
+        }
+        Ok(())
     }
 
     pub(super) fn allocation_intent(&self, fallback: AllocIntent) -> AllocIntent {
@@ -862,7 +924,13 @@ impl ExtentTree {
                 }
             }
             leaf.replace_extent_at(insert_pos - 1, &merged, es);
-            leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+            leaf.write_back(
+                Some(fs),
+                device.as_ref(),
+                handle,
+                csum_seed,
+                Some(&self.node_cache),
+            )?;
             return Ok(InPlaceInsert::Inserted);
         }
 
@@ -899,6 +967,7 @@ impl ExtentTree {
 
         // The leaf lands last (see above).
         path.levels[leaf_level].node.write_back(
+            Some(fs),
             device.as_ref(),
             handle,
             csum_seed,
@@ -933,9 +1002,13 @@ impl ExtentTree {
             }
             let parent = &mut path.levels[level - 1];
             parent.node.set_index_key_at(parent.pos, new_key);
-            parent
-                .node
-                .write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+            parent.node.write_back(
+                Some(fs),
+                device.as_ref(),
+                handle,
+                csum_seed,
+                Some(&self.node_cache),
+            )?;
             if parent.pos != 0 {
                 break;
             }
@@ -1017,6 +1090,7 @@ impl ExtentTree {
         // slabs); copy them verbatim under the full-block header.
         node.adopt_entries(&root_bytes[ENTRY_SIZE..ENTRY_SIZE * (1 + n)], n);
         if let Err(err) = node.write_back(
+            Some(fs),
             fs.block_device().as_ref(),
             handle,
             csum_seed,
@@ -1044,15 +1118,14 @@ impl ExtentTree {
     /// be a gap (insert) or a covered entry (convert): a split at a covered
     /// position keeps the entry with ≥ 1 free slot beside it either way.
     ///
-    /// Write ordering (the always-valid discipline): fresh nodes first (still
-    /// unreferenced), then the shrunk old nodes, then the one landing write
-    /// (or the in-memory root edit) that publishes the new subtree. Between
-    /// the shrink and the publish the moved entries live only in the
-    /// unpublished new nodes; if the single publish write fails, a best-effort
-    /// restore re-grows the old nodes. The alternative order (publish before
-    /// shrink) would expose a both-sides-referenced state whose escape on an
-    /// error return double-frees on the next truncate — strictly worse than
-    /// this order's worst case (a leak e2fsck reclaims).
+    /// Journaled and ordinary nojournal writes retain the legacy order: fresh
+    /// nodes, shrunk old nodes, then the parent pointer. rNVPCe instead uses a
+    /// soft-update order: initialized fresh nodes, parent/root publication,
+    /// then old-node cleanup. A crash before parent publication leaves only an
+    /// orphan; a crash afterwards can leave duplicate ranges, but routing keys
+    /// select the new sibling and no pointer dangles. When the landing parent
+    /// is the inline inode root, old-node cleanup is deferred until the native
+    /// inode-table image publishes that root.
     fn make_room_for(
         &mut self,
         fs: &Ext4,
@@ -1165,15 +1238,80 @@ impl ExtentTree {
         // rolls back to a fully intact old tree (the shrinks above live only
         // in this function's buffers).
         for node in fresh.iter_mut() {
-            if let Err(err) =
-                node.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))
-            {
+            if let Err(err) = node.write_back(
+                Some(fs),
+                device.as_ref(),
+                handle,
+                csum_seed,
+                Some(&self.node_cache),
+            ) {
                 rollback_meta_blocks(fs, &fresh_bids, handle, &self.node_cache);
                 return Err(err);
             }
         }
 
-        // Phase 2 — the shrunk old nodes, then the landing publish. Until the
+        #[cfg(ktest)]
+        if fs.rnvpc_extend_enabled() {
+            self.inject_native_split_fault(NativeSplitFault::FreshChildrenPersisted)?;
+        }
+
+        // Native metadata uses soft-update order: publish the initialized
+        // sibling through its parent before removing moved entries from the
+        // old node. An inline-root publish is completed later by inode-table
+        // publication, so its old-node cleanup is deferred until that point.
+        if fs.rnvpc_extend_enabled() {
+            if top == 0 {
+                self.insert_root_index_at(path.root_pos + 1, &final_carry);
+                #[cfg(ktest)]
+                self.inject_native_split_fault(NativeSplitFault::RoutingPointerPersisted)?;
+                for level in top..=leaf_level {
+                    let node = &path.levels[level].node;
+                    self.deferred_native_updates
+                        .insert(node.bid(), boxed_block(node.bytes()));
+                }
+            } else {
+                let landing = &mut path.levels[top - 1];
+                let pos = landing.pos + 1;
+                landing.node.insert_index_at(pos, &final_carry)?;
+                if let Err(error) = landing.node.write_back(
+                    Some(fs),
+                    device.as_ref(),
+                    handle,
+                    csum_seed,
+                    Some(&self.node_cache),
+                ) {
+                    rollback_meta_blocks(fs, &fresh_bids, handle, &self.node_cache);
+                    return Err(error);
+                }
+                #[cfg(ktest)]
+                self.inject_native_split_fault(NativeSplitFault::RoutingPointerPersisted)?;
+                // The new subtree is reachable. Failed cleanup is retained for
+                // retry; the parent boundary routes reads to the new sibling,
+                // so the duplicate tail in the old node cannot create a
+                // dangling reference or hide an existing mapping.
+                for level in top..=leaf_level {
+                    let node = &mut path.levels[level].node;
+                    if let Err(error) = node.write_back(
+                        Some(fs),
+                        device.as_ref(),
+                        handle,
+                        csum_seed,
+                        Some(&self.node_cache),
+                    ) {
+                        warn!("deferred native extent split cleanup after publication: {error:?}");
+                        self.deferred_native_updates
+                            .insert(node.bid(), boxed_block(node.bytes()));
+                    }
+                }
+            }
+            #[cfg(ktest)]
+            self.inject_native_split_fault(NativeSplitFault::OldNodesCleaned)?;
+            self.sector_count += fresh_bids.len() as u64 * SECTORS_PER_BLOCK;
+            self.dirty = true;
+            return Ok(());
+        }
+
+        // Journal/nojournal legacy order — the shrunk old nodes, then the landing publish. Until the
         // FIRST shrink write lands the disk is still the fully intact old tree
         // (the fresh nodes are written but referenced by nothing), so that one
         // failure rolls back clean by freeing the fresh blocks. Once a shrunk
@@ -1188,6 +1326,7 @@ impl ExtentTree {
         let publish = (|| -> Result<()> {
             for level in top..=leaf_level {
                 path.levels[level].node.write_back(
+                    Some(fs),
                     device.as_ref(),
                     handle,
                     csum_seed,
@@ -1204,6 +1343,7 @@ impl ExtentTree {
                 let pos = landing.pos + 1;
                 landing.node.insert_index_at(pos, &final_carry)?;
                 landing.node.write_back(
+                    Some(fs),
                     device.as_ref(),
                     handle,
                     csum_seed,
@@ -1378,7 +1518,13 @@ impl ExtentTree {
                     let written = Extent::new(e_start, e.len(), e.start(), ExtentKind::Written);
                     leaf.replace_extent_at(pos, &written, &es);
                     merge_leaf_neighbors(leaf, pos, &es);
-                    leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                    leaf.write_back(
+                        Some(fs),
+                        device.as_ref(),
+                        handle,
+                        csum_seed,
+                        Some(&self.node_cache),
+                    )?;
                     // R3 (es population): the flip just landed — record the
                     // written fact it produced so the NEXT overwrite of these
                     // blocks hits without a walk. Recorded AFTER `write_back`
@@ -1425,7 +1571,13 @@ impl ExtentTree {
                     leaf.replace_extent_at(pos, &head, &es);
                     leaf.insert_extent_at(pos + 1, &remainder, &es)
                         .expect("a free slot was checked above");
-                    leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                    leaf.write_back(
+                        Some(fs),
+                        device.as_ref(),
+                        handle,
+                        csum_seed,
+                        Some(&self.node_cache),
+                    )?;
                     continue 'scan;
                 }
 
@@ -1447,7 +1599,13 @@ impl ExtentTree {
                 leaf.insert_extent_at(pos + 1, &tail, &es)
                     .expect("a free slot was checked above");
                 merge_leaf_neighbors(leaf, pos, &es);
-                leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                leaf.write_back(
+                    Some(fs),
+                    device.as_ref(),
+                    handle,
+                    csum_seed,
+                    Some(&self.node_cache),
+                )?;
                 // R3: the flipped middle's own bounds (see the full-cover arm).
                 self.es_cache.record(&mid);
                 cursor = ov_end as u64;
@@ -1698,6 +1856,7 @@ impl ExtentTree {
                         // its own tail never re-merge into the wrapping length.
                         merge_leaf_neighbors(leaf, pos, &es);
                         leaf.write_back(
+                            Some(fs),
                             device.as_ref(),
                             handle,
                             csum_seed,
@@ -1711,7 +1870,13 @@ impl ExtentTree {
                     let unwritten = Extent::new(e_start, e.len(), e.start(), ExtentKind::Unwritten);
                     leaf.replace_extent_at(pos, &unwritten, &es);
                     merge_leaf_neighbors(leaf, pos, &es);
-                    leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                    leaf.write_back(
+                        Some(fs),
+                        device.as_ref(),
+                        handle,
+                        csum_seed,
+                        Some(&self.node_cache),
+                    )?;
                     cursor = e_end;
                     continue 'scan;
                 }
@@ -1745,7 +1910,13 @@ impl ExtentTree {
                     leaf.replace_extent_at(pos, &head, &es);
                     leaf.insert_extent_at(pos + 1, &remainder, &es)
                         .expect("a free slot was checked above");
-                    leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                    leaf.write_back(
+                        Some(fs),
+                        device.as_ref(),
+                        handle,
+                        csum_seed,
+                        Some(&self.node_cache),
+                    )?;
                     continue 'scan;
                 }
 
@@ -1764,7 +1935,13 @@ impl ExtentTree {
                 leaf.insert_extent_at(pos + 1, &tail, &es)
                     .expect("a free slot was checked above");
                 merge_leaf_neighbors(leaf, pos, &es);
-                leaf.write_back(device.as_ref(), handle, csum_seed, Some(&self.node_cache))?;
+                leaf.write_back(
+                    Some(fs),
+                    device.as_ref(),
+                    handle,
+                    csum_seed,
+                    Some(&self.node_cache),
+                )?;
                 cursor = ov_end as u64;
                 continue 'scan;
             }
@@ -2410,6 +2587,7 @@ impl ExtentTree {
                     Break::Done => {
                         if leaf_edited {
                             path.levels[leaf_level].node.write_back(
+                                Some(fs),
                                 device.as_ref(),
                                 handle,
                                 csum_seed,
@@ -2509,6 +2687,7 @@ impl ExtentTree {
             }
             path.levels[parent_level].node.remove_index_at(remove_at);
             path.levels[parent_level].node.write_back(
+                Some(fs),
                 device.as_ref(),
                 handle,
                 csum_seed,
@@ -2732,6 +2911,7 @@ impl ExtentTree {
                         leaf.insert_extent_at(pos + 1, &tail, &es)
                             .expect("probed leaf had room for the split tail");
                         leaf.write_back(
+                            Some(fs),
                             device.as_ref(),
                             handle,
                             csum_seed,
@@ -2753,6 +2933,7 @@ impl ExtentTree {
                             .node
                             .replace_extent_at(pos, &head, &es);
                         path.levels[leaf_level].node.write_back(
+                            Some(fs),
                             device.as_ref(),
                             handle,
                             csum_seed,
@@ -2795,6 +2976,7 @@ impl ExtentTree {
                         .node
                         .replace_extent_at(pos, &head, &es);
                     path.levels[leaf_level].node.write_back(
+                        Some(fs),
                         device.as_ref(),
                         handle,
                         csum_seed,
@@ -2814,6 +2996,7 @@ impl ExtentTree {
                         .node
                         .replace_extent_at(pos, &tail, &es);
                     path.levels[leaf_level].node.write_back(
+                        Some(fs),
                         device.as_ref(),
                         handle,
                         csum_seed,
@@ -2837,6 +3020,7 @@ impl ExtentTree {
                         let rose = pos == 0;
                         let new_key = path.levels[leaf_level].node.first_key();
                         path.levels[leaf_level].node.write_back(
+                            Some(fs),
                             device.as_ref(),
                             handle,
                             csum_seed,
@@ -3119,7 +3303,9 @@ impl ExtentTree {
             // blocks (the in-memory root is not yet updated, so the old tree
             // stays referenced).
             for (chunk, &leaf_bid) in extents.chunks(LEAF_MAX).zip(leaf_bids.iter()) {
-                if let Err(err) = write_leaf_node(device, leaf_bid, chunk, handle, csum_seed, &es) {
+                if let Err(err) =
+                    write_leaf_node(fs, device, leaf_bid, chunk, handle, csum_seed, &es)
+                {
                     rollback_meta_blocks(fs, &newly_allocated, handle, &self.node_cache);
                     return Err(err);
                 }
@@ -3173,7 +3359,7 @@ impl ExtentTree {
         // Write leaves, then interiors. On any failure, roll back the freshly
         // allocated blocks (the in-memory root is not yet updated).
         for (chunk, &leaf_bid) in extents.chunks(LEAF_MAX).zip(leaf_bids.iter()) {
-            if let Err(err) = write_leaf_node(device, leaf_bid, chunk, handle, csum_seed, &es) {
+            if let Err(err) = write_leaf_node(fs, device, leaf_bid, chunk, handle, csum_seed, &es) {
                 rollback_meta_blocks(fs, &newly_allocated, handle, &self.node_cache);
                 return Err(err);
             }
@@ -3188,7 +3374,9 @@ impl ExtentTree {
             .collect();
 
         for (chunk, &interior_bid) in leaf_index.chunks(INTERIOR_MAX).zip(interior_bids.iter()) {
-            if let Err(err) = write_interior_node(device, interior_bid, chunk, handle, csum_seed) {
+            if let Err(err) =
+                write_interior_node(fs, device, interior_bid, chunk, handle, csum_seed)
+            {
                 rollback_meta_blocks(fs, &newly_allocated, handle, &self.node_cache);
                 return Err(err);
             }
@@ -3818,6 +4006,7 @@ pub(super) fn stamp_extent_tail(block: &mut [u8], seed: InodeCsumSeed) {
 /// per-entry editors (see `path.rs`). Its interior sibling below does not:
 /// index entries are structure, not logical facts.
 fn write_leaf_node(
+    fs: &Ext4,
     device: &dyn BlockDevice,
     bid: Ext4Bid,
     extents: &[Extent],
@@ -3855,7 +4044,13 @@ fn write_leaf_node(
     // checkpoint after the transaction commits; suppress the direct write so
     // metadata never precedes its commit (WAL). See
     // `fs::Ext4::write_back_inode_desc`.
-    if !access.is_live() {
+    if !access.is_live()
+        && !fs.publish_native_metadata_block(
+            bid,
+            crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+            &block,
+        )?
+    {
         device.write_val(Bid::new(bid).to_offset(), &block)?;
     }
     Ok(())
@@ -3867,6 +4062,7 @@ fn write_leaf_node(
 /// (a block reused as an interior may have been a leaf, and vice versa; the whole
 /// block is overwritten either way).
 fn write_interior_node(
+    fs: &Ext4,
     device: &dyn BlockDevice,
     bid: Ext4Bid,
     idx_entries: &[RawExtentIdx],
@@ -3898,7 +4094,13 @@ fn write_interior_node(
     // Under a live capture the block reaches its final location via checkpoint
     // after commit; suppress the direct write so metadata never precedes its
     // commit (WAL). See `write_leaf_node`.
-    if !access.is_live() {
+    if !access.is_live()
+        && !fs.publish_native_metadata_block(
+            bid,
+            crate::fs::rnvpc::native_metadata::NativeMetadataKind::ExtentNode,
+            &block,
+        )?
+    {
         device.write_val(Bid::new(bid).to_offset(), &block)?;
     }
     Ok(())
@@ -4185,6 +4387,171 @@ mod tests {
             depth3_spine_reads_edits_converts_and_truncates,
             grow_root_past_two_up_to_max_depth,
         );
+    }
+
+    #[ktest]
+    fn rnvpce_native_inode_extent_mutation() {
+        use crate::fs::rnvpc::native_metadata::{NativeMetadataKey, NativeMetadataKind};
+
+        crate::fs::rnvpc::init_for_ext4_tests();
+        crate::time::clocks::init_for_ktest();
+        let f = Ext4FixtureBuilder::new(2048, 256, 2048)
+            .with_block_bitmap_metadata_marked()
+            .with_inode_bitmap_metadata_marked()
+            .with_uuid([0xe2; 16])
+            .with_mount_options("rnvpce=on,rtio=off")
+            .build()
+            .unwrap();
+        let mut tree = ExtentTree::empty();
+
+        // Four entries remain in the native inode's inline root.
+        for i in 0..INLINE_MAX as u32 {
+            tree.insert(
+                &f.ext4,
+                i * 2,
+                100_000 + u64::from(i) * 2,
+                1,
+                ExtentKind::Written,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(tree.depth(), 0);
+
+        // The fifth entry grows an external native leaf. Its SSD block stays
+        // the stable child pointer while its latest bytes live in NVM.
+        tree.insert(
+            &f.ext4,
+            INLINE_MAX as u32 * 2,
+            100_000 + INLINE_MAX as u64 * 2,
+            1,
+            ExtentKind::Written,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(tree.depth(), 1);
+        let leaf_bid = tree.root_index_at(0).leaf();
+        let pool = crate::fs::rnvpc::pool().unwrap();
+        let residency = pool
+            .native_metadata_residency_record(NativeMetadataKey::new(
+                f.ext4.rnvpc_fs_id(),
+                leaf_bid,
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(residency.kind().unwrap(), NativeMetadataKind::ExtentNode);
+        assert_eq!(
+            tree.lookup(&f.ext4, INLINE_MAX as u32 * 2)
+                .unwrap()
+                .unwrap()
+                .start(),
+            100_000 + INLINE_MAX as u64 * 2
+        );
+
+        // Fill beyond four external leaves to force an internal-node split.
+        for i in INLINE_MAX as u32 + 1..1400 {
+            tree.insert(
+                &f.ext4,
+                i * 2,
+                100_000 + u64::from(i) * 2,
+                1,
+                ExtentKind::Written,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(tree.depth(), 2);
+        assert_eq!(
+            tree.lookup(&f.ext4, 1399 * 2).unwrap().unwrap().start(),
+            100_000 + 1399 * 2
+        );
+        let interior_bid = tree.root_index_at(0).leaf();
+        assert!(
+            pool.native_metadata_residency_record(NativeMetadataKey::new(
+                f.ext4.rnvpc_fs_id(),
+                interior_bid,
+            ))
+            .unwrap()
+            .is_some()
+        );
+    }
+
+    #[ktest]
+    fn rnvpce_native_inode_extent_mutation_crash_edges() {
+        crate::fs::rnvpc::init_for_ext4_tests();
+        crate::time::clocks::init_for_ktest();
+
+        for (case, fault) in [
+            NativeSplitFault::FreshChildrenPersisted,
+            NativeSplitFault::RoutingPointerPersisted,
+            NativeSplitFault::OldNodesCleaned,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut uuid = [0xc0u8; 16];
+            uuid[0] = uuid[0].wrapping_add(case as u8);
+            let f = Ext4FixtureBuilder::new(8192, 256, 8192)
+                .with_block_bitmap_metadata_marked()
+                .with_inode_bitmap_metadata_marked()
+                .with_uuid(uuid)
+                .with_mount_options("rnvpce=on,rtio=off")
+                .build()
+                .unwrap();
+            let mut tree = ExtentTree::empty();
+
+            // Grow to depth two, where a leaf split publishes through a native
+            // external parent rather than through the still-volatile inline
+            // inode root. Discontiguous physical starts prevent coalescing.
+            let initial = 1400u32;
+            for i in 0..initial {
+                tree.insert(
+                    &f.ext4,
+                    i * 2,
+                    100_000 + u64::from(i) * 3,
+                    1,
+                    ExtentKind::Written,
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+            assert_eq!(tree.depth(), 2);
+
+            tree.set_native_split_fault(fault);
+            let mut inserted = initial;
+            let failed_at = loop {
+                let result = tree.insert(
+                    &f.ext4,
+                    inserted * 2,
+                    100_000 + u64::from(inserted) * 3,
+                    1,
+                    ExtentKind::Written,
+                    None,
+                    None,
+                );
+                match result {
+                    Ok(()) => inserted += 1,
+                    Err(error) => {
+                        assert_eq!(error.error(), Errno::EIO);
+                        break inserted * 2;
+                    }
+                }
+            };
+
+            // Recreate the volatile tree object from its durable root image;
+            // this drops NodeCache and every in-progress split buffer. Native
+            // child reads therefore exercise only persisted residency images.
+            let recovered = ExtentTree::try_new(*tree.root_bytes(), tree.sector_count()).unwrap();
+            for i in 0..inserted {
+                let extent = recovered.lookup(&f.ext4, i * 2).unwrap().unwrap();
+                assert_eq!(extent.start(), 100_000 + u64::from(i) * 3);
+            }
+            assert!(recovered.lookup(&f.ext4, failed_at).unwrap().is_none());
+        }
     }
 
     fn insert_into_inline_merges_contiguous() {
@@ -6243,15 +6610,18 @@ mod tests {
             .unwrap();
         leaf.insert_extent_at(1, &Extent::new(2, 1, data1, ExtentKind::Written), &es)
             .unwrap();
-        leaf.write_back(device.as_ref(), None, None, None).unwrap();
+        leaf.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
         let mut mid = NodeBuf::fresh(mid_bid, 1);
         mid.insert_index_at(0, &make_index_entry(0, leaf_bid))
             .unwrap();
-        mid.write_back(device.as_ref(), None, None, None).unwrap();
+        mid.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
         let mut top = NodeBuf::fresh(top_bid, 2);
         top.insert_index_at(0, &make_index_entry(0, mid_bid))
             .unwrap();
-        top.write_back(device.as_ref(), None, None, None).unwrap();
+        top.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
 
         let mut root = [0u32; RAW_BLOCK_PTRS_LEN];
         let header = RawExtentHeader {
@@ -6317,15 +6687,18 @@ mod tests {
             .unwrap();
         leaf.insert_extent_at(1, &Extent::new(2, 1, data1, ExtentKind::Written), &es)
             .unwrap();
-        leaf.write_back(device.as_ref(), None, None, None).unwrap();
+        leaf.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
         let mut mid = NodeBuf::fresh(mid_bid, 1);
         mid.insert_index_at(0, &make_index_entry(0, leaf_bid))
             .unwrap();
-        mid.write_back(device.as_ref(), None, None, None).unwrap();
+        mid.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
         let mut top = NodeBuf::fresh(top_bid, 2);
         top.insert_index_at(0, &make_index_entry(0, mid_bid))
             .unwrap();
-        top.write_back(device.as_ref(), None, None, None).unwrap();
+        top.write_back(None, device.as_ref(), None, None, None)
+            .unwrap();
 
         let mut root = [0u32; RAW_BLOCK_PTRS_LEN];
         let header = RawExtentHeader {
