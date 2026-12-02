@@ -150,6 +150,13 @@ pub(crate) static NATIVE_DIRECT_READ_WAIT: Metric = Metric::new();
 pub(crate) static NATIVE_DIRECT_READ_COPY: Metric = Metric::new();
 
 pub(crate) static NV_FOREGROUND_TOTAL: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_1: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_2: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_3: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_4: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_5: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_6: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_STEP_7: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_SSD_ALLOCATE: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_GROUP_RESERVE: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_BLOCK_ALLOCATE: Metric = Metric::new();
@@ -707,6 +714,13 @@ pub(super) fn dump_snapshot(
         ("native_direct_read_wait", &NATIVE_DIRECT_READ_WAIT),
         ("native_direct_read_copy", &NATIVE_DIRECT_READ_COPY),
         ("nv_foreground_total", &NV_FOREGROUND_TOTAL),
+        ("nv_foreground_write_step_1", &NV_FOREGROUND_WRITE_STEP_1),
+        ("nv_foreground_write_step_2", &NV_FOREGROUND_WRITE_STEP_2),
+        ("nv_foreground_write_step_3", &NV_FOREGROUND_WRITE_STEP_3),
+        ("nv_foreground_write_step_4", &NV_FOREGROUND_WRITE_STEP_4),
+        ("nv_foreground_write_step_5", &NV_FOREGROUND_WRITE_STEP_5),
+        ("nv_foreground_write_step_6", &NV_FOREGROUND_WRITE_STEP_6),
+        ("nv_foreground_write_step_7", &NV_FOREGROUND_WRITE_STEP_7),
         ("nv_foreground_ssd_allocate", &NV_FOREGROUND_SSD_ALLOCATE),
         ("nv_foreground_group_reserve", &NV_FOREGROUND_GROUP_RESERVE),
         (

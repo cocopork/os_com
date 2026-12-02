@@ -50,6 +50,7 @@ sidecar record。
 - block bitmap block；
 - inode bitmap block；
 - GDT block；
+- superblock（含free-block计数）；
 - inode-table block；
 - extent index/leaf block；
 - directory block；
@@ -96,7 +97,8 @@ struct NativeMetadataLatestCopyRecord {
 
 - `PersistentMetadataHeader`：对象类型、格式版本、owner和generation；
 - `PersistentObjectRef`：NVM slot及其分配代数；
-- `SpaceReservationRecord`：空间预留与消费；
+- `SpaceReservationRecord`：仅供029启用前的旧pool格式记录空间预留与消费；029新格式由可见mapping-free
+  redirect重建SSD admission credit；
 - `AllocationIntentRecord`：未完成分配的恢复依据；
 - 数据redirect extent及migration/reclaim状态；
 - 多块操作确实需要的持久化intent记录。
@@ -195,25 +197,26 @@ rTIO按原生物理块写回元数据：
 - rTIO completion需要保存并逐页校验baseline token；
 - 这些操作的成本随请求页数和并发线程数增加，而不是随实际修改的redirect entry数量增加。
 
-重构后，前台首次写在返回前完成以下操作：
+028最初要求前台首次写在返回前建立最终SSD数据映射。该数据路径已被029的持久化延迟分配设计取代：
 
 ```text
-在NVM最新的原生block bitmap中分配最终SSD数据块
-  -> 在NVM最新的原生extent元数据中发布SSD目标块
+预留SSD容量额度
   -> 初始化并持久化NVPage
-  -> 发布数据redirect extent，标记最新副本位于NVM
+  -> 发布无SSD mapping的数据redirect extent，标记最新副本位于NVM
+  -> 发布inode generation/size/block count
 ```
 
-因此，SSD extent映射在前台事务中已经建立，rTIO completion不再创建、替换或重新发布SSD baseline
-extent。rTIO只负责把redirect extent中的NVPage写入预先确定的SSD块，并条件式更新该redirect extent的
-最新副本状态。数据迁移采用以下协议：
+SSD block分配及原生bitmap/GDT/extent镜像更新由rTIO在迁移时执行；data BIO与这些NVM元数据更新并行。
+rTIO completion不在BIO完成后遍历或重建文件树，而是等待迁移开始时创建的metadata branch结果，并条件式
+更新redirect的最新副本状态。详细协议见[029](../029-durable-delayed-allocation/README.md)。数据迁移采用以下协议：
 
 1. rTIO按redirect extent认领迁移，并记录entry identity和data generation；
-2. 迁移请求只写入该entry已记录的SSD目标范围；
-3. 设备flush完成后，completion比较entry identity、data generation和迁移状态；
-4. 三者均匹配时，才能将entry从`LatestOnNvm`切换为`LatestOnSsdPendingFree`；
-5. generation不匹配时，NVM继续保存最新副本，旧completion不得回收NVPage；
-6. 前台或回收线程解除redirect引用后，才能释放对应NVPage。
+2. mapping-free entry在迁移时成段选择SSD目标，并将目标选择与原生分配/映射元数据持久化分离；
+3. data BIO与NVM原生元数据更新并行，零拷贝BIO完成前保持精确范围写保护；
+4. 两条分支完成后检查entry identity、迁移状态和`redirtied`；
+5. 检查通过时，才能将entry从NVM保存最新副本切换为`LatestOnSsdPendingFree`；
+6. 发生重新写入时，NVM继续保存最新副本，旧completion不得回收NVPage；
+7. 前台或回收线程解除redirect引用后，才能释放对应NVPage。
 
 该协议以redirect entry作为数据并发控制和最新副本切换单位，不再建立独立的全局逐页baseline所有权
 索引。实施时删除或停止使用：
@@ -263,7 +266,8 @@ generation校验，作为独立设计问题处理。
 - 用原生extent block替代`ExtentNodeRecord`和自定义`ExtentRecordEntry`树；
 - extent child始终保存原生SSD block号，通过resolver选择NVM或SSD镜像；
 - 数据redirect extent继续独立管理数据页最新副本位置，不嵌入原生extent entry。
-- 前台首次写负责在原生extent镜像中建立最终SSD映射；rTIO completion不再发布SSD baseline extent。
+- 前台首次写只发布mapping-free redirect；rTIO迁移时在原生extent镜像中建立SSD映射，completion不再遍历
+  extent tree重新发布映射。
 - 以redirect entry的identity、data generation和状态转换替代全局逐页`BaselineGenerationMap`。
 
 ### 阶段四：清理与元数据驱逐
@@ -280,6 +284,8 @@ generation校验，作为独立设计问题处理。
 - 009的nojournal目标保持不变，但其“完整替代JBD2”必须建立在阶段二和阶段三覆盖命名空间之后。
 - 当前`PendingExtentMutationRecord`只能作为过渡实现；原生extent接入后应改为记录native block identity，
   或由明确的soft-update顺序替代。
+- [029](../029-durable-delayed-allocation/README.md)依赖028的原生bitmap/GDT/extent镜像，并取代本计划原有的
+  “前台分配最终SSD数据块”安排。
 
 ## 11. 验收标准
 

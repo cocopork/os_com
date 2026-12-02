@@ -2701,14 +2701,18 @@ impl Inode {
         reader: &mut VmReader,
     ) -> Result<usize> {
         // Step 1: Validate the request and establish the bounded write range.
+        let step_1_started = pp::now();
+        let write_control = self.prepare_rnvpce_write(fs, offset, reader)?;
+        pp::NV_FOREGROUND_WRITE_STEP_1.record_since(step_1_started, write_control.range.write_len);
         let RnvpceWriteControl {
             pool,
             fs_id,
             inode_id,
             mut range,
-        } = self.prepare_rnvpce_write(fs, offset, reader)?;
+        } = write_control;
         loop {
             // Step 2: Exclude an overlapping migration and lock this inode attempt.
+            let step_2_started = pp::now();
             let pre_guard_started = pp::now();
             let lease_epoch = pool.data_page_lease_epoch();
             if Self::constrain_rnvpce_write_to_migration(
@@ -2721,6 +2725,7 @@ impl Inode {
                 reader,
                 lease_epoch,
             )? {
+                pp::NV_FOREGROUND_WRITE_STEP_2.record_since(step_2_started, range.write_len);
                 continue;
             }
             let t_lock = read_ns();
@@ -2758,8 +2763,9 @@ impl Inode {
             let latest_copy = loaded_latest_inode.record();
             pp::NV_FOREGROUND_GUARDED_LATEST_COPY
                 .record_since(guarded_latest_copy_started, range.write_len);
+            pp::NV_FOREGROUND_WRITE_STEP_2.record_since(step_2_started, range.write_len);
             // Step 3: Resolve the current mapping and build the range-write plan.
-            let plan_started = pp::now();
+            let step_3_started = pp::now();
             let plan = self.plan_rnvpce_write(
                 &pool,
                 fs_id,
@@ -2769,13 +2775,15 @@ impl Inode {
                 &mut inner,
                 &latest_copy,
             )?;
-            pp::NV_FOREGROUND_PLAN.record_since(plan_started, range.write_len);
+            pp::NV_FOREGROUND_PLAN.record_since(step_3_started, range.write_len);
+            pp::NV_FOREGROUND_WRITE_STEP_3.record_since(step_3_started, range.write_len);
             if plan.inode_generation != latest_copy.header().generation() {
                 drop(mutation);
                 drop(inner);
                 continue;
             }
             // Step 4: Build page spans and reserve the required NVPages.
+            let step_4_started = pp::now();
             let span_prepare_started = pp::now();
             let lease_epoch = pool.data_page_lease_epoch();
             let mut prepared = Self::prepare_rnvpce_write_spans(&plan, offset, &range)?;
@@ -2786,6 +2794,7 @@ impl Inode {
                 drop(mutation);
                 drop(inner);
                 fs.wait_for_nv_entry_progress(&entry, state)?;
+                pp::NV_FOREGROUND_WRITE_STEP_4.record_since(step_4_started, range.write_len);
                 continue;
             }
             let needed = plan.new_data_pages()?;
@@ -2800,23 +2809,30 @@ impl Inode {
                         drop(mutation);
                         drop(inner);
                         fs.wait_for_nv_capacity(needed)?;
+                        pp::NV_FOREGROUND_WRITE_STEP_4
+                            .record_since(step_4_started, range.write_len);
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
             pp::NV_FOREGROUND_DATA_RESERVE.record_since(data_reserve_started, needed);
+            pp::NV_FOREGROUND_WRITE_STEP_4.record_since(step_4_started, range.write_len);
             // Step 5: Allocate final SSD blocks and publish the allocation intent.
+            let step_5_started = pp::now();
             let allocated = match self.allocate_rnvpce_ssd_blocks(fs, &plan, &mut prepared) {
                 Ok(allocated) => allocated,
                 Err(error) if error.error() == Errno::EBUSY => {
                     drop(mutation);
                     drop(inner);
                     fs.wait_for_nv_migration_progress(&pool, lease_epoch)?;
+                    pp::NV_FOREGROUND_WRITE_STEP_5.record_since(step_5_started, range.write_len);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
+            pp::NV_FOREGROUND_WRITE_STEP_5.record_since(step_5_started, range.write_len);
             // Step 6: Persist the NVPage data and publish the updated mappings.
+            let step_6_started = pp::now();
             let attempt = self.commit_rnvpce_write_attempt(RnvpceCommitControl {
                 fs,
                 pool: &pool,
@@ -2833,19 +2849,25 @@ impl Inode {
                 allocated: &allocated,
                 span_prepare_started,
             });
+            pp::NV_FOREGROUND_WRITE_STEP_6.record_since(step_6_started, range.write_len);
             let attempt = attempt?;
             // Step 7: Finalize success or roll back an attempt that lost a race.
+            let step_7_started = pp::now();
             return match attempt.result {
-                Ok(committed) => self.finish_rnvpce_write(
-                    fs,
-                    &pool,
-                    inode_id,
-                    offset,
-                    range.write_len,
-                    old_size,
-                    &mut inner,
-                    &committed,
-                ),
+                Ok(committed) => {
+                    let result = self.finish_rnvpce_write(
+                        fs,
+                        &pool,
+                        inode_id,
+                        offset,
+                        range.write_len,
+                        old_size,
+                        &mut inner,
+                        &committed,
+                    );
+                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
+                    result
+                }
                 Err(error) if error.error() == Errno::EAGAIN => {
                     Self::rollback_rnvpce_write_attempt(
                         fs,
@@ -2856,6 +2878,7 @@ impl Inode {
                     )?;
                     drop(inner);
                     fs.wait_for_nv_migration_progress(&pool, lease_epoch)?;
+                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
                     continue;
                 }
                 Err(error) => {
@@ -2864,6 +2887,7 @@ impl Inode {
                     // Keep the admission charge conservatively: a failed persist may
                     // have made the reservation reachable. Mount-time recovery rebuilds
                     // this counter; never reset it over another writer's reservation.
+                    pp::NV_FOREGROUND_WRITE_STEP_7.record_since(step_7_started, range.write_len);
                     Err(error)
                 }
             };

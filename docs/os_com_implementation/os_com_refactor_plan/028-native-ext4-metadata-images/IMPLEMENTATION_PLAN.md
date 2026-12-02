@@ -12,7 +12,8 @@
 
 ## Global Constraints
 
-- Do not change the data redirect extent protocol from plan 018.
+- Do not change the data redirect extent protocol while implementing 028 alone. Plan 029 subsequently extends that
+  protocol with mapping-free redirects and migration-time SSD allocation.
 - Store native metadata payloads as exact 4 KiB EXT4 block images without an embedded rNVPC header.
 - Keep all rNVPC latest-copy location, generation and recovery fields in separate control records.
 - Key persistent latest-copy metadata by `(fs_id, native_block)`; never by a transient DRAM address.
@@ -151,7 +152,7 @@ Run: `make ktest KTEST_FILTER=rnvpc::persistent_tests`
 
 - [ ] **Step 6: Run allocation and rNVPCe integrity tests, then commit phase one.**
 
-### Task 6: Cover shared GDT, inode bitmap and inode-table blocks
+### Task 6: Cover shared GDT, superblock, inode bitmap and inode-table blocks
 
 **Files:**
 - Modify: `kernel/src/fs/fs_impls/ext4/block_group.rs`
@@ -163,13 +164,13 @@ Run: `make ktest KTEST_FILTER=rnvpc::persistent_tests`
 
 **Interfaces:**
 - Consumes: physical-block latest-copy location and publication gates from Task 4.
-- Produces: resolver-backed read/modify/write paths for GDT, inode bitmap and inode-table blocks.
+- Produces: resolver-backed read/modify/write paths for GDT, superblock, inode bitmap and inode-table blocks.
 
 - [ ] **Step 1: Add a shared inode-table test where two inode updates interleave and both survive recovery.**
 
-- [ ] **Step 2: Add shared GDT tests for block and inode allocation updates in the same GDT block.**
+- [ ] **Step 2: Add shared GDT/superblock tests for block and inode allocation updates, including free-count reconstruction from bitmaps.**
 
-- [ ] **Step 3: Move GDT reads and mutations to resolver-backed native images under a physical-block publication gate.**
+- [ ] **Step 3: Move GDT and superblock reads and mutations to resolver-backed native images under physical-block publication gates; derive exported free-block counts from native bitmaps.**
 
 - [ ] **Step 4: Move inode bitmap and inode-table reads and mutations to the same interface.**
 
