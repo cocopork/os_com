@@ -75,6 +75,8 @@ pub(crate) struct DirtyNvExtentEntry {
     writers: AtomicUsize,
     migration_registered: AtomicBool,
     candidate_queued: AtomicBool,
+    migration_snapshot_active: AtomicBool,
+    migration_redirtied: AtomicBool,
     waiters: WaitQueue,
 }
 
@@ -106,6 +108,8 @@ impl DirtyNvExtentEntry {
             writers: AtomicUsize::new(0),
             migration_registered: AtomicBool::new(false),
             candidate_queued: AtomicBool::new(false),
+            migration_snapshot_active: AtomicBool::new(false),
+            migration_redirtied: AtomicBool::new(false),
             waiters: WaitQueue::new(),
         })
     }
@@ -134,6 +138,21 @@ impl DirtyNvExtentEntry {
         self.committed_pages.load(Ordering::Acquire)
     }
 
+    pub(crate) fn retain_prefix(&self, expected_pages: u16, retained_pages: u16) -> Result<()> {
+        if retained_pages == 0 || retained_pages >= expected_pages {
+            return_errno_with_message!(Errno::EINVAL, "invalid NV redirect prefix");
+        }
+        self.committed_pages
+            .compare_exchange(
+                expected_pages,
+                retained_pages,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| Error::new(Errno::ESTALE))?;
+        Ok(())
+    }
+
     pub(crate) fn logical_range(&self) -> Range<u64> {
         self.logical_start()..self.logical_start() + u64::from(self.page_count())
     }
@@ -156,12 +175,10 @@ impl DirtyNvExtentEntry {
         if start == 0 {
             return_errno_with_message!(Errno::EINVAL, "zero SSD mapping start");
         }
-        match self.ssd_mapping_start.compare_exchange(
-            0,
-            start,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match self
+            .ssd_mapping_start
+            .compare_exchange(0, start, Ordering::AcqRel, Ordering::Acquire)
+        {
             Ok(_) => {
                 *self.ssd_mapping_runs.lock() = vec![start..start + u64::from(self.page_count())];
                 Ok(())
@@ -182,12 +199,10 @@ impl DirtyNvExtentEntry {
             return_errno_with_message!(Errno::EINVAL, "invalid SSD mapping runs");
         }
         let first = runs[0].start;
-        match self.ssd_mapping_start.compare_exchange(
-            0,
-            first,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match self
+            .ssd_mapping_start
+            .compare_exchange(0, first, Ordering::AcqRel, Ordering::Acquire)
+        {
             Ok(_) => {
                 *self.ssd_mapping_runs.lock() = runs.to_vec();
                 Ok(())
@@ -203,8 +218,8 @@ impl DirtyNvExtentEntry {
 
     pub(crate) fn ssd_target_at(&self, mut page_offset: usize) -> Result<u64> {
         for run in self.ssd_mapping_runs.lock().iter() {
-            let pages = usize::try_from(run.end - run.start)
-                .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let pages =
+                usize::try_from(run.end - run.start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             if page_offset < pages {
                 return run
                     .start
@@ -222,6 +237,18 @@ impl DirtyNvExtentEntry {
             .map_err(|_| Error::new(Errno::ESTALE))?;
         self.waiters.wake_all();
         Ok(())
+    }
+
+    fn begin_migration(&self) -> Result<()> {
+        self.transition(NvExtentEntryState::Dirty, NvExtentEntryState::Migrating)?;
+        self.migration_redirtied.store(false, Ordering::Release);
+        self.migration_snapshot_active
+            .store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn release_migration_io_pin(&self) -> Result<()> {
+        self.transition(NvExtentEntryState::Migrating, NvExtentEntryState::Dirty)
     }
 
     fn activate_publication(&self) {
@@ -274,6 +301,9 @@ impl DirtyNvExtentEntry {
         }
         self.writers.fetch_add(1, Ordering::AcqRel);
         if self.state() == NvExtentEntryState::Dirty {
+            if self.migration_snapshot_active.load(Ordering::Acquire) {
+                self.migration_redirtied.store(true, Ordering::Release);
+            }
             return Ok(NvExtentWriteGuard {
                 entry: self.clone(),
             });
@@ -303,6 +333,12 @@ impl DirtyNvExtentEntry {
             || usize::from(committed_pages) > MAX_DIRTY_MIGRATION_EXTENT_PAGES
         {
             return_errno_with_message!(Errno::EINVAL, "invalid NV extent extension");
+        }
+        if self.migration_snapshot_active.load(Ordering::Acquire) {
+            return_errno_with_message!(
+                Errno::EBUSY,
+                "NV extent has an in-flight migration snapshot"
+            );
         }
         self.transition(NvExtentEntryState::Dirty, NvExtentEntryState::Extending)
             .map_err(|_| Error::new(Errno::EBUSY))?;
@@ -488,7 +524,18 @@ impl Drop for NvExtentEntryLease {
             Ordering::AcqRel,
             Ordering::Acquire,
         );
-        if returned.is_ok()
+        let aborted = returned.is_ok()
+            || (self.entry.state() == NvExtentEntryState::Dirty
+                && self
+                    .entry
+                    .migration_snapshot_active
+                    .swap(false, Ordering::AcqRel));
+        if aborted {
+            self.entry
+                .migration_snapshot_active
+                .store(false, Ordering::Release);
+        }
+        if aborted
             && let Some(ownership) = &self.ownership
             && ownership
                 .phase
@@ -1247,10 +1294,7 @@ impl RedirectDirectory {
                 }
                 let entries = inode_map.entries.lock();
                 for entry in entries.values() {
-                    if entry
-                        .transition(NvExtentEntryState::Dirty, NvExtentEntryState::Migrating)
-                        .is_err()
-                    {
+                    if entry.begin_migration().is_err() {
                         continue;
                     }
                     claimed_pages = claimed_pages.saturating_add(usize::from(entry.page_count()));
@@ -1295,10 +1339,7 @@ impl RedirectDirectory {
                 inode_map
                     .candidate_entry_visits
                     .fetch_add(1, Ordering::Relaxed);
-                if entry
-                    .transition(NvExtentEntryState::Dirty, NvExtentEntryState::Migrating)
-                    .is_err()
-                {
+                if entry.begin_migration().is_err() {
                     workers.record_entry_state_conflict(worker_id);
                     continue;
                 }
@@ -1306,12 +1347,18 @@ impl RedirectDirectory {
                 match workers.claim_pages(&inode_map, worker_id, pages) {
                     Ok(true) => {}
                     Ok(false) => {
+                        entry
+                            .migration_snapshot_active
+                            .store(false, Ordering::Release);
                         let _ = entry
                             .transition(NvExtentEntryState::Migrating, NvExtentEntryState::Dirty);
                         inode_map.enqueue_dirty_entry(&entry);
                         break;
                     }
                     Err(error) => {
+                        entry
+                            .migration_snapshot_active
+                            .store(false, Ordering::Release);
                         let _ = entry
                             .transition(NvExtentEntryState::Migrating, NvExtentEntryState::Dirty);
                         inode_map.enqueue_dirty_entry(&entry);
@@ -1337,11 +1384,46 @@ impl RedirectDirectory {
         Ok(leases)
     }
 
-    pub(crate) fn complete_entry(&self, lease: &NvExtentEntryLease) -> Result<()> {
-        lease.entry.transition(
-            NvExtentEntryState::Migrating,
-            NvExtentEntryState::IoComplete,
-        )?;
+    pub(crate) fn complete_entry(&self, lease: &NvExtentEntryLease) -> Result<bool> {
+        if lease.entry.state() == NvExtentEntryState::Migrating {
+            lease.entry.release_migration_io_pin()?;
+        }
+        lease
+            .entry
+            .transition(NvExtentEntryState::Dirty, NvExtentEntryState::IoComplete)?;
+        lease.entry.wait_for_writers();
+        lease
+            .entry
+            .migration_snapshot_active
+            .store(false, Ordering::Release);
+        if lease
+            .entry
+            .migration_redirtied
+            .swap(false, Ordering::AcqRel)
+        {
+            lease
+                .entry
+                .transition(NvExtentEntryState::IoComplete, NvExtentEntryState::Dirty)?;
+            if let Some(ownership) = &lease.ownership
+                && ownership
+                    .phase
+                    .compare_exchange(
+                        OWNERSHIP_CLAIMED,
+                        OWNERSHIP_REMOVED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                ownership.workers.return_claim(
+                    &ownership.inode_map,
+                    &lease.entry,
+                    ownership.worker_id,
+                    ownership.pages,
+                );
+            }
+            return Ok(false);
+        }
         if let Some(ownership) = &lease.ownership {
             ownership.workers.complete_claim(
                 &ownership.inode_map,
@@ -1352,7 +1434,7 @@ impl RedirectDirectory {
                 .phase
                 .store(OWNERSHIP_COMPLETED, Ordering::Release);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn remove_reclaimed_entry(&self, lease: &NvExtentEntryLease) -> Result<()> {
@@ -2348,8 +2430,8 @@ mod tests {
                 100,
                 NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
             )
-                .unwrap_err()
-                .error(),
+            .unwrap_err()
+            .error(),
             Errno::E2BIG
         );
     }
@@ -2792,6 +2874,35 @@ mod tests {
         let load = directory.migration_worker_load_snapshot(fs_id, 0).unwrap();
         assert_eq!(load.queued_dirty_pages, 0);
         assert_eq!(load.in_flight_pages, 8);
+    }
+
+    #[ktest]
+    fn rnvpce_orderless_migration_interleavings() {
+        let fs_id = 0xa6;
+        let inode = 51;
+        let directory = RedirectDirectory::new().unwrap();
+        directory.configure_migration_workers(fs_id, 1).unwrap();
+        let entry = dirty_entry(fs_id, inode, 0, 4, 600, 6000);
+        directory.publish_dirty_entry(entry.clone()).unwrap();
+
+        let lease = directory
+            .claim_ready_entries_for_worker(fs_id, 0, 4)
+            .unwrap()
+            .remove(0);
+        assert_eq!(entry.state(), NvExtentEntryState::Migrating);
+        entry.release_migration_io_pin().unwrap();
+        assert_eq!(
+            entry.begin_extension(4, 5).err().unwrap().error(),
+            Errno::EBUSY
+        );
+        {
+            let _foreground = entry.try_write().unwrap();
+        }
+        assert!(!directory.complete_entry(&lease).unwrap());
+        assert_eq!(entry.state(), NvExtentEntryState::Dirty);
+        let load = directory.migration_worker_load_snapshot(fs_id, 0).unwrap();
+        assert_eq!(load.in_flight_pages, 0);
+        assert_eq!(load.queued_dirty_pages, 4);
     }
 
     #[ktest]

@@ -77,6 +77,12 @@ impl Metric {
         self.record(now().saturating_sub(started_ns), units);
     }
 
+    pub(crate) fn record_units(&self, units: usize) {
+        if ENABLED {
+            self.record(0, units);
+        }
+    }
+
     fn record(&self, elapsed_ns: u64, units: usize) {
         let shard = &self.shards[CpuId::current_racy().as_usize() % METRIC_SHARDS];
         shard.record(elapsed_ns, units);
@@ -184,6 +190,14 @@ pub(crate) static NV_CANDIDATE_SELECT: Metric = Metric::new();
 pub(crate) static NV_TARGET_PREPARE: Metric = Metric::new();
 pub(crate) static NV_DATA_SUBMIT: Metric = Metric::new();
 pub(crate) static NV_METADATA_SUBMIT: Metric = Metric::new();
+pub(crate) static NV_MAPPING_FREE_PAGES: Metric = Metric::new();
+pub(crate) static NV_ADMISSION_CREDITS: Metric = Metric::new();
+pub(crate) static NV_MIGRATION_PHYSICAL_RUNS: Metric = Metric::new();
+pub(crate) static NV_MIGRATION_BIOS: Metric = Metric::new();
+pub(crate) static NV_MIGRATION_REDIRTIED: Metric = Metric::new();
+pub(crate) static NV_MAPPING_REUSE: Metric = Metric::new();
+pub(crate) static NV_RESIDENCY_REMOVALS: Metric = Metric::new();
+pub(crate) static NV_QUARANTINED_TARGETS: Metric = Metric::new();
 pub(crate) static NV_ASYNC_READY_WAIT: Metric = Metric::new();
 pub(crate) static NV_COMPLETION_QUEUE_WAIT: Metric = Metric::new();
 pub(crate) static NV_COMPLETION_TOTAL: Metric = Metric::new();
@@ -772,6 +786,14 @@ pub(super) fn dump_snapshot(
         ("nv_target_prepare", &NV_TARGET_PREPARE),
         ("nv_data_submit", &NV_DATA_SUBMIT),
         ("nv_metadata_submit", &NV_METADATA_SUBMIT),
+        ("nv_mapping_free_pages", &NV_MAPPING_FREE_PAGES),
+        ("nv_admission_credits", &NV_ADMISSION_CREDITS),
+        ("nv_migration_physical_runs", &NV_MIGRATION_PHYSICAL_RUNS),
+        ("nv_migration_bios", &NV_MIGRATION_BIOS),
+        ("nv_migration_redirtied", &NV_MIGRATION_REDIRTIED),
+        ("nv_mapping_reuse", &NV_MAPPING_REUSE),
+        ("nv_residency_removals", &NV_RESIDENCY_REMOVALS),
+        ("nv_quarantined_targets", &NV_QUARANTINED_TARGETS),
         ("nv_async_ready_wait", &NV_ASYNC_READY_WAIT),
         ("nv_completion_queue_wait", &NV_COMPLETION_QUEUE_WAIT),
         ("nv_completion_total", &NV_COMPLETION_TOTAL),

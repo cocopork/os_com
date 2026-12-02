@@ -268,6 +268,36 @@ impl ObjectTable {
         }
     }
 
+    pub(super) fn retain_data_range_owner_prefix(
+        &self,
+        entry: &Arc<DirtyNvExtentEntry>,
+        expected_pages: u16,
+        retained_pages: u16,
+    ) -> Result<()> {
+        let start = usize::try_from(entry.nv_slot_range().start)
+            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        let expected_end = start
+            .checked_add(usize::from(expected_pages))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        let retained_end = start
+            .checked_add(usize::from(retained_pages))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        let mut ranges = self.lock_data_ranges(start..expected_end)?;
+        let owner = ranges
+            .get_mut(&start)
+            .ok_or_else(|| Error::new(Errno::ESTALE))?;
+        if owner.end != expected_end
+            || !owner
+                .owner
+                .upgrade()
+                .is_some_and(|candidate| Arc::ptr_eq(&candidate, entry))
+        {
+            return_errno_with_message!(Errno::ESTALE, "NV data range owner changed");
+        }
+        owner.end = retained_end;
+        Ok(())
+    }
+
     pub(super) fn data_range_owner(&self, entry: &Arc<DirtyNvExtentEntry>) -> Result<Range<usize>> {
         let start = usize::try_from(entry.nv_slot_range().start)
             .map_err(|_| Error::new(Errno::EOVERFLOW))?;

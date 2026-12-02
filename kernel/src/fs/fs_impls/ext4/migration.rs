@@ -20,7 +20,6 @@ use crate::fs::rnvpc::{
     self,
     batch_metrics::{self, Event, Phase},
     frame::EvictingDataPage,
-    metadata::PersistentObjectRef,
     redirect_index::NvExtentEntryLease,
 };
 
@@ -230,7 +229,6 @@ struct PendingPage {
     page: rnvpc::id::NvPageId,
     generation: u64,
     target: u64,
-    reference: Option<PersistentObjectRef>,
     lease: MigrationLease,
 }
 
@@ -591,7 +589,10 @@ impl Ext4 {
         let mut completed = 0;
         for writeback in submitted {
             match pool.remove_native_metadata_residency(writeback.key(), writeback.generation()) {
-                Ok(()) => completed += 1,
+                Ok(()) => {
+                    completed += 1;
+                    pp::NV_RESIDENCY_REMOVALS.record_units(1);
+                }
                 Err(error) if error.error() == Errno::ESTALE => {}
                 Err(error) => return Err(error),
             }
@@ -875,7 +876,6 @@ impl Ext4 {
                         page,
                         generation,
                         target,
-                        reference: None,
                         lease: MigrationLease::Legacy(lease),
                     });
                 }
@@ -896,7 +896,7 @@ impl Ext4 {
         let target_started = pp::now();
         let migration_leases = Vec::new();
         if self.rnvpc_extend_enabled() {
-            self.prepare_nv_entry_targets(&pool, &nv_entries)?;
+            self.reserve_nv_entry_targets(&nv_entries)?;
         }
         pp::NV_TARGET_PREPARE.record_since(target_started, selected_pages);
         let submitted = selected_pages;
@@ -921,8 +921,7 @@ impl Ext4 {
                     let target = entry.ssd_target_at(offset)?;
                     let mut contiguous = 1usize;
                     while contiguous < chunk
-                        && entry.ssd_target_at(offset + contiguous)?
-                            == target + contiguous as u64
+                        && entry.ssd_target_at(offset + contiguous)? == target + contiguous as u64
                     {
                         contiguous += 1;
                     }
@@ -972,8 +971,10 @@ impl Ext4 {
             migration_leases,
             nv_entries,
             owner_worker_id,
+            self.rnvpc_extend_enabled(),
         );
         let submitted_bios = submissions.len();
+        pp::NV_MIGRATION_BIOS.record_units(submitted_bios);
         let in_flight = self.nv_in_flight.fetch_add(submitted, Ordering::AcqRel) + submitted;
         if self.rnvpc_extend_enabled() {
             self.rtio_durability.note_submitted_pages(submitted);
@@ -1053,6 +1054,25 @@ impl Ext4 {
                 submit_error = Some(error);
             }
         }
+        if self.rnvpc_extend_enabled() {
+            let metadata_started = pp::now();
+            let metadata_result = batch
+                .with_nv_entry_leases(|entries| self.materialize_nv_entry_targets(&pool, entries));
+            pp::NV_METADATA_SUBMIT.record_since(metadata_started, submitted);
+            let runtime = owner_worker_id
+                .and_then(|owner| self.rtio_worker_runtimes.get(owner))
+                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+            batch.complete_metadata_for_owner(
+                metadata_result.is_ok(),
+                runtime,
+                &self.rtio_durability,
+            );
+            if let Err(error) = metadata_result {
+                pp::NV_QUARANTINED_TARGETS.record_units(submitted);
+                self.fail_nv_migration();
+                submit_error = Some(error);
+            }
+        }
         pp::NV_DATA_SUBMIT.record_since(data_submit_started, submitted);
         if let Some(error) = submit_error {
             return Err(error.into());
@@ -1061,8 +1081,6 @@ impl Ext4 {
         Ok(submitted)
     }
 
-
-
     /// Allocates first-write SSD homes before the foreground transaction
     /// publishes its redirects and baseline extent. Allocation metadata is
     /// NVM-latest before any file mapping can name the returned blocks.
@@ -1070,6 +1088,23 @@ impl Ext4 {
         &self,
         count: u32,
         goal: Option<Ext4Bid>,
+    ) -> Result<Vec<Range<Ext4Bid>>> {
+        self.allocate_rnvpce_migration_blocks_inner(count, goal, true)
+    }
+
+    fn reserve_rnvpce_migration_blocks(
+        &self,
+        count: u32,
+        goal: Option<Ext4Bid>,
+    ) -> Result<Vec<Range<Ext4Bid>>> {
+        self.allocate_rnvpce_migration_blocks_inner(count, goal, false)
+    }
+
+    fn allocate_rnvpce_migration_blocks_inner(
+        &self,
+        count: u32,
+        goal: Option<Ext4Bid>,
+        publish_allocation_metadata: bool,
     ) -> Result<Vec<Range<Ext4Bid>>> {
         if count == 0 {
             return Ok(Vec::new());
@@ -1131,17 +1166,20 @@ impl Ext4 {
                 remaining -= allocated;
                 next_goal = Some(range.end);
                 self.allocation_group_selector.record_success(cpu, group);
-                let metadata_started = pp::now();
-                if let Err(failure) = self.persist_rnvpce_allocation_range(range.clone(), true) {
-                    let uncertain = failure.is_uncertain();
-                    let error = failure.into_error();
-                    if !uncertain {
-                        self.release_unpublished_rnvpce_range(range, false)?;
+                if publish_allocation_metadata {
+                    let metadata_started = pp::now();
+                    if let Err(failure) = self.persist_rnvpce_allocation_range(range.clone(), true)
+                    {
+                        let uncertain = failure.is_uncertain();
+                        let error = failure.into_error();
+                        if !uncertain {
+                            self.release_unpublished_rnvpce_range(range, false)?;
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
+                    pp::NV_FOREGROUND_ALLOCATION_METADATA
+                        .record_since(metadata_started, allocated as usize);
                 }
-                pp::NV_FOREGROUND_ALLOCATION_METADATA
-                    .record_since(metadata_started, allocated as usize);
                 ranges.push(range);
             }
             Ok(())
@@ -1156,31 +1194,50 @@ impl Ext4 {
         Ok(ranges)
     }
 
-    /// Allocates SSD targets and publishes their identities in NVM.
-    /// Group ownership precedes every bitmap/GDT mutation, and EXT4 allocation
-    /// metadata joins the later orderless batch barrier.
+    /// Reserves volatile SSD targets before data submission. Native allocation
+    /// and extent images are published by the independent metadata branch only
+    /// after every data BIO has been queued.
+    fn reserve_nv_entry_targets(&self, entries: &[NvExtentEntryLease]) -> Result<()> {
+        for lease in entries {
+            let entry = lease.entry();
+            if entry.ssd_block_range().start != 0 {
+                pp::NV_MAPPING_REUSE.record_units(usize::from(entry.page_count()));
+                continue;
+            }
+            let page_count = u32::from(entry.page_count());
+            let ranges = self.reserve_rnvpce_migration_blocks(page_count, None)?;
+            pp::NV_MIGRATION_PHYSICAL_RUNS.record_units(ranges.len());
+            entry.publish_ssd_mapping_runs(&ranges)?;
+        }
+        Ok(())
+    }
 
-    /// Materializes mapping-free redirect ranges in native EXT4 metadata.
-    /// Allocation metadata and the file extent mapping become NVM-latest; no
-    /// SSD metadata I/O is required before the data BIO is submitted.
-    fn prepare_nv_entry_targets(
+    fn materialize_nv_entry_targets(
         &self,
         pool: &Arc<rnvpc::frame::Rnvpc>,
         entries: &[NvExtentEntryLease],
     ) -> Result<()> {
         for lease in entries {
             let entry = lease.entry();
-            if entry.ssd_block_range().start != 0 {
+            if entry.record_snapshot()?.latest_copy()?
+                == rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            {
                 continue;
             }
-            let page_count = u32::from(entry.page_count());
-            let ranges = self.allocate_rnvpce_migration_blocks(page_count, None)?;
+            let ranges = entry.ssd_mapping_runs();
+            if ranges.is_empty() {
+                return_errno_with_message!(Errno::EUCLEAN, "migration target reservation is empty");
+            }
+            for range in &ranges {
+                self.persist_rnvpce_allocation_range(range.clone(), true)
+                    .map_err(|failure| failure.into_error())?;
+            }
             let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             let inode = self.read_inode(ino)?;
             let mut logical = entry.logical_start();
             for run in &ranges {
-                let pages = u16::try_from(run.end - run.start)
-                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                let pages =
+                    u16::try_from(run.end - run.start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
                 inode.materialize_rnvpce_ssd_range(self, logical, run.start, pages)?;
                 logical = logical
                     .checked_add(u64::from(pages))
@@ -1188,7 +1245,7 @@ impl Ext4 {
             }
             pool.publish_nv_entry_ssd_mapping(lease, &ranges)?;
             let credits = Ext4::delayed_ssd_credits(u64::from(entry.page_count()))?;
-            let _unused = self.consume_delayed_ssd_space(credits, u64::from(page_count))?;
+            let _unused = self.consume_delayed_ssd_space(credits, u64::from(entry.page_count()))?;
         }
         Ok(())
     }
@@ -1289,14 +1346,23 @@ impl Ext4 {
             return_errno_with_message!(Errno::EUCLEAN, "rNVPCe completion lost entry leases");
         }
         drop(result.batch.take_migration_leases());
-        for entry in &entries {
-            pool.complete_nv_entry(entry)?;
+        let mut completed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if pool.complete_nv_entry(&entry)? {
+                completed.push(entry);
+            } else {
+                pp::NV_MIGRATION_REDIRTIED.record_units(usize::from(entry.entry().page_count()));
+            }
+        }
+        if completed.is_empty() {
+            pp::NV_COMPLETION_TOTAL.record_since(completion_started, result.batch.page_count());
+            return Ok(());
         }
         // One persistent publication covers the worker-owned completion batch.
-        pool.publish_clean_nv_entries(&entries)?;
+        pool.publish_clean_nv_entries(&completed)?;
         let mut cached_entries = Vec::new();
         let mut uncached_entries = Vec::new();
-        for lease in entries {
+        for lease in completed {
             let entry = lease.entry();
             let cached_pages = entry
                 .inode()
@@ -1774,8 +1840,8 @@ pub(super) mod tests {
     #[ktest]
     fn rnvpce_ready_owners_share_one_durability_flush() {
         let (fs, disk) = cross_queue_fixture(0xed);
-        let batch0 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(0));
-        let batch1 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(1));
+        let batch0 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(0), false);
+        let batch1 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(1), false);
         fs.rtio_durability.note_submitted_pages(2);
         batch0.complete_data_for_owner(
             CompletionJob {
@@ -1803,7 +1869,7 @@ pub(super) mod tests {
         assert_eq!(fs.rtio_worker_runtimes[2].durable_result_depth(), 0);
         assert_eq!(fs.rtio_worker_runtimes[3].durable_result_depth(), 0);
 
-        let late = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(2));
+        let late = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(2), false);
         fs.rtio_durability.note_submitted_pages(1);
         late.complete_data_for_owner(
             CompletionJob {
@@ -1819,7 +1885,7 @@ pub(super) mod tests {
     }
 
     fn publish_test_data_complete_batch(fs: &Ext4, owner: usize, pages: usize) {
-        let batch = MigrationBatch::new(1, pages, Vec::new(), Vec::new(), Some(owner));
+        let batch = MigrationBatch::new(1, pages, Vec::new(), Vec::new(), Some(owner), false);
         batch.complete_data_for_owner(
             CompletionJob {
                 status: BioStatus::Complete,

@@ -18,7 +18,9 @@ use crate::{
 };
 
 pub(crate) struct MigrationBatch {
-    remaining_data: AtomicUsize,
+    remaining_branches: AtomicUsize,
+    remaining_data_requests: AtomicUsize,
+    metadata_succeeded: AtomicBool,
     queued: AtomicBool,
     page_count: usize,
     created_at_ns: u64,
@@ -36,10 +38,13 @@ impl MigrationBatch {
         migration_leases: Vec<AllocationGroupLease>,
         nv_entry_leases: Vec<NvExtentEntryLease>,
         owner_worker_id: Option<usize>,
+        metadata_pending: bool,
     ) -> Arc<Self> {
         debug_assert!(data_requests != 0);
         Arc::new(Self {
-            remaining_data: AtomicUsize::new(data_requests),
+            remaining_branches: AtomicUsize::new(data_requests + usize::from(metadata_pending)),
+            remaining_data_requests: AtomicUsize::new(data_requests),
+            metadata_succeeded: AtomicBool::new(true),
             queued: AtomicBool::new(false),
             page_count,
             created_at_ns: pp::now(),
@@ -67,6 +72,14 @@ impl MigrationBatch {
         self.nv_entry_leases.lock().take().unwrap_or_default()
     }
 
+    pub(super) fn with_nv_entry_leases<T>(
+        &self,
+        operation: impl FnOnce(&[NvExtentEntryLease]) -> Result<T>,
+    ) -> Result<T> {
+        let leases = self.nv_entry_leases.lock();
+        operation(leases.as_deref().unwrap_or(&[]))
+    }
+
     pub(super) fn completion_started(&self) -> u64 {
         let started = pp::now();
         let ready = self.ready_at_ns.load(Ordering::Acquire);
@@ -83,7 +96,8 @@ impl MigrationBatch {
         trigger: &ostd::sync::WaitQueue,
     ) {
         self.jobs.lock().push(job);
-        let previous = self.remaining_data.fetch_sub(1, Ordering::AcqRel);
+        self.release_data_pins_if_last_request();
+        let previous = self.remaining_branches.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(previous != 0);
         if previous == 1 {
             self.try_queue(queue, trigger);
@@ -97,7 +111,8 @@ impl MigrationBatch {
         arbiter: &DurabilityArbiter,
     ) {
         self.jobs.lock().push(job);
-        let previous = self.remaining_data.fetch_sub(1, Ordering::AcqRel);
+        self.release_data_pins_if_last_request();
+        let previous = self.remaining_branches.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(previous != 0);
         if previous == 1 && !self.queued.swap(true, Ordering::AcqRel) {
             let ready_at = pp::now();
@@ -107,8 +122,42 @@ impl MigrationBatch {
         }
     }
 
+    fn release_data_pins_if_last_request(&self) {
+        if self.remaining_data_requests.fetch_sub(1, Ordering::AcqRel) != 1 {
+            return;
+        }
+        if let Some(entries) = self.nv_entry_leases.lock().as_deref() {
+            for lease in entries {
+                let _ = lease.entry().release_migration_io_pin();
+            }
+        }
+    }
+
+    pub(super) fn complete_metadata_for_owner(
+        self: &Arc<Self>,
+        succeeded: bool,
+        runtime: &RtioWorkerRuntime,
+        arbiter: &DurabilityArbiter,
+    ) {
+        if !succeeded {
+            self.metadata_succeeded.store(false, Ordering::Release);
+        }
+        let previous = self.remaining_branches.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous != 0);
+        if previous == 1 && !self.queued.swap(true, Ordering::AcqRel) {
+            let ready_at = pp::now();
+            pp::NV_ASYNC_READY_WAIT.record_since(self.created_at_ns, self.page_count);
+            self.ready_at_ns.store(ready_at, Ordering::Release);
+            runtime.publish_data_complete(self.clone(), arbiter);
+        }
+    }
+
+    pub(super) fn metadata_succeeded(&self) -> bool {
+        self.metadata_succeeded.load(Ordering::Acquire)
+    }
+
     fn try_queue(self: &Arc<Self>, queue: &CompletionQueue, trigger: &ostd::sync::WaitQueue) {
-        if self.remaining_data.load(Ordering::Acquire) != 0
+        if self.remaining_branches.load(Ordering::Acquire) != 0
             || self.queued.swap(true, Ordering::AcqRel)
         {
             return;
@@ -141,7 +190,7 @@ mod tests {
     fn orderless_batch_waits_for_all_data_once() {
         let trigger = ostd::sync::WaitQueue::new();
         let completed = queue();
-        let batch = MigrationBatch::new(1, 7, Vec::new(), Vec::new(), None);
+        let batch = MigrationBatch::new(1, 7, Vec::new(), Vec::new(), None, false);
         batch.complete_data(
             CompletionJob {
                 status: BioStatus::Complete,
@@ -159,7 +208,28 @@ mod tests {
 
     #[ktest]
     fn rnvpce_batch_retains_immutable_owner() {
-        let batch = MigrationBatch::new(1, 7, Vec::new(), Vec::new(), Some(3));
+        let batch = MigrationBatch::new(1, 7, Vec::new(), Vec::new(), Some(3), false);
         assert_eq!(batch.owner_worker_id(), Some(3));
+    }
+
+    #[ktest]
+    fn orderless_batch_waits_for_data_and_metadata() {
+        let trigger = Arc::new(ostd::sync::WaitQueue::new());
+        let runtime = RtioWorkerRuntime::new(0, trigger);
+        let arbiter = DurabilityArbiter::new();
+        arbiter.note_submitted_pages(7);
+        let batch = MigrationBatch::new(1, 7, Vec::new(), Vec::new(), Some(0), true);
+        batch.complete_data_for_owner(
+            CompletionJob {
+                status: BioStatus::Complete,
+                pages: Vec::new(),
+            },
+            &runtime,
+            &arbiter,
+        );
+        assert_eq!(runtime.data_complete_depth(), 0);
+        batch.complete_metadata_for_owner(true, &runtime, &arbiter);
+        assert_eq!(runtime.data_complete_depth(), 1);
+        assert!(batch.metadata_succeeded());
     }
 }

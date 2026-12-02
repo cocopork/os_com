@@ -28,7 +28,7 @@ use super::{
         ExtentNodeRecord, ExtentRecordEntry, InodeRecord, PENDING_EXTENT_MUTATION_LOGICAL_INDEX,
         PendingExtentMutationRecord, PersistentObjectRef,
     },
-    redirect_index::{DescriptorHandle, NvExtentEntryState},
+    redirect_index::{DescriptorHandle, DirtyNvExtentEntry, NvExtentEntryState},
     write_transaction::{
         InodeLatestCopySnapshot, RangeWriteBatch, RangeWritePage, SsdBaselineExtent,
         SsdMigrationPage, WriteAllocation, WriteExtent, allocation_record_count,
@@ -92,6 +92,61 @@ fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
         super::recover::mapping_free_ssd_admission_credits(&redirects, FS_ID).unwrap(),
         35
     );
+}
+
+#[ktest]
+fn rnvpce_redirect_mapping_state() {
+    let record =
+        NvRedirectExtentRecord::new(1, 2, 3, 4, 10, NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
+            .unwrap();
+    assert_eq!(record.nv_slot_range().unwrap(), 10..14);
+    assert_eq!(size_of::<NvRedirectExtentRecord>(), 64);
+    assert_eq!(
+        record.latest_copy().unwrap(),
+        NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+    );
+    assert_eq!(
+        record
+            .with_latest_copy(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)
+            .unwrap()
+            .latest_copy()
+            .unwrap(),
+        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+    );
+}
+
+#[ktest]
+fn rnvpce_foreground_delayed_allocation() {
+    const FS_ID: u64 = 0xd311_a111;
+    let records = [NvRedirectExtentRecord::new(
+        FS_ID,
+        7,
+        0,
+        32,
+        1,
+        NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+    )
+    .unwrap()];
+    assert_eq!(
+        super::recover::mapping_free_ssd_admission_credits(&records, FS_ID).unwrap(),
+        32 * 7
+    );
+    assert_eq!(records[0].logical_range().unwrap(), 0..32);
+}
+
+#[ktest]
+fn rnvpce_migration_target_reservation() {
+    let record =
+        NvRedirectExtentRecord::new(1, 2, 0, 4, 10, NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
+            .unwrap();
+    let entry = DirtyNvExtentEntry::new(record).unwrap();
+    entry
+        .publish_ssd_mapping_runs(&[100..102, 200..202])
+        .unwrap();
+    assert_eq!(entry.ssd_mapping_runs(), vec![100..102, 200..202]);
+    assert_eq!(entry.ssd_target_at(0).unwrap(), 100);
+    assert_eq!(entry.ssd_target_at(2).unwrap(), 200);
+    assert_eq!(entry.ssd_target_at(3).unwrap(), 201);
 }
 
 #[ktest]
@@ -2252,6 +2307,71 @@ fn publish_test_redirect_range(pool: &Arc<Rnvpc>, fs_id: u64, inode: u64, pages:
         })
         .collect::<Vec<_>>();
     pool.publish_redirect_entries(&staged, 0, None).unwrap();
+}
+
+#[ktest]
+fn rnvpce_delayed_allocation_recovery() {
+    const FS_ID: u64 = 0xd311_a110;
+    const INODE: u64 = 91;
+
+    // Simulate a redirect made durable before the inode-size publication.  A
+    // recovered inode that exposes two pages retains only that prefix.
+    let (image, config, pool) = restartable_pool(16);
+    let staged = (0..4)
+        .map(|page| {
+            (
+                staged_redirect_page(&pool, 0x70 + page as u8),
+                PageKey::new(FS_ID, INODE, page),
+                0,
+            )
+        })
+        .collect::<Vec<_>>();
+    let entry = pool
+        .publish_redirect_entries(&staged, 0, None)
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        entry.record_snapshot().unwrap().latest_copy().unwrap(),
+        NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+    );
+    pool.retain_nv_entry_prefix(&entry, 2).unwrap();
+    assert_eq!(entry.logical_range(), 0..2);
+    assert_eq!(pool.stats().data_pages, 2);
+    drop(entry);
+    drop(pool);
+    image.simulate_crash();
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    assert_eq!(
+        recovered
+            .lookup_dirty_nv_entry(PageKey::new(FS_ID, INODE, 1))
+            .unwrap()
+            .logical_range(),
+        0..2
+    );
+    assert!(
+        recovered
+            .lookup_dirty_nv_entry(PageKey::new(FS_ID, INODE, 2))
+            .is_none()
+    );
+    assert_eq!(recovered.stats().data_pages, 2);
+
+    // A range wholly beyond the recovered EOF is durably unlinked before its
+    // slots become reusable and remains absent after another restart.
+    let entry = recovered
+        .lookup_dirty_nv_entry(PageKey::new(FS_ID, INODE, 0))
+        .unwrap();
+    recovered.discard_unreachable_nv_entry(&entry).unwrap();
+    assert_eq!(recovered.stats().data_pages, 0);
+    drop(entry);
+    drop(recovered);
+    image.simulate_crash();
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    assert!(
+        recovered
+            .lookup_dirty_nv_entry(PageKey::new(FS_ID, INODE, 0))
+            .is_none()
+    );
+    assert_eq!(recovered.stats().data_pages, 0);
 }
 
 fn dirty_nv_entry_foreground_publishes_one_triple_contiguous_entry() {

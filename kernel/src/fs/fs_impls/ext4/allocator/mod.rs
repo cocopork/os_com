@@ -187,10 +187,6 @@ impl Capacity {
         self.state.lock().physical_free
     }
 
-    pub(super) fn reconcile_rnvpce(&self, count: u64) {
-        self.state.lock().rnvpce = count;
-    }
-
     /// Mount/recovery reconstruction before foreground allocation resumes.
     pub(super) fn reconcile_ssd_admission(
         &self,

@@ -588,43 +588,8 @@ impl ExtentManager {
         self.state.write().flush_deferred_native_updates(&fs)
     }
 
-    /// Coalesces nojournal node after-images under the owning inode write lock.
-    /// Unlike delalloc materialization, export already owns its data blocks
-    /// and must not claim a delayed-allocation reservation.
-    pub(super) fn with_metadata_batch<T>(
-        &self,
-        operation: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let fs = self.fs()?;
-        if fs.journal().is_some() || fs.rnvpc_extend_enabled() {
-            return operation();
-        }
-        {
-            let tree = self.state.write();
-            tree.finish_metadata_batch(&fs)?;
-            tree.begin_metadata_batch();
-        }
-        let result = operation();
-        let persisted = self.state.write().finish_metadata_batch(&fs);
-        match result {
-            Ok(value) => persisted.map(|()| value),
-            Err(error) => Err(error),
-        }
-    }
-
     pub(super) fn range_known_written(&self, start: Iblock, end: Iblock) -> bool {
         self.state.read().es_cache().range_state(start, end) == EsCoverage::AllWritten
-    }
-
-    pub(super) fn rnvpce_ssd_routes(
-        &self,
-        generation: u64,
-        range: Range<u64>,
-    ) -> Result<Option<Vec<RnvpceSsdRoute>>> {
-        self.state
-            .read()
-            .es_cache()
-            .rnvpce_routes(generation, range)
     }
 
     pub(super) fn rnvpce_ssd_route(

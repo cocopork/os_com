@@ -635,10 +635,6 @@ impl BlockGroup {
         bitmap
     }
 
-    pub(super) fn try_claim_migration(&self) -> Result<AllocationGroupLease> {
-        AllocationGroupLease::try_claim(self.group_idx, self.allocation_gate.clone())
-    }
-
     pub(super) fn allocation_summary(&self) -> Arc<AllocationGroupSummary> {
         self.allocation_summary.clone()
     }
@@ -781,45 +777,6 @@ impl BlockGroup {
                 .map_err(|_| Error::with_message(Errno::EIO, "failed to write group descriptor"))?;
         }
         Ok(())
-    }
-
-    /// Copies only the bitmap words covering `blocks` while excluding every
-    /// allocator and the allocation-metadata pager for this group.
-    pub(super) fn lock_allocation_bitmap_words(
-        &self,
-        blocks: Range<Ext4Bid>,
-        desired_allocated: Option<bool>,
-    ) -> Result<(
-        MutexGuard<'_, AllocationWritebackState>,
-        Range<u16>,
-        Vec<u8>,
-    )> {
-        if blocks.is_empty() || blocks.start < self.first_block || blocks.end > self.last_block + 1
-        {
-            return_errno_with_message!(Errno::EINVAL, "allocation range crosses block group");
-        }
-        let allocation = self.allocation_gate.lock();
-        let metadata = self.metadata.read();
-        let bits = u16::try_from(blocks.start - self.first_block)
-            .map_err(|_| Error::new(Errno::EOVERFLOW))?
-            ..u16::try_from(blocks.end - self.first_block)
-                .map_err(|_| Error::new(Errno::EOVERFLOW))?;
-        let byte_start = usize::from(bits.start) / 64 * size_of::<u64>();
-        let byte_end = usize::from(bits.end).div_ceil(64) * size_of::<u64>();
-        let mut words = metadata.block_bitmap.as_bytes()[byte_start..byte_end].to_vec();
-        if let Some(allocated) = desired_allocated {
-            for bit in bits.clone() {
-                let byte = usize::from(bit) / 8 - byte_start;
-                let mask = 1 << (usize::from(bit) % 8);
-                if allocated {
-                    words[byte] |= mask;
-                } else {
-                    words[byte] &= !mask;
-                }
-            }
-        }
-        drop(metadata);
-        Ok((allocation, bits, words))
     }
 
     /// Installs an NVM-latest block bitmap without accessing the device.

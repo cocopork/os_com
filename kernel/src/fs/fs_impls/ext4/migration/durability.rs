@@ -151,7 +151,9 @@ impl DurabilityArbiter {
         let mut successful_pages = 0usize;
         for batch in batches {
             let jobs = batch.take_jobs();
-            if jobs.iter().any(|job| job.status != BioStatus::Complete) {
+            if !batch.metadata_succeeded()
+                || jobs.iter().any(|job| job.status != BioStatus::Complete)
+            {
                 failed.push((batch, jobs));
             } else {
                 successful_pages = successful_pages.saturating_add(batch.page_count());

@@ -279,6 +279,50 @@ impl PersistEngine {
         publication
     }
 
+    /// Publishes a shorter redirect range before its unreachable NV tail is
+    /// returned to the allocator.  Recovery therefore observes either the
+    /// original range (and retains every page) or the shortened range; it can
+    /// never observe a reference to a page that has already been reused.
+    pub(super) fn shrink_redirect_extent(
+        &self,
+        head: usize,
+        expected_pages: u16,
+        retained_pages: u16,
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        self.check_index(head)?;
+        if retained_pages == 0 || retained_pages >= expected_pages {
+            return_errno_with_message!(Errno::EINVAL, "invalid redirect extent shrink");
+        }
+        let current = self
+            .read_redirect_extent(head)?
+            .ok_or_else(|| Error::new(Errno::ESTALE))?;
+        if current.nv_slot_start() != head as u64 || current.page_count() != expected_pages {
+            return_errno_with_message!(Errno::ESTALE, "redirect extent changed before shrink");
+        }
+        let updated = current.with_page_count(retained_pages)?;
+        let mut header_stored = false;
+        let publication = (|| {
+            let selector = self.backend.load_control_u64(commit_offset(head)?)?;
+            if selector == 0 || self.read_redirect_extent(head)? != Some(current) {
+                return_errno_with_message!(Errno::ESTALE, "redirect extent changed during shrink");
+            }
+            let header_offset = redirect_extent_offset(head, selector)?
+                .checked_add(NV_REDIRECT_EXTENT_HEADER_OFFSET)
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+            self.backend
+                .store_control_u64(header_offset, updated.header_word())?;
+            header_stored = true;
+            self.backend
+                .persist_control(header_offset, size_of::<u64>())?;
+            self.backend.fence()
+        })();
+        if publication.is_err() && header_stored {
+            self.publication_uncertain.store(true, Ordering::Release);
+        }
+        publication
+    }
+
     /// Persists all data pages, then publishes one selector per redirect range.
     /// Tail slots deliberately retain selector zero: the head range record is
     /// their only persistent allocation and recovery identity.

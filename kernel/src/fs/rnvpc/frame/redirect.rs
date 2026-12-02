@@ -145,8 +145,7 @@ impl Rnvpc {
                 || key.page_index != logical_start + offset as u64
                 || page.index() != nv_start + offset
                 || (current_ssd.start == 0 && *ssd_block != 0)
-                || (current_ssd.start != 0
-                    && *ssd_block != current_ssd.end + offset as u64)
+                || (current_ssd.start != 0 && *ssd_block != current_ssd.end + offset as u64)
             {
                 return_errno_with_message!(Errno::EINVAL, "redirect extension is not contiguous");
             }
@@ -331,6 +330,46 @@ impl Rnvpc {
         self.redirects.entries_for_fs(fs_id)
     }
 
+    /// Removes a recovery-only redirect that is wholly above the recovered
+    /// inode size.  No migration worker exists while this method is used.
+    pub(crate) fn discard_unreachable_nv_entry(
+        &self,
+        entry: &Arc<DirtyNvExtentEntry>,
+    ) -> Result<()> {
+        if entry.state() != NvExtentEntryState::Dirty {
+            return_errno_with_message!(Errno::ESTALE, "redirect is active during recovery prune");
+        }
+        let head = usize::try_from(entry.nv_slot_range().start)
+            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        self.persist.clear_frame(head, None)?;
+        self.redirects.remove_entry(entry)?;
+        let owned = self.remove_data_range_owner(entry)?;
+        self.free_native_data_range(owned.start.index()..owned.end.index())
+    }
+
+    /// Keeps the visible prefix of a redirect that crossed an unpublished EOF
+    /// extension and reclaims only the unreachable tail.
+    pub(crate) fn retain_nv_entry_prefix(
+        &self,
+        entry: &Arc<DirtyNvExtentEntry>,
+        retained_pages: u16,
+    ) -> Result<()> {
+        if entry.state() != NvExtentEntryState::Dirty {
+            return_errno_with_message!(Errno::ESTALE, "redirect is active during recovery prune");
+        }
+        let expected_pages = entry.page_count();
+        let head = usize::try_from(entry.nv_slot_range().start)
+            .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        self.persist
+            .shrink_redirect_extent(head, expected_pages, retained_pages)?;
+        self.objects
+            .retain_data_range_owner_prefix(entry, expected_pages, retained_pages)?;
+        entry.retain_prefix(expected_pages, retained_pages)?;
+        self.free_native_data_range(
+            head + usize::from(retained_pages)..head + usize::from(expected_pages),
+        )
+    }
+
     #[cfg(ktest)]
     pub(crate) fn redirect_overlap_lookups(&self) -> usize {
         self.redirects.overlap_lookup_count()
@@ -397,10 +436,10 @@ impl Rnvpc {
             .copy_to_writer(NvPageId::try_from(slot)?, offset, writer, len)
     }
 
-    pub(crate) fn complete_nv_entry(&self, lease: &NvExtentEntryLease) -> Result<()> {
-        self.redirects.complete_entry(lease)?;
+    pub(crate) fn complete_nv_entry(&self, lease: &NvExtentEntryLease) -> Result<bool> {
+        let completed = self.redirects.complete_entry(lease)?;
         note_data_page_lease_change();
-        Ok(())
+        Ok(completed)
     }
 
     pub(crate) fn data_segment_for_migration(
@@ -775,8 +814,7 @@ impl Rnvpc {
                     == Some(prepared[range_end].0.index())
                 && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
                     || (prepared[range_end - 1].2 != 0
-                        && prepared[range_end - 1].2.checked_add(1)
-                            == Some(prepared[range_end].2)))
+                        && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)))
             {
                 range_end += 1;
             }
@@ -893,11 +931,7 @@ impl Rnvpc {
         _visibility_generation: u64,
         fault: Option<FaultPoint>,
     ) -> Result<Vec<Arc<DirtyNvExtentEntry>>> {
-        self.publish_redirect_entries_inner(
-            pages,
-            1,
-            RedirectEntryFault::Point(fault),
-        )
+        self.publish_redirect_entries_inner(pages, 1, RedirectEntryFault::Point(fault))
     }
 
     pub(crate) fn activate_redirect_entries(
@@ -941,11 +975,7 @@ impl Rnvpc {
         _visibility_generation: u64,
         fault: Option<crate::fs::rnvpc::fault::FaultSpec>,
     ) -> Result<Vec<Arc<DirtyNvExtentEntry>>> {
-        self.publish_redirect_entries_inner(
-            pages,
-            1,
-            RedirectEntryFault::Counted(fault),
-        )
+        self.publish_redirect_entries_inner(pages, 1, RedirectEntryFault::Counted(fault))
     }
 
     fn publish_redirect_entries_inner(
@@ -970,9 +1000,7 @@ impl Rnvpc {
         }
         let mut slots = BTreeSet::new();
         for (page, key, ssd_target) in pages {
-            if !slots.insert(page.index())
-                || self.lookup_dirty_nv_entry(*key).is_some()
-            {
+            if !slots.insert(page.index()) || self.lookup_dirty_nv_entry(*key).is_some() {
                 self.release_legacy_entry_publication_pins(&legacy_prepared);
                 return_errno_with_message!(Errno::EBUSY, "redirect entry publication overlaps");
             }
@@ -1017,8 +1045,7 @@ impl Rnvpc {
                     == Some(prepared[range_end].0.index())
                 && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
                     || (prepared[range_end - 1].2 != 0
-                        && prepared[range_end - 1].2.checked_add(1)
-                            == Some(prepared[range_end].2)))
+                        && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)))
             {
                 range_end += 1;
             }

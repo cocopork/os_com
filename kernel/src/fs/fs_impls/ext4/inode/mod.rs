@@ -1466,8 +1466,6 @@ impl Inode {
         Ok(done)
     }
 
-
-
     fn populate_rnvpce_read_window(
         &self,
         fs: &Ext4,
@@ -1905,32 +1903,6 @@ impl Inode {
         Ok(read_len)
     }
 
-    pub(super) fn restore_rnvpce_inode_fields(&self) -> Result<()> {
-        if self.type_ != InodeType::File {
-            return Ok(());
-        }
-        let fs = self.fs()?;
-        if !fs.rnvpc_extend_enabled() {
-            return Ok(());
-        }
-        let pool = crate::fs::rnvpc::pool()
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "rNVPC pool is not configured"))?;
-        let Some(latest_copy) = crate::fs::rnvpc::write_transaction::latest_inode_state(
-            pool,
-            fs.rnvpc_fs_id(),
-            self.ino as u64,
-        )?
-        else {
-            return Ok(());
-        };
-        let file_size =
-            usize::try_from(latest_copy.file_size()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-        let mut inner = self.inner.write();
-        inner.set_file_size(file_size);
-        inner.desc.set_sector_count(latest_copy.block_count());
-        Ok(())
-    }
-
     pub(super) fn materialize_rnvpce_ssd_page(
         &self,
         fs: &Ext4,
@@ -1989,9 +1961,8 @@ impl Inode {
             .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
         let mut runs = Vec::new();
         while logical < end {
-            let mapping = manager.map_blocks(
-                Iblock::try_from(logical).map_err(|_| Error::new(Errno::EOVERFLOW))?,
-            )?;
+            let mapping = manager
+                .map_blocks(Iblock::try_from(logical).map_err(|_| Error::new(Errno::EOVERFLOW))?)?;
             let extent_manager::Mapping::Mapped {
                 pblock,
                 len,
@@ -2176,8 +2147,6 @@ impl Inode {
         Ok(false)
     }
 
-
-
     fn plan_rnvpce_native_write(
         &self,
         pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
@@ -2265,6 +2234,8 @@ impl Inode {
         let mut admission = if prepared.newly_reserved == 0 {
             None
         } else {
+            let credits = Ext4::delayed_ssd_credits(prepared.newly_reserved)?;
+            pp::NV_ADMISSION_CREDITS.record_units(usize::try_from(credits).unwrap_or(usize::MAX));
             Some(fs.reserve_delayed_ssd_space(prepared.newly_reserved)?)
         };
         let committed = crate::fs::rnvpc::native_write_transaction::commit_native_range_write(
@@ -2272,26 +2243,27 @@ impl Inode {
             &native_plan,
             &baseline,
             || {
-                let committed = crate::fs::rnvpc::write_transaction::commit_mapping_free_range_write(
-                    pool,
-                    fs_id,
-                    inode_id,
-                    plan,
-                    &prepared.spans,
-                    reader,
-                    reservation,
-                    |block, staging| {
-                        let segment = BioSegment::new_from_segment(
-                            staging.dma_segment()?,
-                            BioDirection::FromDevice,
-                        );
-                        let mut batch = IoBatch::new();
-                        fs.read_blocks_async(block, segment, None, &mut batch)?;
-                        batch
-                            .wait_all()
-                            .map_err(|_| Error::with_message(Errno::EIO, "SSD page read failed"))
-                    },
-                )?;
+                let committed =
+                    crate::fs::rnvpc::write_transaction::commit_mapping_free_range_write(
+                        pool,
+                        fs_id,
+                        inode_id,
+                        plan,
+                        &prepared.spans,
+                        reader,
+                        reservation,
+                        |block, staging| {
+                            let segment = BioSegment::new_from_segment(
+                                staging.dma_segment()?,
+                                BioDirection::FromDevice,
+                            );
+                            let mut batch = IoBatch::new();
+                            fs.read_blocks_async(block, segment, None, &mut batch)?;
+                            batch.wait_all().map_err(|_| {
+                                Error::with_message(Errno::EIO, "SSD page read failed")
+                            })
+                        },
+                    )?;
                 pool.activate_redirect_entries(committed.entries())?;
                 if let Some(credit) = admission.take() {
                     let _ = credit.transfer();
@@ -2304,13 +2276,16 @@ impl Inode {
             },
         )?
         .into_redirect_result();
+        pp::NV_MAPPING_FREE_PAGES
+            .record_units(usize::try_from(prepared.newly_reserved).unwrap_or(usize::MAX));
         let copied = committed.copied();
         inner.set_file_size(old_size.max(offset + copied));
         inner.desc.set_sector_count(native_desc.sector_count());
         let cache_start = (offset / PAGE_SIZE) as u64;
         let cache_end = (offset + copied).div_ceil(PAGE_SIZE) as u64;
         if self.rnvpce_page_cache.may_contain_pages() {
-            self.rnvpce_page_cache.invalidate_range(cache_start..cache_end);
+            self.rnvpce_page_cache
+                .invalidate_range(cache_start..cache_end);
         }
         fs.request_nv_migration_for_inode(inode_id);
         Ok(copied)
@@ -2384,7 +2359,6 @@ impl Inode {
         })
     }
 
-
     fn reserve_rnvpce_data_pages(
         pool: &Arc<crate::fs::rnvpc::frame::Rnvpc>,
         fs_id: u64,
@@ -2408,9 +2382,6 @@ impl Inode {
             None => pool.reserve_native_data_pages(needed),
         }
     }
-
-
-
 
     /// Writes file data at `offset` through the inode's page cache.
     ///
@@ -2473,14 +2444,8 @@ impl Inode {
             pp::NV_FOREGROUND_WRITE_STEP_2.record_since(step_2_started, range.write_len);
             // Step 3: Resolve the current mapping and build the range-write plan.
             let step_3_started = pp::now();
-            let plan = self.plan_rnvpce_native_write(
-                &pool,
-                fs_id,
-                inode_id,
-                offset,
-                &range,
-                &mut inner,
-            )?;
+            let plan =
+                self.plan_rnvpce_native_write(&pool, fs_id, inode_id, offset, &range, &mut inner)?;
             pp::NV_FOREGROUND_PLAN.record_since(step_3_started, range.write_len);
             pp::NV_FOREGROUND_WRITE_STEP_3.record_since(step_3_started, range.write_len);
             // Step 4: Build page spans and reserve the required NVPages.

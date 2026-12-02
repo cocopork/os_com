@@ -333,20 +333,6 @@ impl Ext4 {
     pub(super) fn rnvpc_fs_id(&self) -> u64 {
         self.rnvpc_fs_id
     }
-    pub(super) fn reserve_rnvpce_blocks(&self, blocks: u64) -> Result<()> {
-        self.block_capacity.reserve_rnvpce(
-            blocks,
-            Self::metadata_reserve_floor(self.allocation_geometry.2),
-            || {
-                self.journal()
-                    .map_or(0, |journal| journal.pinned_free_blocks())
-            },
-        )
-    }
-    pub(super) fn release_rnvpce_blocks(&self, blocks: u64) -> Result<()> {
-        self.block_capacity.release_rnvpce(blocks)
-    }
-
     pub(super) fn consume_delayed_ssd_space(&self, reserved: u64, observed: u64) -> Result<u64> {
         self.block_capacity
             .consume_ssd_admission(reserved, observed)
@@ -375,20 +361,20 @@ impl Ext4 {
     }
     pub(super) fn reconcile_rnvpce_reservations(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let outstanding = pool
-            .nv_entries_for_fs(self.rnvpc_fs_id)
-            .iter()
-            .try_fold(0u64, |total, entry| {
-                if entry.record_snapshot()?.latest_copy()?
+        let outstanding =
+            pool.nv_entries_for_fs(self.rnvpc_fs_id)
+                .iter()
+                .try_fold(0u64, |total, entry| {
+                    if entry.record_snapshot()?.latest_copy()?
                     != crate::fs::rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvNoSsdMapping
                 {
                     return Ok(total);
                 }
-                let credit = Self::delayed_ssd_credits(u64::from(entry.page_count()))?;
-                total
-                    .checked_add(credit)
-                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))
-            })?;
+                    let credit = Self::delayed_ssd_credits(u64::from(entry.page_count()))?;
+                    total
+                        .checked_add(credit)
+                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+                })?;
         self.block_capacity.reconcile_ssd_admission(
             outstanding,
             Self::metadata_reserve_floor(self.allocation_geometry.2),
@@ -420,6 +406,33 @@ impl Ext4 {
             .write()
             .reconcile_free_blocks(free_blocks)?;
         self.block_capacity.reset(free_blocks);
+        Ok(())
+    }
+
+    /// Applies the recovered native inode size before any redirect can be
+    /// selected for migration.  A redirect published before a failed EOF
+    /// extension is not part of the recovered file and must not consume SSD
+    /// space or become visible after mount.
+    fn prune_rnvpce_redirects_above_eof(&self) -> Result<()> {
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        for entry in pool.nv_entries_for_fs(self.rnvpc_fs_id) {
+            let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let visible_pages = match self.read_inode(ino) {
+                Ok(inode) => u64::try_from(inode.size().div_ceil(PAGE_SIZE))
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?,
+                Err(error) if error.error() == Errno::ENOENT => 0,
+                Err(error) => return Err(error),
+            };
+            if entry.logical_start() >= visible_pages {
+                pool.discard_unreachable_nv_entry(&entry)?;
+                continue;
+            }
+            if entry.logical_range().end > visible_pages {
+                let retained = u16::try_from(visible_pages - entry.logical_start())
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                pool.retain_nv_entry_prefix(&entry, retained)?;
+            }
+        }
         Ok(())
     }
 
@@ -781,6 +794,7 @@ impl Ext4 {
 
         if ext4.rnvpc_extend_enabled() {
             ext4.restore_rnvpce_allocation_metadata()?;
+            ext4.prune_rnvpce_redirects_above_eof()?;
             ext4.reconcile_rnvpce_migration_targets()?;
             ext4.reconcile_rnvpce_reservations()?;
         }
@@ -1770,25 +1784,6 @@ impl Ext4 {
             groups,
             handle,
             AllocIntent::RnvpceMigration,
-        )
-    }
-
-    pub(super) fn alloc_rnvpce_blocks_at_in_groups(
-        &self,
-        count: u32,
-        goal: Ext4Bid,
-        groups: &BTreeSet<usize>,
-        handle: Option<&journal::Handle>,
-    ) -> Result<Range<Ext4Bid>> {
-        if groups.is_empty() || groups.iter().any(|group| *group >= self.block_groups.len()) {
-            return_errno_with_message!(Errno::EINVAL, "invalid rNVPCe allocation group set");
-        }
-        self.alloc_rnvpce_blocks_at_in_groups_with_intent(
-            count,
-            goal,
-            groups,
-            handle,
-            AllocIntent::RnvpceForeground,
         )
     }
 
@@ -3522,7 +3517,6 @@ impl Ext4 {
         let inode =
             self.find_group(ino)?
                 .lookup_inode(ino, self.self_ref.clone(), journal.as_deref())?;
-        inode.restore_rnvpce_inode_fields()?;
         Ok(inode)
     }
 

@@ -127,6 +127,24 @@ fn rnvpce_old_image_version_is_rejected() {
 }
 
 #[ktest]
+fn rnvpce_final_format_rejects_legacy_records() {
+    // The final format is activated by one pool-version gate.  Reuse the
+    // destructive header mutation above, then verify the final redirect wire
+    // format has only the three states required by delayed allocation.
+    rnvpce_old_image_version_is_rejected();
+    use super::descriptor::{NvRedirectExtentRecord, NvRedirectLatestCopy};
+    assert_eq!(core::mem::size_of::<NvRedirectExtentRecord>(), 64);
+    for state in [
+        NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
+        NvRedirectLatestCopy::LatestOnSsdPendingFree,
+    ] {
+        let record = NvRedirectExtentRecord::new(1, 2, 3, 4, 5, state).unwrap();
+        assert_eq!(record.latest_copy().unwrap(), state);
+    }
+}
+
+#[ktest]
 fn persistent_wal_restart_replays_repeated_keys_and_rebuilds_candidates() {
     let (image, config, pool) = restartable_pool();
     let context = InodeCowContext::create(pool.clone(), 89, 90).unwrap();
