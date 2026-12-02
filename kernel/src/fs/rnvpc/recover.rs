@@ -298,6 +298,30 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
     })
 }
 
+/// Rebuilds the volatile SSD admission total from visible mapping-free
+/// redirects. Length, not record count, is the capacity measure.
+///
+/// The current redirect format still carries `ssd_block_start`; Task 4 removes
+/// that field and keeps this helper's length-based accounting unchanged.
+pub(crate) fn mapping_free_ssd_admission_credits(
+    redirects: &[NvRedirectExtentRecord],
+    fs_id: u64,
+) -> Result<u64> {
+    redirects.iter().try_fold(0u64, |total, record| {
+        if record.fs_id() != fs_id
+            || record.ssd_block_start() != 0
+            || record.latest_copy()? != NvRedirectLatestCopy::LatestOnNv
+        {
+            return Ok(total);
+        }
+        let credits =
+            crate::fs::fs_impls::ext4::Ext4::delayed_ssd_credits(u64::from(record.page_count()))?;
+        total
+            .checked_add(credits)
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+    })
+}
+
 /// Completes persistent local mutations and removes objects that are not
 /// reachable from a fixed inode root before the recovered pool is exposed.
 pub(super) fn reconcile(pool: &Arc<Rnvpc>) -> Result<()> {

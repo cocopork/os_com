@@ -60,6 +60,9 @@ pub(in crate::fs::fs_impls::ext4) use extent_manager::test_support as extent_tes
 mod rnvpce_page_cache;
 mod symlink;
 
+pub(in crate::fs::fs_impls::ext4) const EXT4_MAX_EXTENT_DEPTH: u16 =
+    extent_manager::node::MAX_DEPTH;
+
 use self::{
     extent_manager::{ExtentManager, ExtentTree, RnvpceSsdRoute},
     rnvpce_page_cache::{RnvpceNvPage, RnvpcePageBacking, RnvpcePageCache, RnvpcePageSlot},

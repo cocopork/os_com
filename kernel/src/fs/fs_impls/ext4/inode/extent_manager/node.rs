@@ -15,7 +15,7 @@ pub(super) const EXTENT_MAGIC: u16 = 0xF30A;
 pub(super) const ENTRY_SIZE: usize = 12;
 
 /// Maximum extent-tree depth, mirroring `EXT4_MAX_EXTENT_DEPTH`.
-pub(super) const MAX_DEPTH: u16 = 5;
+pub(in crate::fs::fs_impls::ext4) const MAX_DEPTH: u16 = 5;
 
 /// Entry capacity of one full-block external node. Leaf and interior nodes
 /// share the geometry: 12-byte entries after a 12-byte header.

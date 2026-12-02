@@ -346,6 +346,33 @@ impl Ext4 {
     pub(super) fn release_rnvpce_blocks(&self, blocks: u64) -> Result<()> {
         self.block_capacity.release_rnvpce(blocks)
     }
+
+    pub(super) fn consume_delayed_ssd_space(&self, reserved: u64, observed: u64) -> Result<u64> {
+        self.block_capacity
+            .consume_ssd_admission(reserved, observed)
+    }
+
+    /// Reserves the worst-case data and extent-metadata footprint without
+    /// selecting an SSD block. Task 4 transfers this guard to the redirect
+    /// publication that creates the durable obligation.
+    pub(super) fn reserve_delayed_ssd_space(
+        &self,
+        data_blocks: u64,
+    ) -> Result<super::allocator::SsdAdmissionReservation> {
+        let credits = super::allocator::ssd_admission_credits(data_blocks)?;
+        let pinned = self
+            .journal()
+            .map_or(0, |journal| journal.pinned_free_blocks());
+        self.block_capacity.reserve_ssd_admission(
+            credits,
+            Self::metadata_reserve_floor(self.allocation_geometry.2),
+            pinned,
+        )
+    }
+
+    pub(crate) fn delayed_ssd_credits(data_blocks: u64) -> Result<u64> {
+        super::allocator::ssd_admission_credits(data_blocks)
+    }
     pub(super) fn reconcile_rnvpce_reservations(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         let outstanding =

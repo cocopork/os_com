@@ -34,7 +34,7 @@ use crate::vm::page_cache::{
 };
 
 mod es;
-mod node;
+pub(super) mod node;
 
 pub(super) const DELALLOC_PROMISE_PER_BLOCK: u64 = 1 + 4 * (node::MAX_DEPTH as u64 + 1) + 2;
 mod path;

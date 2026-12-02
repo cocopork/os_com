@@ -15,7 +15,7 @@ use super::{
     backend::NvMemoryBackend,
     config::{NvSimMode, RnvpcConfig},
     data_page::DataPageState,
-    descriptor::{NvDescriptor, NvObjectState, NvRedirectLatestCopy},
+    descriptor::{NvDescriptor, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
     dram::{DramNvBackend, DramNvImage},
     extent_mutation::ExtentMutation,
     fault::{FaultPoint, FaultSpec},
@@ -44,6 +44,27 @@ use crate::prelude::*;
 
 const ALLOCATION_TEST_FS_ID: u64 = 0xa110_ca7e;
 const ALLOCATION_TEST_GROUP: u32 = 7;
+
+#[ktest]
+fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
+    const FS_ID: u64 = 0xad11_5510;
+    let redirects = [
+        NvRedirectExtentRecord::new(FS_ID, 11, 0, 2, 1, 0, NvRedirectLatestCopy::LatestOnNv)
+            .unwrap(),
+        NvRedirectExtentRecord::new(FS_ID, 11, 2, 3, 3, 0, NvRedirectLatestCopy::LatestOnNv)
+            .unwrap(),
+        // An existing SSD mapping and another filesystem consume no delayed
+        // allocation credit for this mount.
+        NvRedirectExtentRecord::new(FS_ID, 11, 5, 7, 6, 50_000, NvRedirectLatestCopy::LatestOnNv)
+            .unwrap(),
+        NvRedirectExtentRecord::new(FS_ID + 1, 12, 0, 9, 20, 0, NvRedirectLatestCopy::LatestOnNv)
+            .unwrap(),
+    ];
+    assert_eq!(
+        super::recover::mapping_free_ssd_admission_credits(&redirects, FS_ID).unwrap(),
+        35
+    );
+}
 
 #[ktest]
 fn allocation_intent_slots_survive_restart_and_stale_transaction_is_closed() {
