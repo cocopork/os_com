@@ -13,7 +13,7 @@ use super::{
     frame::Rnvpc,
     native_metadata::{NativeMetadataKey, NativeMetadataKind},
 };
-use crate::prelude::*;
+use crate::{fs::fs_impls::ext4::pipeline_profile as pp, prelude::*};
 
 /// An SSD mapping that already existed before this foreground write.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -149,32 +149,33 @@ impl<T> CommittedNativeRangeWrite<T> {
 /// Persists NV data/redirects before publishing an inode-table image.
 ///
 /// `publish_redirects` is the data commit point for an overwrite. For an EOF
-/// extension, `patch_inode` updates the exact native inode slot and checksum;
-/// publishing that whole 4 KiB image is the visibility commit point. Failure
-/// after redirect publication leaves only an unreachable suffix above the old
-/// `i_size`, which recovery can discard.
+/// extension, `patch_inode` publishes a crash-atomic after-image for the exact
+/// native inode slot; that slot publication is the visibility commit point.
+/// Failure after redirect publication leaves only an unreachable suffix above
+/// the old `i_size`, which recovery can discard.
 pub(crate) fn commit_native_range_write<T>(
     pool: &Arc<Rnvpc>,
     plan: &NativeRangeWritePlan,
-    ssd_inode_table_image: &[u8; PAGE_SIZE],
+    load_ssd_inode_table: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<()>,
     publish_redirects: impl FnOnce() -> Result<T>,
     patch_inode: impl FnOnce(&mut [u8]) -> Result<()>,
 ) -> Result<CommittedNativeRangeWrite<T>> {
+    let redirect_started = pp::now();
     let redirect_result = publish_redirects()?;
+    pp::NV_COMMIT_REDIRECT.record_since(redirect_started, 1);
     let inode_generation = if plan.publish_inode {
-        let mut guard = pool.acquire_native_metadata(
+        let inode_slot_started = pp::now();
+        let generation = pool.mutate_native_metadata_slot_with_loader(
             plan.fs_id,
             plan.inode_table_block,
             NativeMetadataKind::InodeTable,
-            ssd_inode_table_image,
+            plan.inode_offset,
+            plan.inode_size,
+            load_ssd_inode_table,
+            patch_inode,
         )?;
-        let inode_end = plan
-            .inode_offset
-            .checked_add(plan.inode_size)
-            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-        patch_inode(&mut guard.bytes_mut()[plan.inode_offset..inode_end])?;
-        let checksum = guard.image_checksum();
-        Some(pool.publish_native_mutation(guard, checksum)?)
+        pp::NV_COMMIT_INODE_SLOT.record_since(inode_slot_started, 1);
+        Some(generation)
     } else {
         None
     };

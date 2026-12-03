@@ -12,7 +12,7 @@ use super::{
 use crate::{
     fs::{
         fs_impls::ext4::{block_group::AllocationGroupLease, pipeline_profile as pp},
-        rnvpc::redirect_index::NvExtentEntryLease,
+        rnvpc::redirect_index::{DirtyNvExtentEntry, NvExtentEntryLease},
     },
     prelude::*,
 };
@@ -28,6 +28,10 @@ pub(crate) struct MigrationBatch {
     owner_worker_id: Option<usize>,
     migration_leases: Mutex<Option<Vec<AllocationGroupLease>>>,
     nv_entry_leases: Mutex<Option<Vec<NvExtentEntryLease>>>,
+    /// Immutable entry references used by the BIO completion callback.  The
+    /// callback runs with local IRQs disabled and therefore must not acquire
+    /// the sleepable `nv_entry_leases` mutex.
+    migration_io_entries: Vec<Arc<DirtyNvExtentEntry>>,
     jobs: SpinLock<Vec<CompletionJob>, LocalIrqDisabled>,
 }
 
@@ -41,6 +45,10 @@ impl MigrationBatch {
         metadata_pending: bool,
     ) -> Arc<Self> {
         debug_assert!(data_requests != 0);
+        let migration_io_entries = nv_entry_leases
+            .iter()
+            .map(|lease| lease.entry().clone())
+            .collect();
         Arc::new(Self {
             remaining_branches: AtomicUsize::new(data_requests + usize::from(metadata_pending)),
             remaining_data_requests: AtomicUsize::new(data_requests),
@@ -52,6 +60,7 @@ impl MigrationBatch {
             owner_worker_id,
             migration_leases: Mutex::new(Some(migration_leases)),
             nv_entry_leases: Mutex::new(Some(nv_entry_leases)),
+            migration_io_entries,
             jobs: SpinLock::new(Vec::with_capacity(data_requests)),
         })
     }
@@ -126,10 +135,8 @@ impl MigrationBatch {
         if self.remaining_data_requests.fetch_sub(1, Ordering::AcqRel) != 1 {
             return;
         }
-        if let Some(entries) = self.nv_entry_leases.lock().as_deref() {
-            for lease in entries {
-                let _ = lease.entry().release_migration_io_pin();
-            }
+        for entry in &self.migration_io_entries {
+            let _ = entry.release_migration_io_pin();
         }
     }
 

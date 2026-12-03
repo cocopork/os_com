@@ -912,12 +912,18 @@ impl Ext4 {
         patch_fn: impl FnOnce(&mut [u8; BLOCK_SIZE]) -> Result<()>,
     ) -> Result<u64> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let mut baseline = [0u8; BLOCK_SIZE];
-        self.block_device
-            .read_bytes(Bid::new(native_block).to_offset(), &mut baseline)
-            .map_err(|_| Error::with_message(Errno::EIO, "failed to read native metadata block"))?;
-        let mut guard =
-            pool.acquire_native_metadata(self.rnvpc_fs_id, native_block, kind, &baseline)?;
+        let mut guard = pool.acquire_native_metadata_with_loader(
+            self.rnvpc_fs_id,
+            native_block,
+            kind,
+            |baseline| {
+                self.block_device
+                    .read_bytes(Bid::new(native_block).to_offset(), baseline)
+                    .map_err(|_| {
+                        Error::with_message(Errno::EIO, "failed to read native metadata block")
+                    })
+            },
+        )?;
         patch_fn(guard.bytes_mut())?;
         let checksum = guard.image_checksum();
         let generation = pool.publish_native_mutation(guard, checksum)?;
@@ -2991,7 +2997,7 @@ impl Ext4 {
             self.request_allocation_writeback();
             return_errno_with_message!(Errno::ESTALE, "allocation changed during writeback");
         }
-        if let Err(error) = pool.remove_native_metadata_residency(native_key, generation) {
+        if let Err(error) = pool.complete_native_metadata_writeback(&writeback) {
             state.abort(writeback_generation);
             return Err(error);
         }
@@ -3105,15 +3111,18 @@ impl Ext4 {
     /// `metadata.write()` — no inversion.
     pub(super) fn sync_all(&self) -> Result<()> {
         self.ensure_not_shutdown()?;
-        self.export_nv_for_sync().inspect_err(|error| {
-            error!("EXT4 NV export failed: {error:?}");
-        })?;
         for group in &self.block_groups {
             group.sync_inodes().inspect_err(|error| {
                 error!("EXT4 inode sync failed: {error:?}");
             })?;
         }
-        self.sync_metadata()
+        self.sync_metadata()?;
+        // Cached-inode and filesystem-metadata synchronization above can
+        // publish new native NVM images.  Export last so a successful sync
+        // leaves no newer native image behind after its SSD durability point.
+        self.export_nv_for_sync().inspect_err(|error| {
+            error!("EXT4 NV export failed: {error:?}");
+        })
     }
 
     /// Locates and decodes an inode's metadata directly from the inode table.
@@ -3189,26 +3198,82 @@ impl Ext4 {
         })
     }
 
-    /// Builds the native inode-table publication inputs used by rNVPCe.
-    pub(super) fn rnvpce_native_inode_image(
+    /// Locates the native inode-table slot used by rNVPCe.
+    pub(super) fn rnvpce_native_inode_slot(&self, ino: Ext4Ino) -> Result<(Ext4Bid, usize, usize)> {
+        let slot = self.inode_slot(ino)?;
+        Ok((
+            slot.bid,
+            slot.offset_in_block,
+            self.super_block.read().inode_size(),
+        ))
+    }
+
+    /// Patches an inode in the current native inode-table image.
+    ///
+    /// The image is acquired under the per-native-block mutation gate before
+    /// this function runs.  Preserve fields that buffered writes do not own
+    /// instead of replacing the slot with a freshly encoded inode; otherwise a
+    /// stale foreground descriptor can erase the inode type, generation, or
+    /// extended inode fields published by inode creation.
+    pub(super) fn patch_rnvpce_native_inode(
         &self,
         ino: Ext4Ino,
         desc: &InodeDesc,
         root: &[u32; inode::RAW_BLOCK_PTRS_LEN],
-    ) -> Result<(Ext4Bid, usize, usize, [u8; BLOCK_SIZE], RawInode)> {
-        let slot = self.inode_slot(ino)?;
-        let mut baseline = [0u8; BLOCK_SIZE];
-        self.block_device
-            .read_bytes(Bid::new(slot.bid).to_offset(), &mut baseline)
-            .map_err(|_| Error::with_message(Errno::EIO, "failed to read inode-table image"))?;
-        let mut raw = desc.to_raw_inode(root);
+        inode_bytes: &mut [u8],
+    ) -> Result<()> {
         let sb = self.super_block.read();
         let inode_size = sb.inode_size();
+        if inode_bytes.len() < inode_size || inode_size < size_of::<RawInode>() {
+            return_errno_with_message!(Errno::EUCLEAN, "invalid native inode slot size");
+        }
+        let mut raw = RawInode::from_bytes(&inode_bytes[..size_of::<RawInode>()]);
+
+        raw.size_lo = desc.size() as u32;
+        if desc.type_() == InodeType::File {
+            raw.size_high = (desc.size() >> 32) as u32;
+        }
+        let sectors = desc.sector_count();
+        raw.sector_count = sectors as u32;
+        raw.blocks_high = (sectors >> 32) as u16;
+
+        let (mtime_secs, mtime_extra) = inode::encode_time(desc.mtime());
+        raw.mtime = mtime_secs;
+        raw.mtime_extra = mtime_extra;
+        let (ctime_secs, ctime_extra) = inode::encode_time(desc.ctime());
+        raw.ctime = ctime_secs;
+        raw.ctime_extra = ctime_extra;
+        let (atime_secs, atime_extra) = inode::encode_time(desc.atime());
+        raw.atime = atime_secs;
+        raw.atime_extra = atime_extra;
+
+        // The first rNVPCe write may race the asynchronous export of the newly
+        // created inode-table image, so the SSD fallback is allowed to still
+        // contain an unused slot with zero type bits.  The inode type is
+        // immutable for the lifetime of an allocated inode and is carried by
+        // the live descriptor; encode it explicitly rather than inheriting it
+        // from that potentially older SSD image.
+        raw.mode = (desc.type_() as u16) | (desc.perm().bits() & 0o7777);
+        raw.uid = desc.uid() as u16;
+        raw.uid_high = (desc.uid() >> 16) as u16;
+        raw.gid = desc.gid() as u16;
+        raw.gid_high = (desc.gid() >> 16) as u16;
+        raw.block = *root;
+        raw.flags = desc.flags().bits();
+        raw.link_count = desc.link_count();
+        raw.dtime = desc.raw_dtime();
+        raw.generation = desc.generation();
+        raw.extra_isize = 32;
+        let (crtime_secs, crtime_extra) = inode::encode_time(desc.crtime());
+        raw.crtime = crtime_secs;
+        raw.crtime_extra = crtime_extra;
+
         if sb.has_metadata_csum() {
             let seed = sb.metadata_csum_seed().derive_inode(ino, raw.generation);
             InodeDesc::stamp_inode_checksum(&mut raw, seed, inode_size);
         }
-        Ok((slot.bid, slot.offset_in_block, inode_size, baseline, raw))
+        inode_bytes[..size_of::<RawInode>()].copy_from_slice(raw.as_bytes());
+        Ok(())
     }
 
     /// Returns the device byte offset of `ino`'s `RawInode` slot; tests peek
@@ -3286,7 +3351,6 @@ impl Ext4 {
                     Error::with_message(Errno::EIO, "failed to read inode for writeback")
                 })?
         };
-
         // Size (size_high only carries the high 32 bits for regular files).
         raw.size_lo = desc.size() as u32;
         if desc.type_() == InodeType::File {
@@ -3306,9 +3370,11 @@ impl Ext4 {
         raw.ctime = ctime_secs;
         raw.ctime_extra = ctime_extra;
 
-        // Mode (keep the on-disk type bits, update only the permission bits),
-        // owners, and access time — so chmod/chown/chgrp/utimes persist too.
-        raw.mode = (raw.mode & 0xF000) | (desc.perm().bits() & 0o7777);
+        // The descriptor owns the immutable inode type.  A native-metadata
+        // export can leave the SSD fallback behind the NVM image, including an
+        // unused slot with zero type bits, so inheriting S_IFMT from that
+        // fallback would turn a live file into an invalid inode.
+        raw.mode = (desc.type_() as u16) | (desc.perm().bits() & 0o7777);
         raw.uid = desc.uid() as u16;
         raw.uid_high = (desc.uid() >> 16) as u16;
         raw.gid = desc.gid() as u16;
@@ -3321,6 +3387,15 @@ impl Ext4 {
         raw.block = *root;
         raw.flags = desc.flags().bits();
         raw.link_count = desc.link_count();
+        raw.generation = desc.generation();
+        // Every inode created by this implementation carries the standard
+        // 32-byte ext4 extra inode region.  Reassert it when an rNVPCe writeback
+        // starts from a pre-creation SSD slot; otherwise e2fsck interprets the
+        // checksum as 128-byte-inode format and rejects the stamped image.
+        raw.extra_isize = 32;
+        let (crtime_secs, crtime_extra) = inode::encode_time(desc.crtime());
+        raw.crtime = crtime_secs;
+        raw.crtime_extra = crtime_extra;
 
         // Deletion time (`i_dtime`, whole seconds). Zero for live inodes; the
         // reclaim path stamps it before the final writeback so a freed inode

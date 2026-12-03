@@ -484,7 +484,10 @@ fn native_range_write_orders_redirect_before_inode_visibility() {
     let committed = commit_native_range_write(
         &pool,
         &plan,
-        &[0u8; PAGE_SIZE],
+        |baseline| {
+            baseline.fill(0);
+            Ok(())
+        },
         || {
             redirect_published.set(true);
             Ok(7u64)
@@ -501,6 +504,61 @@ fn native_range_write_orders_redirect_before_inode_visibility() {
     pool.read_native_metadata(plan.inode_key(), &mut image)
         .unwrap();
     assert_eq!(image[256], 0xa5);
+}
+
+#[ktest]
+fn native_range_writes_preserve_two_inode_slots_in_one_block() {
+    use super::native_write_transaction::{NativeRangeWritePlan, commit_native_range_write};
+
+    let pool = pool();
+    let plans = [
+        NativeRangeWritePlan::new(
+            54,
+            11,
+            801,
+            256,
+            256,
+            0..PAGE_SIZE as u64,
+            0,
+            Vec::new(),
+            true,
+        )
+        .unwrap(),
+        NativeRangeWritePlan::new(
+            54,
+            12,
+            801,
+            768,
+            256,
+            0..PAGE_SIZE as u64,
+            0,
+            Vec::new(),
+            true,
+        )
+        .unwrap(),
+    ];
+    for (index, plan) in plans.iter().enumerate() {
+        commit_native_range_write(
+            &pool,
+            plan,
+            |baseline| {
+                baseline.fill(0);
+                Ok(())
+            },
+            || Ok(()),
+            |inode| {
+                inode[0] = [0xa5, 0x5a][index];
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    let mut image = [0u8; PAGE_SIZE];
+    pool.read_native_metadata(plans[0].inode_key(), &mut image)
+        .unwrap();
+    assert_eq!(image[256], 0xa5);
+    assert_eq!(image[768], 0x5a);
 }
 
 #[ktest]
@@ -581,6 +639,59 @@ fn native_metadata_recovery_preserves_disjoint_updates_to_one_shared_block() {
     let mut bytes = [0u8; PAGE_SIZE];
     recovered.read_native_metadata(key, &mut bytes).unwrap();
     assert_eq!(bytes[256], 0xa5);
+    assert_eq!(bytes[768], 0x5a);
+}
+
+#[ktest]
+fn native_metadata_slot_after_images_preserve_disjoint_shared_block_updates() {
+    let (image, config, pool) = restartable_pool();
+    let key = NativeMetadataKey::new(45, 322);
+    for (offset, value) in [(256usize, 0xa5), (768usize, 0x5a)] {
+        pool.mutate_native_metadata_slot_with_loader(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            offset,
+            256,
+            |baseline| {
+                baseline.fill(0);
+                Ok(())
+            },
+            |slot| {
+                slot[0] = value;
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    let stale = pool.capture_native_metadata_writeback(key).unwrap();
+    pool.mutate_native_metadata_slot_with_loader(
+        key.fs_id(),
+        key.native_block(),
+        NativeMetadataKind::InodeTable,
+        256,
+        256,
+        |_| panic!("resident native block must not reload its SSD baseline"),
+        |slot| {
+            slot[1] = 0x3c;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        pool.complete_native_metadata_writeback(&stale)
+            .unwrap_err()
+            .error(),
+        Errno::ESTALE
+    );
+
+    drop(pool);
+    image.simulate_crash();
+    let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+    let mut bytes = [0u8; PAGE_SIZE];
+    recovered.read_native_metadata(key, &mut bytes).unwrap();
+    assert_eq!(&bytes[256..258], &[0xa5, 0x3c]);
     assert_eq!(bytes[768], 0x5a);
 }
 

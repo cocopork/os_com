@@ -132,9 +132,10 @@ DRAM索引缺失不能改变恢复结果。
 8. write()返回
 ```
 
-覆盖写的redirect发布是提交点。扩展写以原生inode-table新镜像的发布作为新增范围的提交点：redirect
-先持久化，随后在private 4 KiB原生镜像中同时更新`i_size`、`i_blocks`和checksum，最后通过驻留记录发布
-整个镜像。该过程不复用EXT4 32-bit `i_generation`，也不增加永久per-inode提交记录。
+覆盖写的redirect发布是提交点。扩展写以原生inode slot after-image的发布作为新增范围的提交点：redirect
+先持久化，随后在该inode的原生字节范围内同时更新`i_size`、`i_blocks`和checksum，最后以CoW方式发布
+该slot。其不可变4 KiB基线镜像与当前slot after-images共同构成最新原生块；该过程不复用EXT4 32-bit
+`i_generation`，也不增加永久per-inode提交记录。
 
 崩溃恢复先读取最新原生inode镜像，再激活每条redirect与`[0, i_size)`的交集。完全位于EOF之外的redirect
 不可达并可回收；跨越旧EOF且尚未完成`i_size`发布的写可以只保留旧文件范围内的覆盖部分，这符合未返回
@@ -168,8 +169,10 @@ EXT4通过原生物理块号访问metadata。解析器在驻留索引中命中�
 4. 持久化image；
 5. 发布`NativeMetadataResidencyRecord`。
 
-同一原生块的更新通过per-block publication gate串行化。extent split遵循“分配目标块、初始化目标块、
-发布子指针、更新父级”的soft-update顺序。bitmap分配先于引用该block的extent mapping发布。
+非共享结构更新可通过per-block独占发布。共享inode-table块采用028定义的块级冻结准入和独立slot
+after-image：前台不同slot持有共享准入并行发布，rTIO以独占准入合成稳定整块快照，不逐个获取slot锁。
+extent split遵循“分配目标块、初始化目标块、发布子指针、更新父级”的soft-update顺序。bitmap分配先于
+引用该block的extent mapping发布。
 
 原生inode/extent修改必须直接使用EXT4结构，不再继续扩展`InodeRecord`、`ExtentNodeRecord`、
 `ExtentRecordEntry`或repair-image路径。
@@ -212,8 +215,9 @@ AND redirtied == false
 随后先解除redirect对NVPage的持久引用，再释放NVPage。若发生redirty，保留
 `LatestOnNvWithSsdMapping`并在下一轮复用SSD mapping。
 
-元数据image写回SSD时采用类似协议：BIO/flush完成且generation未变化后，持久化解除驻留记录，然后回收
-image。数据redirect与元数据驻留记录分别按自身粒度回收。
+元数据image写回SSD时，块独占准入只覆盖快照合成；BIO/flush期间前台可以继续发布slot after-image。
+completion再次取得独占准入，只有block generation和基线身份均未变化时才持久化解除驻留记录，随后回收
+基线image和slot after-image。数据redirect与元数据驻留记录分别按自身粒度回收。
 
 ## 10. 恢复
 

@@ -438,6 +438,13 @@ impl NvSlotAllocator {
         }
     }
 
+    pub(super) fn same_domain(&self, first: usize, second: usize) -> bool {
+        self.domain_for_slot(first)
+            .ok()
+            .zip(self.domain_for_slot(second).ok())
+            .is_some_and(|(first, second)| core::ptr::eq(first, second))
+    }
+
     fn try_allocate_exact(
         &self,
         pages: usize,
@@ -557,6 +564,8 @@ mod tests {
     fn cross_domain_fallback() {
         let allocator = NvSlotAllocator::new(2_048).unwrap();
         assert_eq!(allocator.stats().domains, 2);
+        assert!(allocator.same_domain(0, 1_023));
+        assert!(!allocator.same_domain(1_023, 1_024));
         assert_eq!(
             allocator.allocate_contiguous(1_024, 0).unwrap(),
             Some(0..1_024)

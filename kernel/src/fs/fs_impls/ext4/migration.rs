@@ -553,6 +553,14 @@ impl Ext4 {
     /// All BIOs are submitted before waiting; one device flush then permits the
     /// exact-generation latest-copy transitions and image reclamation.
     fn writeback_native_metadata_batch(&self, limit: usize) -> Result<usize> {
+        // The generation check protects NVM reclamation, but cannot undo an old
+        // SSD write that completes after a newer batch.  Keep at most one native
+        // metadata export batch in flight across the pager and sync paths.
+        let _export = self.nv_migration_lock.lock();
+        self.writeback_native_metadata_batch_locked(limit)
+    }
+
+    fn writeback_native_metadata_batch_locked(&self, limit: usize) -> Result<usize> {
         let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         let candidates = pool.native_metadata_writeback_candidates(self.rnvpc_fs_id(), limit)?;
         if candidates.is_empty() {
@@ -588,7 +596,7 @@ impl Ext4 {
         }
         let mut completed = 0;
         for writeback in submitted {
-            match pool.remove_native_metadata_residency(writeback.key(), writeback.generation()) {
+            match pool.complete_native_metadata_writeback(&writeback) {
                 Ok(()) => {
                     completed += 1;
                     pp::NV_RESIDENCY_REMOVALS.record_units(1);
@@ -894,9 +902,14 @@ impl Ext4 {
             return Ok(0);
         }
         let target_started = pp::now();
-        let migration_leases = Vec::new();
+        let mut migration_leases = Vec::new();
         if self.rnvpc_extend_enabled() {
-            self.reserve_nv_entry_targets(&nv_entries)?;
+            migration_leases = self.reserve_nv_entry_target_groups(&nv_entries)?;
+            let groups = migration_leases
+                .iter()
+                .map(AllocationGroupLease::group)
+                .collect::<BTreeSet<_>>();
+            self.reserve_nv_entry_targets(&nv_entries, &groups)?;
         }
         pp::NV_TARGET_PREPARE.record_since(target_started, selected_pages);
         let submitted = selected_pages;
@@ -1194,10 +1207,87 @@ impl Ext4 {
         Ok(ranges)
     }
 
+    fn reserve_nv_entry_target_groups(
+        &self,
+        entries: &[NvExtentEntryLease],
+    ) -> Result<Vec<AllocationGroupLease>> {
+        let mut required = BTreeSet::new();
+        let mut needed = 0usize;
+        for lease in entries {
+            let entry = lease.entry();
+            let ranges = entry.ssd_mapping_runs();
+            if ranges.is_empty() {
+                needed = needed
+                    .checked_add(usize::from(entry.page_count()))
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+                continue;
+            }
+            for range in ranges {
+                required.insert(self.block_group_index_for_block(range.start)?);
+                required.insert(self.block_group_index_for_block(range.end - 1)?);
+            }
+        }
+        self.reserve_nv_allocation_groups(&required, needed)
+    }
+
+    fn reserve_nv_allocation_groups(
+        &self,
+        required: &BTreeSet<usize>,
+        needed: usize,
+    ) -> Result<Vec<AllocationGroupLease>> {
+        let cpu = CpuId::current_racy().as_usize();
+        let mut leases = Vec::new();
+        let mut selected = BTreeSet::new();
+        let mut available = 0usize;
+        for &group in required {
+            let lease = self.block_group(group).try_claim_migration()?;
+            available =
+                available.saturating_add(self.block_group(group).free_blocks_count() as usize);
+            selected.insert(group);
+            leases.push(lease);
+        }
+        let mut saw_busy = false;
+        if available < needed {
+            for group in
+                self.allocation_group_selector
+                    .candidates(cpu, required.first().copied(), 1)
+            {
+                if selected.contains(&group) {
+                    continue;
+                }
+                match self.block_group(group).try_claim_migration() {
+                    Ok(lease) => {
+                        available = available
+                            .saturating_add(self.block_group(group).free_blocks_count() as usize);
+                        selected.insert(group);
+                        leases.push(lease);
+                        if available >= needed {
+                            break;
+                        }
+                    }
+                    Err(error) if error.error() == Errno::EBUSY => saw_busy = true,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if available < needed {
+            return Err(Error::new(if saw_busy {
+                Errno::EBUSY
+            } else {
+                Errno::ENOSPC
+            }));
+        }
+        Ok(leases)
+    }
+
     /// Reserves volatile SSD targets before data submission. Native allocation
     /// and extent images are published by the independent metadata branch only
     /// after every data BIO has been queued.
-    fn reserve_nv_entry_targets(&self, entries: &[NvExtentEntryLease]) -> Result<()> {
+    fn reserve_nv_entry_targets(
+        &self,
+        entries: &[NvExtentEntryLease],
+        groups: &BTreeSet<usize>,
+    ) -> Result<()> {
         for lease in entries {
             let entry = lease.entry();
             if entry.ssd_block_range().start != 0 {
@@ -1205,11 +1295,48 @@ impl Ext4 {
                 continue;
             }
             let page_count = u32::from(entry.page_count());
-            let ranges = self.reserve_rnvpce_migration_blocks(page_count, None)?;
+            let ranges = self.reserve_rnvpce_migration_blocks_in_groups(page_count, groups)?;
             pp::NV_MIGRATION_PHYSICAL_RUNS.record_units(ranges.len());
             entry.publish_ssd_mapping_runs(&ranges)?;
         }
         Ok(())
+    }
+
+    fn reserve_rnvpce_migration_blocks_in_groups(
+        &self,
+        count: u32,
+        groups: &BTreeSet<usize>,
+    ) -> Result<Vec<Range<Ext4Bid>>> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let cpu = CpuId::current_racy().as_usize();
+        let mut ranges = Vec::new();
+        let allocation_result = (|| {
+            let mut remaining = count;
+            while remaining != 0 {
+                let op = self.begin_op(self.single_block_map_credits(0))?;
+                let range = self.alloc_rnvpce_blocks_in_groups(remaining, groups, op.get())?;
+                let allocated = u32::try_from(range.end - range.start)
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                if allocated == 0 || allocated > remaining {
+                    return_errno_with_message!(Errno::EUCLEAN, "invalid migration allocation");
+                }
+                remaining -= allocated;
+                let group = self.block_group_index_for_block(range.start)?;
+                self.allocation_group_selector.record_success(cpu, group);
+                ranges.push(range);
+            }
+            Ok(())
+        })();
+        if let Err(error) = allocation_result {
+            if let Err(rollback_error) = self.rollback_unpublished_rnvpce_ranges(&ranges) {
+                self.fail_nv_migration();
+                error!("migration SSD allocation rollback failed: {rollback_error:?}");
+            }
+            return Err(error);
+        }
+        Ok(ranges)
     }
 
     fn materialize_nv_entry_targets(
@@ -1230,7 +1357,11 @@ impl Ext4 {
             }
             for range in &ranges {
                 self.persist_rnvpce_allocation_range(range.clone(), true)
-                    .map_err(|failure| failure.into_error())?;
+                    .map_err(|failure| {
+                        let error = failure.into_error();
+                        error!("rNVPCe target allocation publication failed: {error:?}");
+                        error
+                    })?;
             }
             let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             let inode = self.read_inode(ino)?;
@@ -1238,12 +1369,19 @@ impl Ext4 {
             for run in &ranges {
                 let pages =
                     u16::try_from(run.end - run.start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-                inode.materialize_rnvpce_ssd_range(self, logical, run.start, pages)?;
+                inode
+                    .materialize_rnvpce_ssd_range(self, logical, run.start, pages)
+                    .inspect_err(|error| {
+                        error!("rNVPCe native extent materialization failed: {error:?}");
+                    })?;
                 logical = logical
                     .checked_add(u64::from(pages))
                     .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
             }
-            pool.publish_nv_entry_ssd_mapping(lease, &ranges)?;
+            pool.publish_nv_entry_ssd_mapping(lease, &ranges)
+                .inspect_err(|error| {
+                    error!("rNVPCe redirect mapping publication failed: {error:?}");
+                })?;
             let credits = Ext4::delayed_ssd_credits(u64::from(entry.page_count()))?;
             let _unused = self.consume_delayed_ssd_space(credits, u64::from(entry.page_count()))?;
         }
@@ -1618,7 +1756,7 @@ impl Ext4 {
         for (group, generation, _) in resident {
             self.writeback_rnvpce_allocation_group(group, generation)?;
         }
-        while self.writeback_native_metadata_batch(128)? != 0 {}
+        while self.writeback_native_metadata_batch_locked(128)? != 0 {}
         batch_metrics::dump();
         Ok(())
     }

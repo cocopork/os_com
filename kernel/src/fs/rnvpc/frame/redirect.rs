@@ -29,6 +29,10 @@ impl Rnvpc {
             let page = self.begin_reserved_data_page(reservation)?;
             let contiguous = current.last().is_some_and(|previous: &StagingDataPage| {
                 previous.id().index().checked_add(1) == Some(page.id().index())
+                    && self
+                        .allocation
+                        .slots
+                        .same_domain(previous.id().index(), page.id().index())
             });
             if !current.is_empty()
                 && (!contiguous

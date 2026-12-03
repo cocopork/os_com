@@ -39,7 +39,7 @@ use super::{
         PersistentObjectRef, ProtocolRecord, extent_entry_field_offset,
     },
     native_metadata::{
-        NativeMetadataDirectory, NativeMetadataImage, NativeMetadataKey,
+        NativeMetadataBlockIndex, NativeMetadataImage, NativeMetadataKey,
         is_native_image_object_key, native_image_object_key,
     },
     persist::PersistEngine,
@@ -443,7 +443,7 @@ pub(crate) struct Rnvpc {
     // Completion checks this inode-sharded directory instead of `state`.
     pending_extent_index: PendingExtentIndex,
     redirects: RedirectDirectory,
-    pub(super) native_metadata: NativeMetadataDirectory,
+    pub(super) native_metadata: NativeMetadataBlockIndex,
     recovered_pcache: Mutex<Option<recover::RecoveredPcacheCatalog>>,
     objects: ObjectTable,
     // Diagnostic total only. Admission/freeing uses the slot-protected pins.
@@ -792,7 +792,7 @@ impl Rnvpc {
             repair_workspace: Mutex::new(RepairWorkspace::new(config.meta_reserve_pages())),
             pending_extent_index: PendingExtentIndex::new(),
             redirects: RedirectDirectory::new()?,
-            native_metadata: NativeMetadataDirectory::new(),
+            native_metadata: NativeMetadataBlockIndex::new(),
             recovered_pcache: Mutex::new(None),
             allocation: AllocationState::new(config)?,
             state: SpinLock::new(PoolState {

@@ -160,9 +160,7 @@ pub(crate) static NV_FOREGROUND_WRITE_STEP_1: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_WRITE_STEP_2: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_WRITE_STEP_3: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_WRITE_STEP_4: Metric = Metric::new();
-pub(crate) static NV_FOREGROUND_WRITE_STEP_5: Metric = Metric::new();
-pub(crate) static NV_FOREGROUND_WRITE_STEP_6: Metric = Metric::new();
-pub(crate) static NV_FOREGROUND_WRITE_STEP_7: Metric = Metric::new();
+pub(crate) static NV_FOREGROUND_WRITE_COMMIT: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_SSD_ALLOCATE: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_GROUP_RESERVE: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_BLOCK_ALLOCATE: Metric = Metric::new();
@@ -184,6 +182,24 @@ pub(crate) static NV_FOREGROUND_ALLOCATION_GOAL: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_REQUEST_BUILD: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_POST_COMMIT: Metric = Metric::new();
 pub(crate) static NV_FOREGROUND_PERSIST: Metric = Metric::new();
+pub(crate) static NV_COMMIT_PREPARE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_ADMISSION: Metric = Metric::new();
+pub(crate) static NV_COMMIT_REDIRECT: Metric = Metric::new();
+pub(crate) static NV_COMMIT_REDIRECT_TRANSACTION: Metric = Metric::new();
+pub(crate) static NV_COMMIT_REDIRECT_ACTIVATE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_ADMISSION_TRANSFER: Metric = Metric::new();
+pub(crate) static NV_COMMIT_INODE_SLOT: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_RESIDENCY_INIT: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SHARED_GATE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SLOT_LOCK: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SLOT_LOAD: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SLOT_PATCH: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SLOT_PERSIST: Metric = Metric::new();
+pub(crate) static NV_COMMIT_NATIVE_SLOT_RECLAIM: Metric = Metric::new();
+pub(crate) static NV_COMMIT_POST_STATE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_VOLATILE_INODE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_CACHE_INVALIDATE: Metric = Metric::new();
+pub(crate) static NV_COMMIT_MIGRATION_NOTIFY: Metric = Metric::new();
 pub(crate) static NV_CAPACITY_WAIT: Metric = Metric::new();
 pub(crate) static NV_FLUSH_TOTAL: Metric = Metric::new();
 pub(crate) static NV_CANDIDATE_SELECT: Metric = Metric::new();
@@ -732,9 +748,7 @@ pub(super) fn dump_snapshot(
         ("nv_foreground_write_step_2", &NV_FOREGROUND_WRITE_STEP_2),
         ("nv_foreground_write_step_3", &NV_FOREGROUND_WRITE_STEP_3),
         ("nv_foreground_write_step_4", &NV_FOREGROUND_WRITE_STEP_4),
-        ("nv_foreground_write_step_5", &NV_FOREGROUND_WRITE_STEP_5),
-        ("nv_foreground_write_step_6", &NV_FOREGROUND_WRITE_STEP_6),
-        ("nv_foreground_write_step_7", &NV_FOREGROUND_WRITE_STEP_7),
+        ("nv_foreground_write_commit", &NV_FOREGROUND_WRITE_COMMIT),
         ("nv_foreground_ssd_allocate", &NV_FOREGROUND_SSD_ALLOCATE),
         ("nv_foreground_group_reserve", &NV_FOREGROUND_GROUP_RESERVE),
         (
@@ -780,6 +794,42 @@ pub(super) fn dump_snapshot(
         ("nv_foreground_request_build", &NV_FOREGROUND_REQUEST_BUILD),
         ("nv_foreground_post_commit", &NV_FOREGROUND_POST_COMMIT),
         ("nv_foreground_persist", &NV_FOREGROUND_PERSIST),
+        ("nv_commit_prepare", &NV_COMMIT_PREPARE),
+        ("nv_commit_admission", &NV_COMMIT_ADMISSION),
+        ("nv_commit_redirect", &NV_COMMIT_REDIRECT),
+        (
+            "nv_commit_redirect_transaction",
+            &NV_COMMIT_REDIRECT_TRANSACTION,
+        ),
+        ("nv_commit_redirect_activate", &NV_COMMIT_REDIRECT_ACTIVATE),
+        (
+            "nv_commit_admission_transfer",
+            &NV_COMMIT_ADMISSION_TRANSFER,
+        ),
+        ("nv_commit_inode_slot", &NV_COMMIT_INODE_SLOT),
+        (
+            "nv_commit_native_residency_init",
+            &NV_COMMIT_NATIVE_RESIDENCY_INIT,
+        ),
+        (
+            "nv_commit_native_shared_gate",
+            &NV_COMMIT_NATIVE_SHARED_GATE,
+        ),
+        ("nv_commit_native_slot_lock", &NV_COMMIT_NATIVE_SLOT_LOCK),
+        ("nv_commit_native_slot_load", &NV_COMMIT_NATIVE_SLOT_LOAD),
+        ("nv_commit_native_slot_patch", &NV_COMMIT_NATIVE_SLOT_PATCH),
+        (
+            "nv_commit_native_slot_persist",
+            &NV_COMMIT_NATIVE_SLOT_PERSIST,
+        ),
+        (
+            "nv_commit_native_slot_reclaim",
+            &NV_COMMIT_NATIVE_SLOT_RECLAIM,
+        ),
+        ("nv_commit_post_state", &NV_COMMIT_POST_STATE),
+        ("nv_commit_volatile_inode", &NV_COMMIT_VOLATILE_INODE),
+        ("nv_commit_cache_invalidate", &NV_COMMIT_CACHE_INVALIDATE),
+        ("nv_commit_migration_notify", &NV_COMMIT_MIGRATION_NOTIFY),
         ("nv_capacity_wait", &NV_CAPACITY_WAIT),
         ("nv_flush_total", &NV_FLUSH_TOTAL),
         ("nv_candidate_select", &NV_CANDIDATE_SELECT),

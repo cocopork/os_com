@@ -8,7 +8,6 @@ use super::id::NvPageId;
 use super::{
     allocation_metadata::{AllocationGroupDirectoryRecord, AllocationMetadataCache},
     extent_mutation::ExtentMutation,
-    frame::FIXED_INODE_LOGICAL_INDEX,
     id::NvFrameId,
     index::ReverseExtentRef,
     metadata::{
@@ -23,7 +22,7 @@ use super::{
 use super::{
     capacity::PoolClass,
     descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
-    frame::Rnvpc,
+    frame::{FIXED_INODE_LOGICAL_INDEX, Rnvpc},
     index::PageKey,
     native_metadata::{is_native_image_object_key, is_native_residency_object_key},
     pcache_layout::{InodePcAnchor, PcObjectType, PersistentPageRef, WAL_FRAME_COUNT},

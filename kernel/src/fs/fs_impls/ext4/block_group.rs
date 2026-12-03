@@ -635,6 +635,10 @@ impl BlockGroup {
         bitmap
     }
 
+    pub(super) fn try_claim_migration(&self) -> Result<AllocationGroupLease> {
+        AllocationGroupLease::try_claim(self.group_idx, self.allocation_gate.clone())
+    }
+
     pub(super) fn allocation_summary(&self) -> Arc<AllocationGroupSummary> {
         self.allocation_summary.clone()
     }
@@ -891,11 +895,14 @@ impl BlockGroup {
         patch_fn: impl FnOnce(&mut [u8; BLOCK_SIZE]) -> Result<()>,
     ) -> Result<u64> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
-        let mut baseline = [0u8; BLOCK_SIZE];
-        self.block_device
-            .read_bytes(Bid::new(native_block).to_offset(), &mut baseline)
-            .map_err(|_| Error::with_message(Errno::EIO, "failed to read native metadata block"))?;
-        let mut guard = pool.acquire_native_metadata(fs_id, native_block, kind, &baseline)?;
+        let mut guard =
+            pool.acquire_native_metadata_with_loader(fs_id, native_block, kind, |baseline| {
+                self.block_device
+                    .read_bytes(Bid::new(native_block).to_offset(), baseline)
+                    .map_err(|_| {
+                        Error::with_message(Errno::EIO, "failed to read native metadata block")
+                    })
+            })?;
         patch_fn(guard.bytes_mut())?;
         let checksum = guard.image_checksum();
         pool.publish_native_mutation(guard, checksum)

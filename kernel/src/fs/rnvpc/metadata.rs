@@ -24,6 +24,7 @@ pub(crate) enum PersistentMetadataKind {
     AllocationBitmapChunk = 9,
     AllocationIntent = 10,
     NativeMetadataResidency = 11,
+    NativeMetadataSlot = 12,
 }
 
 impl PersistentMetadataKind {
@@ -38,6 +39,7 @@ impl PersistentMetadataKind {
             9 => Ok(Self::AllocationBitmapChunk),
             10 => Ok(Self::AllocationIntent),
             11 => Ok(Self::NativeMetadataResidency),
+            12 => Ok(Self::NativeMetadataSlot),
             _ => return_errno_with_message!(Errno::EINVAL, "unknown persistent metadata kind"),
         }
     }
@@ -73,7 +75,11 @@ impl PersistentMetadataHeader {
         generation: u64,
     ) -> Result<Self> {
         #[cfg(not(ktest))]
-        if kind != PersistentMetadataKind::NativeMetadataResidency {
+        if !matches!(
+            kind,
+            PersistentMetadataKind::NativeMetadataResidency
+                | PersistentMetadataKind::NativeMetadataSlot
+        ) {
             return_errno_with_message!(
                 Errno::EOPNOTSUPP,
                 "retired custom rNVPCe metadata cannot be published in the final pool format"
