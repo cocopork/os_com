@@ -17,7 +17,10 @@ use aster_block::bio::BioQueueAffinity;
 use device_id::DeviceId;
 
 use super::{
-    allocator::{Capacity, group_selector::AllocationGroupSelector, metrics as allocation_metrics},
+    allocator::{
+        Capacity, group_selector::AllocationGroupSelector, inode_selector::InodeAllocationSelector,
+        metrics as allocation_metrics,
+    },
     block_group::{AllocPolicy, BlockGroup, GroupBlockAlloc},
     checksum::FsCsumSeed,
     feature::FeatureIncompatSet,
@@ -208,6 +211,9 @@ pub struct Ext4 {
     /// Per-group block-side metadata (descriptor + block bitmap).
     block_groups: Vec<BlockGroup>,
     pub(super) allocation_group_selector: AllocationGroupSelector,
+    /// EXT4-owned inode placement policy. rNVPC persists the selected native
+    /// metadata blocks but does not participate in this choice.
+    inode_allocation_selector: InodeAllocationSelector,
     /// Inodes per group, cached once at mount to avoid locking `super_block` on
     /// the inode read path.
     nr_inodes_per_group: u32,
@@ -623,6 +629,13 @@ impl Ext4 {
                 .collect(),
             ostd::cpu::num_cpus(),
         );
+        let inode_allocation_selector = InodeAllocationSelector::new(
+            block_groups.len(),
+            super_block.groups_per_flex() as usize,
+            super_block.nr_inode_table_blocks_per_group() as usize,
+            super_block.inodes_per_block() as usize,
+            nr_inodes_per_group as usize,
+        );
 
         let initial_free_blocks = super_block.free_blocks_count();
         let allocation_geometry = (
@@ -635,6 +648,7 @@ impl Ext4 {
             super_block: RwMutex::new(Dirty::new(super_block)),
             block_groups,
             allocation_group_selector,
+            inode_allocation_selector,
             nr_inodes_per_group,
             total_inodes,
             next_generation: AtomicU32::new(utils::now().as_secs() as u32),
@@ -2194,10 +2208,10 @@ impl Ext4 {
 
     /// Allocates one inode, preferring the group that owns `parent_ino`.
     ///
-    /// Searches groups in a ring starting from the parent's group (ext2-style;
-    /// the Orlov spreading policy is deferred to Phase 9). Returns the global
-    /// inode number on success, `Err(ENOSPC)` if no group has a free inode.
-    /// Mirrors [`alloc_blocks`] on the block side.
+    /// Stripes allocations across inode-table blocks in the parent's group,
+    /// then searches the rest of its flex group, then the remaining groups.
+    /// Returns the global inode number on success, `Err(ENOSPC)` if no group
+    /// has a free inode. Mirrors [`alloc_blocks`] on the block side.
     pub(super) fn alloc_ino(
         &self,
         parent_ino: Ext4Ino,
@@ -2209,7 +2223,6 @@ impl Ext4 {
         }
 
         let mut sb = self.super_block.write();
-        let nr_block_groups = sb.nr_block_groups() as usize;
         let nr_inodes_per_group = sb.nr_inodes_per_group();
         let total_inodes = sb.total_inodes();
         if parent_ino < ROOT_INO || parent_ino > total_inodes {
@@ -2220,11 +2233,11 @@ impl Ext4 {
         }
 
         let parent_group = ((parent_ino - 1) / nr_inodes_per_group) as usize;
-        for group_search_offset in 0..nr_block_groups {
-            let group_idx = (parent_group + group_search_offset) % nr_block_groups;
+        for candidate in self.inode_allocation_selector.candidates(parent_group) {
+            let group_idx = candidate.group;
             let group = &self.block_groups[group_idx];
 
-            let Some(local_idx) = group.alloc_ino(type_, handle)? else {
+            let Some(local_idx) = group.alloc_ino(type_, candidate.inode_range, handle)? else {
                 continue;
             };
 
@@ -5027,6 +5040,7 @@ mod tests {
         crate::time::clocks::init_for_ktest();
         crate::fs::fs_impls::ext4::test_utils::scenarios!(
             alloc_ino_free_inode_round_trip,
+            alloc_ino_stripes_inode_table_blocks,
             alloc_ino_rings_to_next_group,
             alloc_ino_activates_zeroed_uninit_group,
             alloc_dir_tracks_used_dirs_count,
@@ -5059,6 +5073,24 @@ mod tests {
         f.ext4.free_inode(ino, InodeType::File, None).unwrap();
         assert_eq!(f.ext4.super_block().free_inodes_count(), before_sb);
         assert_eq!(f.ext4.block_group(0).free_inodes_count(), before_group);
+    }
+
+    /// Independent files created under one directory should not immediately
+    /// share an inode-table block.  With 256-byte inodes, a 4 KiB block holds
+    /// 16 inode records; the allocator stripes the initial placements across
+    /// those blocks before reusing one.
+    fn alloc_ino_stripes_inode_table_blocks() {
+        let f = Ext4FixtureBuilder::new(2048, 256, 2048)
+            .with_inode_bitmap_metadata_marked()
+            .build()
+            .unwrap();
+
+        let mut table_blocks = BTreeSet::new();
+        for _ in 0..4 {
+            let ino = f.ext4.alloc_ino(ROOT_INO, InodeType::File, None).unwrap();
+            table_blocks.insert((ino - 1) / 16);
+        }
+        assert_eq!(table_blocks.len(), 4);
     }
 
     /// A full first group rings the allocation into the next group.

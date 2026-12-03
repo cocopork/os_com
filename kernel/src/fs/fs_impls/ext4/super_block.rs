@@ -82,6 +82,9 @@ pub(super) struct SuperBlock {
     // The fields below are decoded from the raw superblock and consumed by the
     // allocation, journal, and checksum paths.
     nr_inode_table_blocks_per_group: u32,
+    /// Number of ordinary block groups in one flexible block group. This is
+    /// one when the on-disk `flex_bg` feature is absent.
+    groups_per_flex: u32,
     inode_size: usize,
     /// Effective group-descriptor size in bytes (32 or 64), already resolved
     /// from the raw `s_desc_size` sentinel by [`parse_desc_size`].
@@ -257,6 +260,12 @@ impl TryFrom<RawSuperBlock> for SuperBlock {
             (blocks_count - first_data_block - 1) / nr_blocks_per_group as u64 + 1;
         let nr_block_groups = u32::try_from(nr_block_groups)
             .map_err(|_| Error::with_message(Errno::EINVAL, "block group count exceeds 32 bits"))?;
+        let groups_per_flex = if feature_incompat.contains(FeatureIncompatSet::FLEX_BG) {
+            1u32.checked_shl(u32::from(sb.log_groups_per_flex))
+                .ok_or_else(|| Error::with_message(Errno::EINVAL, "invalid flex_bg size"))?
+        } else {
+            1
+        };
 
         let max_inodes = nr_block_groups as u64 * nr_inodes_per_group as u64;
         let min_inodes = (nr_block_groups as u64 - 1) * nr_inodes_per_group as u64;
@@ -282,6 +291,7 @@ impl TryFrom<RawSuperBlock> for SuperBlock {
             nr_block_groups,
             nr_inodes_per_group,
             nr_inode_table_blocks_per_group,
+            groups_per_flex,
             inode_size,
             desc_size,
             first_ino,
@@ -415,6 +425,10 @@ impl SuperBlock {
 
     pub(super) const fn nr_inode_table_blocks_per_group(&self) -> u32 {
         self.nr_inode_table_blocks_per_group
+    }
+
+    pub(super) const fn groups_per_flex(&self) -> u32 {
+        self.groups_per_flex
     }
 
     pub(super) const fn first_data_block(&self) -> Ext4Bid {
@@ -918,6 +932,17 @@ pub(super) struct RawSuperBlock {
     /// ([`EXT2_FLAGS_SIGNED_HASH`] / [`EXT2_FLAGS_UNSIGNED_HASH`]); `dx_probe`
     /// reads them to pick the matching hash variant.
     pub flags: u32,
+    /// `s_raid_stride` and `s_mmp_update_interval` (0x164..0x168).
+    pub(super) raid_stride_and_mmp_interval: u32,
+    /// `s_mmp_block` (0x168).
+    pub(super) mmp_block: u64,
+    /// `s_raid_stripe_width` (0x170).
+    pub(super) raid_stripe_width: u32,
+    /// `s_log_groups_per_flex` (0x174).
+    pub log_groups_per_flex: u8,
+    /// `s_checksum_type` (0x175), retained at its native location.
+    pub(super) checksum_type: u8,
+    pub(super) reserved_pad: u16,
     pub(super) reserved: Reserved,
     /// `s_checksum` (0x3FC): crc32c of the superblock over its first
     /// [`S_CHECKSUM_OFFSET`] bytes — the last word of the 1024-byte block.
@@ -937,17 +962,17 @@ const S_CHECKSUM_TYPE_OFFSET: usize = 0x175;
 /// The only `s_checksum_type` ext4 defines: crc32c.
 const CHECKSUM_TYPE_CRC32C: u8 = 1;
 
-/// Reserved padding filling the on-disk superblock up to `s_checksum` at 0x3FC.
+/// Reserved padding from 0x178 up to `s_checksum` at 0x3FC.
 /// In ext4 this region also holds the checksum-seed and mount-option fields; the
 /// checksum seed is derived from the UUID instead (a `csum_seed`-incompat volume
 /// is refused at the feature gate, so the on-disk seed word is never consulted).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
-pub(super) struct Reserved([u32; 166]);
+pub(super) struct Reserved([u32; 161]);
 
 impl Default for Reserved {
     fn default() -> Self {
-        Self([0u32; 166])
+        Self([0u32; 161])
     }
 }
 
@@ -1011,6 +1036,7 @@ mod tests {
         assert_eq!(sb.first_ino(), 11);
         assert_eq!(sb.inodes_per_block(), 16);
         assert_eq!(sb.nr_inode_table_blocks_per_group(), 16);
+        assert_eq!(sb.groups_per_flex(), 1);
         assert_eq!(sb.nr_block_groups(), 1);
         assert!(sb.feature_incompat().contains(FeatureIncompatSet::EXTENTS));
         assert!(!sb.needs_recovery());
@@ -1270,8 +1296,10 @@ mod tests {
     fn accept_flex_bg() {
         let mut raw = minimal_raw(2048, 2048, 256);
         raw.feature_incompat |= FeatureIncompatSet::FLEX_BG.bits();
+        raw.log_groups_per_flex = 4;
         let sb = SuperBlock::try_from(raw).unwrap();
         assert!(sb.feature_incompat().contains(FeatureIncompatSet::FLEX_BG));
+        assert_eq!(sb.groups_per_flex(), 16);
     }
 
     #[ktest]

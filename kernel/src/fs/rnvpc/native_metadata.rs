@@ -14,7 +14,7 @@ use super::{
         PersistentMetadataRecord, PersistentObjectRef,
     },
 };
-use crate::{fs::fs_impls::ext4::pipeline_profile as pp, prelude::*};
+use crate::prelude::*;
 
 /// Descriptor namespace used for raw native images.
 pub(super) const NATIVE_IMAGE_OBJECT_INODE: u64 = u64::MAX - 2;
@@ -1112,6 +1112,8 @@ impl Rnvpc {
         loader: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<()>,
         mutation: impl FnOnce(&mut [u8]) -> Result<()>,
     ) -> Result<u64> {
+        // Step 1: Resolve the native block and mutable slot. Updates larger than
+        // one slot use the whole-block mutation protocol.
         let key = NativeMetadataKey::new(fs_id, native_block);
         if length > NATIVE_SLOT_IMAGE_CAPACITY {
             let mut guard =
@@ -1128,7 +1130,9 @@ impl Rnvpc {
         let block = self.native_metadata.entry(key);
         let mut loader = Some(loader);
 
-        let residency_init_started = pp::now();
+        // Step 2: Establish the block's NVM-resident base image on first use.
+        // The exclusive admission prevents two writers from loading the SSD
+        // baseline and publishing competing residency records.
         if block.resident().is_none() {
             let _exclusive = block.coordinator.write();
             if block.resident().is_none() {
@@ -1150,25 +1154,33 @@ impl Rnvpc {
                 block.coordinator.publish_generation(generation);
             }
         }
-        pp::NV_COMMIT_NATIVE_RESIDENCY_INIT.record_since(residency_init_started, 1);
 
-        let shared_gate_started = pp::now();
-        let _shared = block.coordinator.read();
-        pp::NV_COMMIT_NATIVE_SHARED_GATE.record_since(shared_gate_started, 1);
-        let slot_lock_started = pp::now();
-        let _slot = block.coordinator.lock_slot(slot);
-        pp::NV_COMMIT_NATIVE_SLOT_LOCK.record_since(slot_lock_started, 1);
-        let slot_load_started = pp::now();
-        let residency_ref = block.resident().ok_or_else(|| Error::new(Errno::ESTALE))?;
-        let residency =
-            self.read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)?;
+        // Step 3: Exclude block writeback and overlapping slot mutations while
+        // admitting updates to unrelated slots in the same native block.
+        let shared_admission = block.coordinator.read();
+        let slot_admission = block.coordinator.lock_slot(slot);
+
+        // Step 4: Load the latest slot bytes. An existing slot record overrides
+        // the base image; otherwise the slot starts from the resident base image.
+        let residency_ref = block.resident().ok_or_else(|| {
+            Error::with_message(Errno::ESTALE, "native slot residency disappeared")
+        })?;
+        let residency = self
+            .read_latest_metadata::<NativeMetadataResidencyRecord>(residency_ref)
+            .map_err(|error| {
+                Error::with_message(error.error(), "native slot residency record became stale")
+            })?;
         if residency.key() != key || residency.kind()? != kind {
             return_errno_with_message!(Errno::EUCLEAN, "native slot base identity mismatch");
         }
 
         let current_slot = block.slot(slot);
         let (mut bytes, slot_generation) = if let Some(reference) = current_slot {
-            let record = self.native_metadata_slot_record(slot, reference)?;
+            let record = self
+                .native_metadata_slot_record(slot, reference)
+                .map_err(|error| {
+                    Error::with_message(error.error(), "native slot record became stale")
+                })?;
             if record.base_image_ref() != residency.image_ref() || record.kind()? != kind {
                 return_errno_with_message!(Errno::ESTALE, "native slot base changed");
             }
@@ -1185,11 +1197,12 @@ impl Rnvpc {
             let end = slot.offset() + slot.length();
             (image.bytes()[slot.offset()..end].to_vec(), 1)
         };
-        pp::NV_COMMIT_NATIVE_SLOT_LOAD.record_since(slot_load_started, 1);
-        let slot_patch_started = pp::now();
+
+        // Step 5: Apply the filesystem-provided update to the private slot image.
         mutation(&mut bytes)?;
-        pp::NV_COMMIT_NATIVE_SLOT_PATCH.record_since(slot_patch_started, 1);
-        let slot_persist_started = pp::now();
+
+        // Step 6: Persist the new slot generation, then publish its DRAM index
+        // entry and advance the native block generation.
         let record = NativeMetadataSlotRecord::new(
             slot,
             kind,
@@ -1198,17 +1211,26 @@ impl Rnvpc {
             &bytes,
         )?;
         let slot_ref = match current_slot {
-            Some(current) => self.replace_latest_metadata(current, &record, None)?,
-            None => self.persist_latest_metadata(native_slot_object_key(slot), &record, None)?,
+            Some(current) => self
+                .replace_latest_metadata(current, &record, None)
+                .map_err(|error| {
+                    Error::with_message(error.error(), "native slot replacement lost ownership")
+                })?,
+            None => self
+                .persist_latest_metadata(native_slot_object_key(slot), &record, None)
+                .map_err(|error| {
+                    Error::with_message(error.error(), "native slot first publication failed")
+                })?,
         };
         block.install_slot(slot, slot_ref);
         let generation = block.coordinator.advance_generation()?;
-        pp::NV_COMMIT_NATIVE_SLOT_PERSIST.record_since(slot_persist_started, 1);
-        let slot_reclaim_started = pp::now();
+
+        // Step 7: Retire the superseded slot record and release both admissions.
         if let Some(old) = current_slot {
             let _ = self.reclaim_committed_metadata(old);
         }
-        pp::NV_COMMIT_NATIVE_SLOT_RECLAIM.record_since(slot_reclaim_started, 1);
+        drop(slot_admission);
+        drop(shared_admission);
         Ok(generation)
     }
 

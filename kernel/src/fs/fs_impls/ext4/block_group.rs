@@ -1722,6 +1722,7 @@ impl BlockGroup {
     pub(super) fn alloc_ino(
         &self,
         type_: InodeType,
+        inode_range: Range<u16>,
         handle: Option<&journal::Handle>,
     ) -> Result<Option<u32>> {
         let mut metadata = self.metadata.write();
@@ -1742,12 +1743,13 @@ impl BlockGroup {
         let bitmap_access = journal::get_write_access(handle, inode_bitmap_bid)?;
         metadata.desc.flags &= !BG_INODE_UNINIT;
 
-        // Allocate exactly one free inode bit.
-        let Some(range) = metadata.inode_bitmap.alloc_consecutive(1) else {
-            // The counter said there was a free inode but the bitmap had none.
-            return_errno_with_message!(Errno::EIO, "inode bitmap corruption detected");
+        // Allocate exactly one inode from this inode-table block. An empty
+        // range is a normal placement miss; later selector tiers may still
+        // find another table block or block group.
+        let Some(inode_idx) = metadata.inode_bitmap.alloc_one_in_range(inode_range) else {
+            return Ok(None);
         };
-        let inode_idx = range.start as u32;
+        let inode_idx = u32::from(inode_idx);
 
         metadata.desc.free_inodes_count = metadata.desc.free_inodes_count() - 1;
         if type_.is_directory() {

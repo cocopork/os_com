@@ -186,6 +186,21 @@ impl IdBitmap {
         self.set_allocated(allocated_range)
     }
 
+    /// Allocates one free ID from `range` without crossing its upper bound.
+    ///
+    /// This is used when an allocator deliberately partitions one bitmap into
+    /// independent placement domains, such as EXT4 inode-table blocks.
+    pub fn alloc_one_in_range(&mut self, range: Range<u16>) -> Option<u16> {
+        let start = range.start.max(self.first_available_id);
+        let end = range.end.min(self.len);
+        if start >= end {
+            return None;
+        }
+        let id = (start..end).find(|&id| !self.bit_slice()[id as usize])?;
+        self.set_allocated(id..id + 1)?;
+        Some(id)
+    }
+
     /// Allocates the longest run of free IDs anywhere in the bitmap, stopping
     /// early at `cap` — the fallback pass when no group holds the full
     /// request: take the best piece available instead of rescanning one
@@ -344,6 +359,14 @@ mod test {
         // `first_available_id` stayed exact throughout: the next single
         // allocation lands in the lowest hole.
         assert_eq!(bm.alloc(), Some(24));
+    }
+
+    #[ktest]
+    fn alloc_one_in_range_never_spills_into_the_next_domain() {
+        let mut bm = IdBitmap::from_buf(vec![0; BLOCK_SIZE].into_boxed_slice(), 64);
+        assert_eq!(bm.alloc_consecutive_from(0, 16), Some(0..16));
+        assert_eq!(bm.alloc_one_in_range(0..16), None);
+        assert_eq!(bm.alloc_one_in_range(16..32), Some(16));
     }
 
     #[ktest]

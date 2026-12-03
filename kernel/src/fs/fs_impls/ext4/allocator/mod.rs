@@ -2,6 +2,7 @@
 
 pub(super) mod free_space;
 pub(super) mod group_selector;
+pub(super) mod inode_selector;
 pub(super) mod metrics;
 
 use super::prelude::*;
