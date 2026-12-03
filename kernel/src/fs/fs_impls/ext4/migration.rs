@@ -73,6 +73,10 @@ fn should_run_background_migration(
             || capacity_waiters != 0
             || progress_waiters != 0)
 }
+
+fn is_retryable_migration_round_error(errno: Errno) -> bool {
+    matches!(errno, Errno::EAGAIN | Errno::EBUSY)
+}
 const MAX_RTIO_WORKERS: usize = 16;
 const DEFAULT_RTIO_WORKERS: usize = 8;
 
@@ -419,7 +423,8 @@ impl Ext4 {
                                 // Keep the pipeline full while work and credits exist.
                                 Ok(submitted) if submitted != 0 => continue,
                                 Ok(_) => {}
-                                Err(error) if error.error() == Errno::EAGAIN => {}
+                                Err(error) if is_retryable_migration_round_error(error.error()) => {
+                                }
                                 Err(error) => {
                                     error!("NV migration failed: {error:?}");
                                     fs.fail_nv_migration();
@@ -2509,5 +2514,10 @@ pub(super) mod tests {
             .find_map(|group| AllocationGroupLease::try_claim(group, states[group].clone()).ok())
             .unwrap();
         assert_eq!(selected.group(), 2);
+    }
+
+    #[ktest]
+    fn rnvpce_busy_group_contention_is_retryable() {
+        assert!(is_retryable_migration_round_error(Errno::EBUSY));
     }
 }

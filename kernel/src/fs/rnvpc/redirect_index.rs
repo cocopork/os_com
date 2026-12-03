@@ -216,6 +216,50 @@ impl DirtyNvExtentEntry {
         self.ssd_mapping_runs.lock().clone()
     }
 
+    pub(crate) fn extend_ssd_mapping_tail(
+        &self,
+        expected_pages: u16,
+        first_target: u64,
+        added_pages: u16,
+    ) -> Result<bool> {
+        if added_pages == 0 || self.page_count() != expected_pages {
+            return_errno_with_message!(Errno::EINVAL, "invalid SSD mapping extension");
+        }
+        let mapping_start = self.ssd_mapping_start.load(Ordering::Acquire);
+        if mapping_start == 0 {
+            if first_target != 0 || !self.ssd_mapping_runs.lock().is_empty() {
+                return_errno_with_message!(Errno::ESTALE, "unexpected SSD mapping extension");
+            }
+            return Ok(false);
+        }
+        if first_target == 0 {
+            return_errno_with_message!(Errno::ESTALE, "missing SSD mapping extension");
+        }
+        let mut runs = self.ssd_mapping_runs.lock();
+        let mapped_pages = runs.iter().try_fold(0u64, |total, run| {
+            total
+                .checked_add(run.end - run.start)
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+        })?;
+        let last = runs.last_mut().ok_or_else(|| Error::new(Errno::ESTALE))?;
+        if mapped_pages != u64::from(expected_pages) || last.end != first_target {
+            return_errno_with_message!(Errno::ESTALE, "SSD mapping tail changed");
+        }
+        last.end = last
+            .end
+            .checked_add(u64::from(added_pages))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        Ok(true)
+    }
+
+    pub(crate) fn shrink_ssd_mapping_tail(&self, added_pages: u16) {
+        let mut runs = self.ssd_mapping_runs.lock();
+        let Some(last) = runs.last_mut() else {
+            return;
+        };
+        last.end = last.end.saturating_sub(u64::from(added_pages));
+    }
+
     pub(crate) fn ssd_target_at(&self, mut page_offset: usize) -> Result<u64> {
         for run in self.ssd_mapping_runs.lock().iter() {
             let pages =

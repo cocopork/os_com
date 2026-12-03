@@ -180,7 +180,19 @@ impl Rnvpc {
                 .abort_entry_extension(extension, !self.persist.publication_uncertain());
             return Err(error);
         }
+        let added_pages = committed_pages - expected_pages;
+        let mapping_extended =
+            match entry.extend_ssd_mapping_tail(expected_pages, pages[0].2, added_pages) {
+                Ok(extended) => extended,
+                Err(error) => {
+                    self.persist.latch_publication_uncertain();
+                    return Err(error);
+                }
+            };
         if let Err(error) = self.finish_nv_entry_extension(extension) {
+            if mapping_extended {
+                entry.shrink_ssd_mapping_tail(added_pages);
+            }
             self.persist.latch_publication_uncertain();
             return Err(error);
         }
