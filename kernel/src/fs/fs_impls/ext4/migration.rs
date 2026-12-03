@@ -15,7 +15,10 @@ use ostd::{
 };
 use spin::Once;
 
-use super::{block_group::AllocationGroupLease, fs::Ext4, pipeline_profile as pp, prelude::*};
+use super::{
+    block_group::AllocationGroupLease, fs::Ext4, inode::RnvpceSsdMapping, pipeline_profile as pp,
+    prelude::*,
+};
 use crate::fs::rnvpc::{
     self,
     batch_metrics::{self, Event, Phase},
@@ -36,6 +39,29 @@ pub(super) use worker::RtioWorkerRuntime;
 
 const MIGRATION_BATCH_PAGES: usize = super::writeback::WRITEBACK_BATCH;
 const RECLAIM_BATCH_ENTRIES: usize = 128;
+const METADATA_WRITEBACK_HIGH_WATER_NUMERATOR: usize = 3;
+const METADATA_WRITEBACK_HIGH_WATER_DENOMINATOR: usize = 4;
+
+struct SsdMappingUpdate {
+    lease_index: usize,
+    inode: u64,
+    logical_start: u64,
+    page_count: u16,
+    ranges: Vec<Range<Ext4Bid>>,
+}
+
+struct SsdMappingBatch {
+    updates: Vec<SsdMappingUpdate>,
+    allocation_groups: BTreeMap<usize, Range<Ext4Bid>>,
+}
+
+fn should_writeback_native_metadata(metadata_pages: usize, reserve_pages: usize) -> bool {
+    let high_water = reserve_pages
+        .saturating_mul(METADATA_WRITEBACK_HIGH_WATER_NUMERATOR)
+        .div_ceil(METADATA_WRITEBACK_HIGH_WATER_DENOMINATOR)
+        .max(1);
+    metadata_pages >= high_water
+}
 
 fn should_run_background_migration(
     worker_dirty_pages: usize,
@@ -487,15 +513,26 @@ impl Ext4 {
                     let observed = fs.nv_allocation_pager_epoch.load(Ordering::Acquire);
                     match fs.writeback_one_allocation_group() {
                         Ok(true) => continue,
-                        Ok(false) => match fs.writeback_native_metadata_batch(32) {
-                            Ok(written) if written != 0 => continue,
-                            Ok(_) => {}
-                            Err(error) => {
-                                error!("native metadata pager failed: {error:?}");
-                                fs.fail_nv_migration();
-                                break;
+                        Ok(false) => {
+                            let pool = rnvpc::pool();
+                            let metadata_pressure = pool.as_ref().is_some_and(|pool| {
+                                should_writeback_native_metadata(
+                                    pool.stats().metadata_pages,
+                                    pool.metadata_reserve_pages(),
+                                )
+                            });
+                            if metadata_pressure {
+                                match fs.writeback_native_metadata_batch(32) {
+                                    Ok(written) if written != 0 => continue,
+                                    Ok(_) => {}
+                                    Err(error) => {
+                                        error!("native metadata pager failed: {error:?}");
+                                        fs.fail_nv_migration();
+                                        break;
+                                    }
+                                }
                             }
-                        },
+                        }
                         Err(error) => {
                             error!("allocation metadata pager failed: {error:?}");
                             fs.fail_nv_migration();
@@ -1069,8 +1106,11 @@ impl Ext4 {
         }
         if self.rnvpc_extend_enabled() {
             let metadata_started = pp::now();
-            let metadata_result = batch
-                .with_nv_entry_leases(|entries| self.materialize_nv_entry_targets(&pool, entries));
+            let metadata_result = batch.with_nv_entry_leases(|entries| {
+                let mapping_batch = self.build_ssd_mapping_batch(entries)?;
+                self.install_ssd_mapping_batch(&mapping_batch)?;
+                self.commit_ssd_mapping_batch(&pool, entries, &mapping_batch)
+            });
             pp::NV_METADATA_SUBMIT.record_since(metadata_started, submitted);
             let runtime = owner_worker_id
                 .and_then(|owner| self.rtio_worker_runtimes.get(owner))
@@ -1339,12 +1379,13 @@ impl Ext4 {
         Ok(ranges)
     }
 
-    fn materialize_nv_entry_targets(
-        &self,
-        pool: &Arc<rnvpc::frame::Rnvpc>,
-        entries: &[NvExtentEntryLease],
-    ) -> Result<()> {
-        for lease in entries {
+    /// Captures the immutable SSD targets owned by this migration batch.
+    ///
+    /// This stage performs no metadata mutation and no persistent publication.
+    fn build_ssd_mapping_batch(&self, entries: &[NvExtentEntryLease]) -> Result<SsdMappingBatch> {
+        let mut updates = Vec::new();
+        let mut allocation_groups = BTreeMap::new();
+        for (lease_index, lease) in entries.iter().enumerate() {
             let entry = lease.entry();
             if entry.record_snapshot()?.latest_copy()?
                 == rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvWithSsdMapping
@@ -1355,35 +1396,113 @@ impl Ext4 {
             if ranges.is_empty() {
                 return_errno_with_message!(Errno::EUCLEAN, "migration target reservation is empty");
             }
-            for range in &ranges {
-                self.persist_rnvpce_allocation_range(range.clone(), true)
-                    .map_err(|failure| {
-                        let error = failure.into_error();
-                        error!("rNVPCe target allocation publication failed: {error:?}");
-                        error
-                    })?;
+            let mapped_pages = ranges.iter().try_fold(0u64, |total, range| {
+                if range.is_empty() {
+                    return_errno_with_message!(
+                        Errno::EUCLEAN,
+                        "migration target contains an empty range"
+                    );
+                }
+                let first_group = self.block_group_index_for_block(range.start)?;
+                let last_group = self.block_group_index_for_block(range.end - 1)?;
+                if first_group != last_group {
+                    return_errno_with_message!(
+                        Errno::EUCLEAN,
+                        "migration target crosses an allocation group"
+                    );
+                }
+                // The allocation image contains the complete bitmap, so one
+                // representative range publishes all reservations in a group.
+                allocation_groups
+                    .entry(first_group)
+                    .or_insert_with(|| range.clone());
+                total
+                    .checked_add(range.end - range.start)
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+            })?;
+            if mapped_pages != u64::from(entry.page_count()) {
+                return_errno_with_message!(
+                    Errno::EUCLEAN,
+                    "migration targets do not cover the redirect entry"
+                );
             }
-            let ino = u32::try_from(entry.inode()).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-            let inode = self.read_inode(ino)?;
-            let mut logical = entry.logical_start();
-            for run in &ranges {
-                let pages =
-                    u16::try_from(run.end - run.start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
-                inode
-                    .materialize_rnvpce_ssd_range(self, logical, run.start, pages)
-                    .inspect_err(|error| {
-                        error!("rNVPCe native extent materialization failed: {error:?}");
-                    })?;
-                logical = logical
-                    .checked_add(u64::from(pages))
+            updates.push(SsdMappingUpdate {
+                lease_index,
+                inode: entry.inode(),
+                logical_start: entry.logical_start(),
+                page_count: entry.page_count(),
+                ranges,
+            });
+        }
+        Ok(SsdMappingBatch {
+            updates,
+            allocation_groups,
+        })
+    }
+
+    /// Installs allocation images and native EXT4 extent mappings in batches.
+    ///
+    /// Redirect entries remain NVM-latest throughout this stage, so a retry
+    /// can safely encounter an already-installed native mapping.
+    fn install_ssd_mapping_batch(&self, batch: &SsdMappingBatch) -> Result<()> {
+        for range in batch.allocation_groups.values() {
+            self.persist_rnvpce_allocation_range(range.clone(), true)
+                .map_err(|failure| {
+                    let error = failure.into_error();
+                    error!("rNVPCe target allocation publication failed: {error:?}");
+                    error
+                })?;
+        }
+
+        let mut inode_mappings: BTreeMap<u64, Vec<RnvpceSsdMapping>> = BTreeMap::new();
+        for update in &batch.updates {
+            let mut logical_start = update.logical_start;
+            for range in &update.ranges {
+                let page_count = u16::try_from(range.end - range.start)
+                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+                inode_mappings
+                    .entry(update.inode)
+                    .or_default()
+                    .push(RnvpceSsdMapping {
+                        logical_start,
+                        ssd_start: range.start,
+                        page_count,
+                    });
+                logical_start = logical_start
+                    .checked_add(u64::from(page_count))
                     .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
             }
-            pool.publish_nv_entry_ssd_mapping(lease, &ranges)
+        }
+        for (inode_number, mappings) in inode_mappings {
+            let ino = u32::try_from(inode_number).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let inode = self.read_inode(ino)?;
+            inode
+                .install_rnvpce_ssd_mappings(self, &mappings)
+                .inspect_err(|error| {
+                    error!("rNVPCe native extent mapping installation failed: {error:?}");
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Publishes redirect state only after every native mapping is installed.
+    fn commit_ssd_mapping_batch(
+        &self,
+        pool: &Arc<rnvpc::frame::Rnvpc>,
+        entries: &[NvExtentEntryLease],
+        batch: &SsdMappingBatch,
+    ) -> Result<()> {
+        for update in &batch.updates {
+            let lease = entries
+                .get(update.lease_index)
+                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+            pool.publish_nv_entry_ssd_mapping(lease, &update.ranges)
                 .inspect_err(|error| {
                     error!("rNVPCe redirect mapping publication failed: {error:?}");
                 })?;
-            let credits = Ext4::delayed_ssd_credits(u64::from(entry.page_count()))?;
-            let _unused = self.consume_delayed_ssd_space(credits, u64::from(entry.page_count()))?;
+            let pages = u64::from(update.page_count);
+            let credits = Ext4::delayed_ssd_credits(pages)?;
+            let _unused = self.consume_delayed_ssd_space(credits, pages)?;
         }
         Ok(())
     }
@@ -1580,7 +1699,7 @@ impl Ext4 {
                             .try_into()
                             .map_err(|_| Error::new(Errno::EOVERFLOW))?,
                     )?;
-                    inode.materialize_rnvpce_ssd_page(self, page.index, page.target)?;
+                    inode.install_rnvpce_ssd_page(self, page.index, page.target)?;
                     self.persist_nv_allocations()?;
                     if rnvpc::prepare_flush_completion(
                         self.rnvpc_fs_id(),
@@ -2266,6 +2385,13 @@ pub(super) mod tests {
         assert!(uses_shared_migration_rounds(RnvpcMode::RnvpcExtend));
         assert!(!uses_shared_migration_rounds(RnvpcMode::Rnvpc));
         assert!(!uses_shared_migration_rounds(RnvpcMode::Native));
+    }
+
+    #[ktest]
+    fn native_metadata_writeback_requires_metadata_pressure() {
+        assert!(!should_writeback_native_metadata(47, 64));
+        assert!(should_writeback_native_metadata(48, 64));
+        assert!(should_writeback_native_metadata(64, 64));
     }
 
     #[ktest]

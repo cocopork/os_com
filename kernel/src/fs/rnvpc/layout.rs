@@ -8,9 +8,15 @@ use super::descriptor::{NvDescriptor, NvRedirectExtentRecord};
 use crate::prelude::*;
 
 pub(super) const NV_IMAGE_MAGIC: u64 = 0x4e56_504f_4f4c_3031;
-/// Version 10 permits an active redirect copy's aligned header word to advance
-/// its committed page count after newly appended data reaches persistence.
-pub(super) const NV_IMAGE_VERSION: u32 = 11;
+/// Version 12 adds fixed per-worker local metadata undo-WAL lanes after the
+/// descriptor table.
+pub(super) const NV_IMAGE_VERSION: u32 = 12;
+
+pub(crate) const METADATA_WAL_LANE_COUNT: usize = 8;
+pub(crate) const METADATA_WAL_RECORDS_PER_LANE: usize = 8;
+pub(crate) const METADATA_WAL_RECORD_BYTES: usize = 1024;
+pub(crate) const METADATA_WAL_BODY_BYTES: usize = 960;
+pub(crate) const METADATA_WAL_STATE_BYTES: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod)]
@@ -71,6 +77,35 @@ pub(super) fn redirect_extent_offset(index: usize, selector: u64) -> Result<usiz
 }
 
 pub(super) fn control_len(capacity_pages: usize) -> Result<usize> {
+    metadata_wal_base(capacity_pages)?
+        .checked_add(
+            METADATA_WAL_LANE_COUNT
+                .checked_mul(METADATA_WAL_RECORDS_PER_LANE)
+                .and_then(|records| records.checked_mul(METADATA_WAL_RECORD_BYTES))
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
+        )
+        .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+}
+
+pub(crate) fn metadata_wal_record_offset(
+    capacity_pages: usize,
+    lane: usize,
+    record: usize,
+) -> Result<usize> {
+    if lane >= METADATA_WAL_LANE_COUNT || record >= METADATA_WAL_RECORDS_PER_LANE {
+        return_errno_with_message!(Errno::EINVAL, "invalid metadata WAL location");
+    }
+    metadata_wal_base(capacity_pages)?
+        .checked_add(
+            lane.checked_mul(METADATA_WAL_RECORDS_PER_LANE)
+                .and_then(|index| index.checked_add(record))
+                .and_then(|index| index.checked_mul(METADATA_WAL_RECORD_BYTES))
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?,
+        )
+        .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+}
+
+fn metadata_wal_base(capacity_pages: usize) -> Result<usize> {
     size_of::<NvImageHeader>()
         .checked_add(
             capacity_pages

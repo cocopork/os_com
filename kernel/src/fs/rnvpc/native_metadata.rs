@@ -13,6 +13,7 @@ use super::{
         LatestCopyRecord, PersistentMetadataHeader, PersistentMetadataKind,
         PersistentMetadataRecord, PersistentObjectRef,
     },
+    metadata_wal::MetadataWalFaultPoint,
 };
 use crate::prelude::*;
 
@@ -472,7 +473,10 @@ impl NativeMetadataAdmission {
             state.writer = true;
             Some(())
         });
-        NativeMetadataWriteAdmission { gate: self.clone() }
+        NativeMetadataWriteAdmission {
+            gate: self.clone(),
+            downgraded: false,
+        }
     }
 }
 
@@ -494,10 +498,33 @@ impl Drop for NativeMetadataReadAdmission {
 
 struct NativeMetadataWriteAdmission {
     gate: Arc<NativeMetadataAdmission>,
+    downgraded: bool,
+}
+
+impl NativeMetadataWriteAdmission {
+    /// Atomically converts exclusive admission into shared admission.
+    ///
+    /// This closes the first-residency publication window: a writeback cannot
+    /// remove the newly installed residency between publication and the
+    /// foreground writer joining the shared side of the gate.
+    fn downgrade(mut self) -> NativeMetadataReadAdmission {
+        let mut state = self.gate.state.lock();
+        debug_assert!(state.writer);
+        state.writer = false;
+        state.readers += 1;
+        drop(state);
+        self.downgraded = true;
+        NativeMetadataReadAdmission {
+            gate: self.gate.clone(),
+        }
+    }
 }
 
 impl Drop for NativeMetadataWriteAdmission {
     fn drop(&mut self) {
+        if self.downgraded {
+            return;
+        }
         self.gate.state.lock().writer = false;
         self.gate.waiters.wake_all();
     }
@@ -887,6 +914,17 @@ impl Rnvpc {
         Ok(Some(residency.image_ref()))
     }
 
+    #[cfg(ktest)]
+    pub(crate) fn native_metadata_slot_ref_for_test(
+        self: &Arc<Self>,
+        key: NativeMetadataKey,
+        offset: usize,
+        length: usize,
+    ) -> Option<PersistentObjectRef> {
+        let slot = NativeMetadataSlotKey::new(key, offset, length).ok()?;
+        self.native_metadata.entry(key).slot(slot)
+    }
+
     fn native_metadata_slot_record(
         self: &Arc<Self>,
         key: NativeMetadataSlotKey,
@@ -1098,9 +1136,11 @@ impl Rnvpc {
         Ok(generation)
     }
 
-    /// Publishes one crash-atomic native slot while admitting unrelated slots
-    /// in the same block concurrently. The SSD loader runs only when the block
-    /// first becomes NVM-resident.
+    /// Publishes one native slot while admitting unrelated slots in the same
+    /// block concurrently. The SSD loader runs only when the block first
+    /// becomes NVM-resident. Existing slots currently use the in-place update
+    /// local undo WAL; the first publication still allocates the stable slot
+    /// object, while later mutations update only its changed byte ranges.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn mutate_native_metadata_slot_with_loader(
         self: &Arc<Self>,
@@ -1111,6 +1151,55 @@ impl Rnvpc {
         length: usize,
         loader: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<()>,
         mutation: impl FnOnce(&mut [u8]) -> Result<()>,
+    ) -> Result<u64> {
+        self.mutate_native_metadata_slot_with_loader_inner(
+            fs_id,
+            native_block,
+            kind,
+            offset,
+            length,
+            loader,
+            mutation,
+            None,
+        )
+    }
+
+    #[cfg(ktest)]
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn mutate_native_metadata_slot_with_loader_fault(
+        self: &Arc<Self>,
+        fs_id: u64,
+        native_block: u64,
+        kind: NativeMetadataKind,
+        offset: usize,
+        length: usize,
+        loader: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<()>,
+        mutation: impl FnOnce(&mut [u8]) -> Result<()>,
+        fault: MetadataWalFaultPoint,
+    ) -> Result<u64> {
+        self.mutate_native_metadata_slot_with_loader_inner(
+            fs_id,
+            native_block,
+            kind,
+            offset,
+            length,
+            loader,
+            mutation,
+            Some(fault),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn mutate_native_metadata_slot_with_loader_inner(
+        self: &Arc<Self>,
+        fs_id: u64,
+        native_block: u64,
+        kind: NativeMetadataKind,
+        offset: usize,
+        length: usize,
+        loader: impl FnOnce(&mut [u8; PAGE_SIZE]) -> Result<()>,
+        mutation: impl FnOnce(&mut [u8]) -> Result<()>,
+        fault: Option<MetadataWalFaultPoint>,
     ) -> Result<u64> {
         // Step 1: Resolve the native block and mutable slot. Updates larger than
         // one slot use the whole-block mutation protocol.
@@ -1133,31 +1222,44 @@ impl Rnvpc {
         // Step 2: Establish the block's NVM-resident base image on first use.
         // The exclusive admission prevents two writers from loading the SSD
         // baseline and publishing competing residency records.
-        if block.resident().is_none() {
-            let _exclusive = block.coordinator.write();
+        let shared_admission = loop {
             if block.resident().is_none() {
-                let mut baseline = [0u8; PAGE_SIZE];
-                loader.take().expect("native metadata loader consumed once")(&mut baseline)?;
-                let image = NativeMetadataImage::from_bytes(&baseline)?;
-                let image_ref = self.persist_native_metadata_image(key, &image, None)?;
-                let generation = block.coordinator.next_generation()?;
-                let record = NativeMetadataResidencyRecord::resident(
-                    key,
-                    kind,
-                    generation,
-                    image_ref,
-                    image.checksum(),
-                )?;
-                let residency_ref =
-                    self.persist_latest_metadata(native_residency_object_key(key), &record, None)?;
-                block.install(residency_ref);
-                block.coordinator.publish_generation(generation);
+                let exclusive = block.coordinator.write();
+                if block.resident().is_none() {
+                    let mut baseline = [0u8; PAGE_SIZE];
+                    loader.take().expect("native metadata loader consumed once")(&mut baseline)?;
+                    let image = NativeMetadataImage::from_bytes(&baseline)?;
+                    let image_ref = self.persist_native_metadata_image(key, &image, None)?;
+                    let generation = block.coordinator.next_generation()?;
+                    let record = NativeMetadataResidencyRecord::resident(
+                        key,
+                        kind,
+                        generation,
+                        image_ref,
+                        image.checksum(),
+                    )?;
+                    let residency_ref = self.persist_latest_metadata(
+                        native_residency_object_key(key),
+                        &record,
+                        None,
+                    )?;
+                    block.install(residency_ref);
+                    block.coordinator.publish_generation(generation);
+                }
+                break exclusive.downgrade();
             }
-        }
 
-        // Step 3: Exclude block writeback and overlapping slot mutations while
-        // admitting updates to unrelated slots in the same native block.
-        let shared_admission = block.coordinator.read();
+            let shared = block.coordinator.read();
+            if block.resident().is_some() {
+                break shared;
+            }
+            // A writeback removed residency after the optimistic check but
+            // before this reader entered the gate. Retry from the SSD loader.
+            drop(shared);
+        };
+
+        // Step 3: The shared admission excludes block writeback. Only the
+        // overlapping slot range is serialized with another foreground write.
         let slot_admission = block.coordinator.lock_slot(slot);
 
         // Step 4: Load the latest slot bytes. An existing slot record overrides
@@ -1175,6 +1277,9 @@ impl Rnvpc {
         }
 
         let current_slot = block.slot(slot);
+        let mutation_guard = current_slot
+            .map(|reference| self.lock_metadata_mutation(reference))
+            .transpose()?;
         let (mut bytes, slot_generation) = if let Some(reference) = current_slot {
             let record = self
                 .native_metadata_slot_record(slot, reference)
@@ -1212,9 +1317,17 @@ impl Rnvpc {
         )?;
         let slot_ref = match current_slot {
             Some(current) => self
-                .replace_latest_metadata(current, &record, None)
+                .update_native_metadata_with_undo(
+                    mutation_guard
+                        .as_ref()
+                        .expect("existing native slot must hold its mutation guard"),
+                    current,
+                    key,
+                    &record,
+                    fault,
+                )
                 .map_err(|error| {
-                    Error::with_message(error.error(), "native slot replacement lost ownership")
+                    Error::with_message(error.error(), "native slot in-place update lost ownership")
                 })?,
             None => self
                 .persist_latest_metadata(native_slot_object_key(slot), &record, None)
@@ -1225,10 +1338,8 @@ impl Rnvpc {
         block.install_slot(slot, slot_ref);
         let generation = block.coordinator.advance_generation()?;
 
-        // Step 7: Retire the superseded slot record and release both admissions.
-        if let Some(old) = current_slot {
-            let _ = self.reclaim_committed_metadata(old);
-        }
+        // Step 7: Release the existing object's mutation right and both admissions.
+        drop(mutation_guard);
         drop(slot_admission);
         drop(shared_admission);
         Ok(generation)

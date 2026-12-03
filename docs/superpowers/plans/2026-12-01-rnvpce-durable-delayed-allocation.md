@@ -4,13 +4,13 @@
 
 **Goal:** Directly replace rNVPCe's custom filesystem metadata and eager foreground SSD allocation with native EXT4 NVM images, residency-scoped latest-copy records, mapping-free foreground writes and migration-time SSD allocation.
 
-**Architecture:** Foreground writes persist NVPage ranges, data redirects and native inode visibility without selecting SSD blocks. rTIO later reserves SSD targets, submits data BIOs and publishes native EXT4 allocation/mapping images in parallel; data redirects and metadata residency records are removed only after SSD holds the corresponding latest copy. Existing raw-image, native-block resolver and per-block publication-gate work from plan 028 is reused, while compatibility bridges to the old eager-allocation path are explicitly excluded.
+**Architecture:** Foreground writes persist NVPage ranges, data redirects and native inode visibility without selecting SSD blocks. A per-worker local metadata undo WAL makes each non-atomic native-object update failure-atomic in place; SSU continues to order dependencies across objects. rTIO later reserves SSD targets, submits data BIOs and publishes native EXT4 allocation/mapping images in parallel; data redirects and metadata residency records are removed only after SSD holds the corresponding latest copy. Existing raw-image, native-block resolver and per-block publication-gate work from plan 028 is reused, while compatibility bridges to the old eager-allocation path are explicitly excluded.
 
 **Tech Stack:** Rust 2024, Asterinas safe-Rust kernel, rNVPCe/NVPool, native EXT4 metadata serializers, OSDK kernel tests, QEMU fault injection and fio on real NVMe.
 
 **Spec:** `docs/os_com_implementation/os_com_refactor_plan/029-durable-delayed-allocation/README.md`
 
-**Implementation status (2026-12-02):** Tasks 1--6 and the Task 7 instrumentation/harness code are complete. Real-device crash, standalone-image and five-run performance measurements are deferred to the integrated acceptance run. Historical custom-record helpers remain available only to `ktest`; production publication and recovery accept the final native-image format only.
+**Implementation status (2026-12-03):** Tasks 1--6 and the Task 7 instrumentation/harness code reached the native-image cutover, but slot CoW publication is now superseded by Task 2A's local metadata undo WAL. Task 2A and the updated integrated acceptance run remain incomplete. Historical custom-record helpers remain available only to `ktest`; production publication and recovery accept the final native-image format only.
 
 ## Global Constraints
 
@@ -23,6 +23,9 @@
 - The native EXT4 extent tree is the only persistent SSD physical mapping; redirects do not duplicate SSD block numbers.
 - Data BIO and native metadata publication have no ordering edge after volatile target reservation.
 - Metadata publication preserves internal soft-update dependencies.
+- A metadata WAL record protects only one native metadata object; no cross-worker or cross-object WAL transaction is allowed.
+- WAL records exist only for active partial updates and are allocated from owner-worker lanes without a new lock.
+- Existing block admission and slot locks retain their current object scope; the WAL introduces no mutex or wider critical section.
 - No spinlock, block-group lock or inode lock spans blocking I/O or sleep.
 - Ambiguous SSD allocations may leak; code must never free a block that may be referenced by persistent metadata.
 - Preserve rNVPC WAL behavior and all unrelated dirty-worktree changes.
@@ -153,6 +156,100 @@ git add kernel/src/fs/fs_impls/ext4/nv_tests.rs kernel/src/fs/rnvpc/rnvpce_integ
 git commit -m "refactor(ext4): mutate native inode and extent images"
 ```
 
+### Task 2A: Replace Slot CoW with Per-worker Local Metadata Undo WAL
+
+**Files:**
+- Create: `kernel/src/fs/rnvpc/metadata_wal.rs`
+- Modify: `kernel/src/fs/rnvpc/mod.rs`
+- Modify: `kernel/src/fs/rnvpc/native_metadata.rs`
+- Modify: `kernel/src/fs/rnvpc/recover.rs`
+- Modify: `kernel/src/fs/fs_impls/ext4/inode/mod.rs`
+- Modify: `kernel/src/fs/fs_impls/ext4/fs.rs`
+- Modify: `kernel/src/fs/fs_impls/ext4/migration.rs`
+- Test: `kernel/src/fs/rnvpc/persistent_tests.rs`
+- Test: `kernel/src/fs/rnvpc/rnvpce_integrity_tests.rs`
+- Test: `kernel/src/fs/fs_impls/ext4/nv_tests.rs`
+
+**Interfaces:**
+- Produces: fixed persistent `MetadataWalLane` regions owned by rTIO workers and scanned independently of the worker count selected at the next mount.
+- Produces: lock-free record reservation and operation-specific `MetadataUndoRecord` payloads.
+- Produces: `prepare_metadata_undo(...)`, in-place native mutation and `commit_metadata_undo(...)`.
+- Removes: repeated slot after-image allocation, reference replacement and retirement from the foreground native metadata mutation path.
+- Preserves: existing block shared/exclusive admission, slot locks, block freeze, native resolver and SSU edges between distinct metadata objects.
+
+- [x] **Step 1: Add failing layout and ownership tests**
+
+Add aggregate `rnvpce_local_metadata_wal_layout`. Assert that WAL storage consists of a fixed set of independently scanned
+lanes; no inode, metadata slot or resident block owns a permanent WAL record. A record contains only its target identity,
+image allocation generation, operation kind, field mask, old field bytes, sequence, checksum and aligned state word. The
+existing rNVPC data-page WAL types and anchors must not be reused or extended.
+
+- [ ] **Step 2: Add failing crash-boundary tests**
+
+Add aggregate `rnvpce_local_metadata_wal_crash`. For inode `i_size`/`i_blocks`/timestamp/checksum updates, inject failure
+before record persistence, after `Prepared`, after every native-field/cache-line update, after the native image fence, after
+`Committed` and during record reuse. Recovery must produce either the complete old inode or complete new inode. Repeat the
+protocol-level tests for one extent entry, one bitmap word and one group-descriptor update without introducing a cross-object
+transaction.
+
+- [ ] **Step 3: Add concurrency and lock-scope tests**
+
+Run independent inode slots in one inode-table block through different foreground threads. Assert that each update acquires
+only the existing block shared admission and its target slot lock; WAL reservation uses atomic state/sequence operations and
+does not acquire a mutex. Block freeze must wait for active slot writers, form a stable 4 KiB image without scanning WAL and
+never acquire every slot lock. Record the maximum simultaneously active records per lane and verify that stable metadata
+objects consume no record.
+
+- [x] **Step 4: Implement the local WAL layout and lock-free reservation**
+
+Give every rTIO worker one or more persistent WAL lanes, but make lane enumeration a fixed pool-format property so recovery
+still scans records created with a different prior worker count. Reserve a ring slot with atomics. Each record and its 8-byte
+state word must be naturally aligned and independently writable. A record is accepted only when its body checksum, sequence,
+state word and target image generation agree. Do not add a WAL lock, per-object WAL pointer, persistent head/tail checkpoint
+or permanent committed history.
+
+- [x] **Step 5: Implement the single-object undo protocol**
+
+While holding the existing slot lock, copy only the old fields that the operation will overwrite, persist the record and
+publish `Prepared(sequence)`. Then update the native object and its native checksum in place, persist all changed ranges and
+publish `Committed(sequence)`. Only then may the record be retired/reused and the slot lock released. Keep SSU publication
+edges between distinct objects unchanged; do not group records from different objects or lanes into a WAL transaction.
+
+- [x] **Step 6: Integrate recovery before native metadata indexing**
+
+Scan every WAL lane before rebuilding the resident index. Roll back each valid `Prepared` record to its exact target image and
+restore the old native checksum; a missing target or allocation-generation mismatch is corruption and returns `EUCLEAN`.
+`Committed` records require no replay and can be reclaimed. After repair, no object may retain a partially updated native
+representation.
+
+- [x] **Step 7: Remove repeated slot CoW publication**
+
+Keep the first-published stable slot object as the NVM subobject container, but delete repeated foreground allocation,
+reference replacement and old-object reclaim. Keep the 4 KiB resident native image, block coordinator, slot locks and block
+freeze. Remove any outer mutable payload checksum that would serialize independent slots or require whole-block publication;
+retain immutable-header validation, native EXT4 checksums and WAL-record checksums.
+
+- [ ] **Step 8: Run focused gates and commit**
+
+```bash
+cd kernel
+cargo osdk check --ktests --package aster-kernel
+cargo osdk test rnvpce_local_metadata_wal_layout --qemu-args="-enable-kvm -cpu host -display none"
+cargo osdk test rnvpce_local_metadata_wal_crash --qemu-args="-enable-kvm -cpu host -display none"
+```
+
+Expected: all injected boundaries recover an old or new complete object; no whole inode/block CoW remains in the production
+mutation path; no new WAL or global metadata lock exists.
+
+```bash
+git add kernel/src/fs/rnvpc/metadata_wal.rs kernel/src/fs/rnvpc/mod.rs \
+  kernel/src/fs/rnvpc/native_metadata.rs kernel/src/fs/rnvpc/recover.rs \
+  kernel/src/fs/fs_impls/ext4/inode/mod.rs kernel/src/fs/fs_impls/ext4/fs.rs \
+  kernel/src/fs/fs_impls/ext4/migration.rs kernel/src/fs/rnvpc/persistent_tests.rs \
+  kernel/src/fs/rnvpc/rnvpce_integrity_tests.rs kernel/src/fs/fs_impls/ext4/nv_tests.rs
+git commit -m "refactor(rnvpce): protect native metadata with local undo WAL"
+```
+
 ### Task 3: Add SSD Admission Accounting
 
 **Files:**
@@ -225,7 +322,7 @@ git commit -m "feat(ext4): account delayed SSD allocations"
 
 - [ ] **Step 1: Add failing final redirect and foreground tests**
 
-Add aggregates `rnvpce_redirect_mapping_state` and `rnvpce_foreground_delayed_allocation`. Assert no redirect field duplicates SSD physical mappings, and cover 4 KiB/four-page/128 KiB append, partial-copy failure and overwrite. Inject a crash after redirect publication but before an EOF extension publishes its private inode-table image; recovery must activate only the redirect intersection below the old `i_size` and reclaim its unreachable suffix. New logical pages must execute zero foreground SSD block allocations and zero bitmap/GDT/extent-tree mapping mutations; an EOF extension must execute exactly one native inode-table visibility publication.
+Add aggregates `rnvpce_redirect_mapping_state` and `rnvpce_foreground_delayed_allocation`. Assert no redirect field duplicates SSD physical mappings, and cover 4 KiB/four-page/128 KiB append, partial-copy failure and overwrite. Inject a crash after redirect publication and at every Task 2A inode undo boundary; recovery must activate only the redirect intersection below the recovered `i_size` and reclaim its unreachable suffix. New logical pages must execute zero foreground SSD block allocations and zero bitmap/GDT/extent-tree mapping mutations; an EOF extension must execute exactly one local inode WAL transaction and no inode/block CoW publication.
 
 - [ ] **Step 2: Add failing target-reservation tests**
 
@@ -247,7 +344,7 @@ cargo osdk test rnvpce_foreground_delayed_allocation --qemu-args="-enable-kvm -c
 
 - [ ] **Step 5: Implement the final redirect format and foreground publication**
 
-Remove redirect SSD block identity and `visibility_generation`. Persist NVPage data and publish `LatestOnNvNoSsdMapping`; for an EOF extension, then publish a private native inode-table image containing the new `i_size`, `i_blocks` and checksum. Overwrite commits at redirect publication; newly extended bytes commit when the native inode image is published. Switch the production inode caller to Task 2 `commit_native_range_write(...)`. Stop foreground SSD target selection and `SpaceReservationRecord` production. Do not commit until the new rTIO backend in the following steps drains these records.
+Remove redirect SSD block identity and `visibility_generation`. Persist NVPage data and publish `LatestOnNvNoSsdMapping`; for an EOF extension, use Task 2A to update the resident native inode's `i_size`, `i_blocks` and checksum in place. Overwrite commits at redirect publication; newly extended bytes commit when the inode WAL record reaches `Committed`. Switch the production inode caller to Task 2 `commit_native_range_write(...)`. Stop foreground SSD target selection and `SpaceReservationRecord` production. Do not commit until the new rTIO backend in the following steps drains these records.
 
 - [ ] **Step 6: Implement candidate coalescing and volatile target reservation**
 
@@ -404,6 +501,7 @@ cargo osdk check --ktests --package aster-kernel
 ```
 
 Run these exact aggregates: `rnvpce_native_metadata_residency`, `rnvpce_native_inode_extent_mutation`,
+`rnvpce_local_metadata_wal_layout`, `rnvpce_local_metadata_wal_crash`,
 `rnvpce_ssd_admission_credits`, `rnvpce_redirect_mapping_state`, `rnvpce_foreground_delayed_allocation`,
 `rnvpce_migration_target_reservation`, `rnvpce_orderless_migration_interleavings`,
 `rnvpce_delayed_allocation_recovery` and `rnvpce_final_format_rejects_legacy_records`. Expected: no leaked NVM slot,

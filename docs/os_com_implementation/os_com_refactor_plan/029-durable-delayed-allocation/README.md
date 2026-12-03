@@ -1,6 +1,7 @@
 # 029：原生EXT4元数据驻留与持久化延迟SSD分配
 
-日期：2026-12-01，2026-12-02 重构。状态：**代码实现完成，待整体验收与实机测量。**
+日期：2026-12-01，2026-12-02 重构，2026-12-03补充局部metadata WAL。状态：**原生路径已实现；
+局部WAL替换和整体验收待完成。**
 
 ## 1. 定位
 
@@ -39,7 +40,7 @@ rTIO migration
 
 ### 3.1 目标
 
-- 同步`write()`返回时，NVPage、数据redirect以及扩展写所需的原生inode size已在NVM持久化；
+- 同步`write()`返回时，NVPage、数据redirect以及扩展写所需的原生inode更新已在NVM持久化；
 - append和首次写不选择SSD block，不修改bitmap/GDT/SSD extent mapping；
 - NVM中的文件系统元数据使用原生EXT4块格式；
 - 多个相邻前台写可由rTIO合并后成段分配SSD空间并形成大BIO；
@@ -116,6 +117,9 @@ DRAM索引缺失不能改变恢复结果。
 8. generation不匹配的completion不能解除驻留记录或回收image。
 9. 前台发布mapping-free redirect前必须获得足够的SSD admission credit。
 10. 原生extent tree是SSD物理映射的唯一持久来源。
+11. 单个原生元数据对象的非原子更新由局部undo record保护；跨对象依赖仍由SSU保护。
+12. 只有正在更新的对象占用WAL record；无对应record的对象没有未完成的部分更新。
+13. metadata WAL不引入新锁，也不扩大既有slot和block准入的保护范围。
 
 ## 6. 前台同步写
 
@@ -127,15 +131,15 @@ DRAM索引缺失不能改变恢复结果。
 3. 分配并写入NVPage range
 4. 持久化NVPage数据
 5. 持久化LatestOnNvNoSsdMapping redirect
-6. 若写入越过旧EOF，发布包含新`i_size`和`i_blocks`的原生inode-table镜像
+6. 若写入越过旧EOF，用局部inode undo record保护`i_size`、`i_blocks`和checksum的原地更新
 7. 激活DRAM dirty redirect index
 8. write()返回
 ```
 
-覆盖写的redirect发布是提交点。扩展写以原生inode slot after-image的发布作为新增范围的提交点：redirect
-先持久化，随后在该inode的原生字节范围内同时更新`i_size`、`i_blocks`和checksum，最后以CoW方式发布
-该slot。其不可变4 KiB基线镜像与当前slot after-images共同构成最新原生块；该过程不复用EXT4 32-bit
-`i_generation`，也不增加永久per-inode提交记录。
+覆盖写的redirect发布是提交点。扩展写先持久化redirect，再在owner worker的metadata WAL中持久化一条
+只包含旧inode字段的`Prepared` record，随后原地更新该inode slot中的`i_size`、`i_blocks`、时间字段和
+EXT4 inode checksum。修改范围持久化后发布`Committed`并退休record，新增范围此时提交。该过程不复制
+整个inode或4 KiB inode-table block，不复用EXT4 32-bit `i_generation`，也不增加永久per-inode日志。
 
 崩溃恢复先读取最新原生inode镜像，再激活每条redirect与`[0, i_size)`的交集。完全位于EOF之外的redirect
 不可达并可回收；跨越旧EOF且尚未完成`i_size`发布的写可以只保留旧文件范围内的覆盖部分，这符合未返回
@@ -169,10 +173,14 @@ EXT4通过原生物理块号访问metadata。解析器在驻留索引中命中�
 4. 持久化image；
 5. 发布`NativeMetadataResidencyRecord`。
 
-非共享结构更新可通过per-block独占发布。共享inode-table块采用028定义的块级冻结准入和独立slot
-after-image：前台不同slot持有共享准入并行发布，rTIO以独占准入合成稳定整块快照，不逐个获取slot锁。
-extent split遵循“分配目标块、初始化目标块、发布子指针、更新父级”的soft-update顺序。bitmap分配先于
-引用该block的extent mapping发布。
+非共享结构和共享inode-table slot均按028的局部metadata undo WAL原地更新。前台不同slot持有共享准入和
+各自slot锁并行修改，rTIO以独占准入取得稳定整块快照，不逐个获取slot锁。WAL只使一个inode、extent
+entry、bitmap word或group descriptor内部的字段更新原子化；extent split仍遵循“分配目标块、初始化
+目标块、发布子指针、更新父级”的SSU顺序，bitmap分配仍先于引用该block的extent mapping发布。
+
+每个rTIO worker维护自己的固定大小WAL lane。record通过原子槽位预留取得，不建立WAL锁，不为稳定
+metadata slot保留记录。恢复时回滚`Prepared`、忽略并清理`Committed`；没有有效record表示对象处于稳定
+状态。metadata block迁移的freeze等待当前slot writer完成，因此SSD快照不包含部分原地更新。
 
 原生inode/extent修改必须直接使用EXT4结构，不再继续扩展`InodeRecord`、`ExtentNodeRecord`、
 `ExtentRecordEntry`或repair-image路径。
@@ -215,17 +223,18 @@ AND redirtied == false
 随后先解除redirect对NVPage的持久引用，再释放NVPage。若发生redirty，保留
 `LatestOnNvWithSsdMapping`并在下一轮复用SSD mapping。
 
-元数据image写回SSD时，块独占准入只覆盖快照合成；BIO/flush期间前台可以继续发布slot after-image。
-completion再次取得独占准入，只有block generation和基线身份均未变化时才持久化解除驻留记录，随后回收
-基线image和slot after-image。数据redirect与元数据驻留记录分别按自身粒度回收。
+元数据image写回SSD时，块独占准入只覆盖稳定快照形成和generation记录；BIO/flush期间前台可以继续执行
+新的slot原地事务。completion再次取得独占准入，只有block generation和镜像身份均未变化时才持久化解除
+驻留记录，随后回收image。数据redirect与元数据驻留记录分别按自身粒度回收。
 
 ## 10. 恢复
 
 恢复分为三步：
 
-1. 扫描并校验data redirect和metadata residency record，标记其引用的NV对象；
-2. 重建resident index，读取最新原生inode `i_size`，据此重建可见redirect index和SSD admission ledger；
-3. 挂载EXT4解析器后，用原生extent tree协调`WithSsdMapping`和`LatestOnSsdPendingFree`记录。
+1. 扫描全部worker metadata WAL lane，回滚`Prepared`对象并清理`Committed`记录；
+2. 扫描并校验data redirect和metadata residency record，标记其引用的NV对象；
+3. 重建resident index，读取最新原生inode `i_size`，据此重建可见redirect index和SSD admission ledger；
+4. 挂载EXT4解析器后，用原生extent tree协调`WithSsdMapping`和`LatestOnSsdPendingFree`记录。
 
 未被任何已发布记录引用的NV对象是孤儿。持久记录引用损坏或缺失的image返回`EUCLEAN`，不能静默退回旧
 SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态重新选择候选范围。
@@ -265,6 +274,9 @@ SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态�
 - 同一NVPage不存在两个在途BIO；
 - redirty阻止旧attempt切换最新副本和回收NVPage；
 - 共享原生metadata block并发更新不丢失；
+- inode字段更新在每个WAL持久化边界崩溃后只能恢复为完整旧值或完整新值；
+- 稳定metadata对象不占用WAL record，多个worker的局部WAL不存在跨lane事务；
+- WAL追加不获取新mutex，前台仍只竞争原有slot锁和block共享准入；
 - 旧generation completion不能解除新驻留记录；
 - 恢复后可继续写入、迁移、回收和重新挂载；
 - sync/unmount后SSD原生文件系统通过一致性检查。
@@ -272,6 +284,7 @@ SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态�
 ### 13.2 结构
 
 - rNVPC控制记录不复制EXT4 inode、extent、bitmap或directory字段；
+- metadata undo record只保存当前操作覆盖的旧字段，不保存整个元数据对象或整个原生块；
 - redirect不保存SSD物理块号；
 - 不存在永久SSD最新副本metadata record或持久化writeback attempt；
 - 新格式不创建`SpaceReservationRecord`、`InodeRecord`或`ExtentNodeRecord`；

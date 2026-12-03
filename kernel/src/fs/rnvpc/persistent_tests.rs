@@ -11,6 +11,7 @@ use super::{
     dram::DramNvBackend,
     frame::Rnvpc,
     layout::NvImageHeader,
+    metadata_wal::MetadataWalFaultPoint,
     native_metadata::{
         NativeMetadataImage, NativeMetadataKey, NativeMetadataKind, NativeMetadataResidencyRecord,
         NativeMetadataSource,
@@ -693,6 +694,141 @@ fn native_metadata_slot_after_images_preserve_disjoint_shared_block_updates() {
     recovered.read_native_metadata(key, &mut bytes).unwrap();
     assert_eq!(&bytes[256..258], &[0xa5, 0x3c]);
     assert_eq!(bytes[768], 0x5a);
+}
+
+#[ktest]
+fn native_metadata_repeated_slot_mutation_keeps_same_nvm_object() {
+    let pool = pool();
+    let key = NativeMetadataKey::new(46, 323);
+    let offset = 256;
+    let length = 256;
+
+    pool.mutate_native_metadata_slot_with_loader(
+        key.fs_id(),
+        key.native_block(),
+        NativeMetadataKind::InodeTable,
+        offset,
+        length,
+        |baseline| {
+            baseline.fill(0);
+            Ok(())
+        },
+        |slot| {
+            slot[0] = 0xa5;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let first = pool
+        .native_metadata_slot_ref_for_test(key, offset, length)
+        .unwrap();
+
+    pool.mutate_native_metadata_slot_with_loader(
+        key.fs_id(),
+        key.native_block(),
+        NativeMetadataKind::InodeTable,
+        offset,
+        length,
+        |_| panic!("resident native block must not reload its SSD baseline"),
+        |slot| {
+            slot[1] = 0x3c;
+            Ok(())
+        },
+    )
+    .unwrap();
+    let second = pool
+        .native_metadata_slot_ref_for_test(key, offset, length)
+        .unwrap();
+
+    assert_eq!(second, first);
+    let mut bytes = [0u8; PAGE_SIZE];
+    pool.read_native_metadata(key, &mut bytes).unwrap();
+    assert_eq!(&bytes[offset..offset + 2], &[0xa5, 0x3c]);
+}
+
+#[ktest]
+fn rnvpce_local_metadata_wal_crash() {
+    for (fault, expected) in [
+        (MetadataWalFaultPoint::AfterPrepare, [0x11, 0x22]),
+        (MetadataWalFaultPoint::AfterTargetFragment(0), [0x11, 0x22]),
+        (MetadataWalFaultPoint::AfterTargetPersist, [0x11, 0x22]),
+        (MetadataWalFaultPoint::AfterCommit, [0xa5, 0x5a]),
+    ] {
+        let (image, config, pool) = restartable_pool();
+        let key = NativeMetadataKey::new(47, 324);
+        let offset = 256;
+        let length = 256;
+        pool.mutate_native_metadata_slot_with_loader(
+            key.fs_id(),
+            key.native_block(),
+            NativeMetadataKind::InodeTable,
+            offset,
+            length,
+            |baseline| {
+                baseline.fill(0);
+                Ok(())
+            },
+            |slot| {
+                slot[0] = 0x11;
+                slot[128] = 0x22;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(pool.metadata_wal_active_records_for_test(), 0);
+        assert!(
+            pool.mutate_native_metadata_slot_with_loader_fault(
+                key.fs_id(),
+                key.native_block(),
+                NativeMetadataKind::InodeTable,
+                offset,
+                length,
+                |_| panic!("resident native block must not reload its SSD baseline"),
+                |slot| {
+                    slot[0] = 0xa5;
+                    slot[128] = 0x5a;
+                    Ok(())
+                },
+                fault,
+            )
+            .is_err()
+        );
+
+        drop(pool);
+        image.simulate_crash();
+        let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+        let mut bytes = [0u8; PAGE_SIZE];
+        recovered.read_native_metadata(key, &mut bytes).unwrap();
+        assert_eq!([bytes[offset], bytes[offset + 128]], expected);
+        assert_eq!(recovered.metadata_wal_active_records_for_test(), 0);
+    }
+}
+
+#[ktest]
+fn rnvpce_local_metadata_wal_layout() {
+    let pool = pool();
+    assert_eq!(pool.metadata_wal_lane_count_for_test(), 8);
+    assert_eq!(pool.metadata_wal_active_records_for_test(), 0);
+
+    let key = NativeMetadataKey::new(48, 325);
+    pool.mutate_native_metadata_slot_with_loader(
+        key.fs_id(),
+        key.native_block(),
+        NativeMetadataKind::InodeTable,
+        256,
+        256,
+        |baseline| {
+            baseline.fill(0);
+            Ok(())
+        },
+        |slot| {
+            slot[0] = 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(pool.metadata_wal_active_records_for_test(), 0);
 }
 
 #[ktest]

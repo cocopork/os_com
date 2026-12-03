@@ -15,6 +15,10 @@ enum RedirectEntryFault {
 }
 
 impl Rnvpc {
+    pub(crate) fn redirect_slots_can_share_entry(&self, previous: usize, next: usize) -> bool {
+        previous.checked_add(1) == Some(next) && self.allocation.slots.same_domain(previous, next)
+    }
+
     pub(crate) fn begin_reserved_data_ranges(
         self: &Arc<Self>,
         reservation: &mut CapacityReservation,
@@ -28,11 +32,7 @@ impl Rnvpc {
         for _ in 0..pages {
             let page = self.begin_reserved_data_page(reservation)?;
             let contiguous = current.last().is_some_and(|previous: &StagingDataPage| {
-                previous.id().index().checked_add(1) == Some(page.id().index())
-                    && self
-                        .allocation
-                        .slots
-                        .same_domain(previous.id().index(), page.id().index())
+                self.redirect_slots_can_share_entry(previous.id().index(), page.id().index())
             });
             if !current.is_empty()
                 && (!contiguous
@@ -145,9 +145,17 @@ impl Rnvpc {
             usize::try_from(entry.nv_slot_range().end).map_err(|_| Error::new(Errno::EOVERFLOW))?;
         let current_ssd = entry.ssd_block_range();
         for (offset, (page, key, ssd_block)) in pages.iter().enumerate() {
+            let previous_slot = if offset == 0 {
+                nv_start.checked_sub(1)
+            } else {
+                Some(pages[offset - 1].0.index())
+            };
             if (key.fs_id, key.inode) != (entry.fs_id(), entry.inode())
                 || key.page_index != logical_start + offset as u64
                 || page.index() != nv_start + offset
+                || !previous_slot.is_some_and(|previous| {
+                    self.redirect_slots_can_share_entry(previous, page.index())
+                })
                 || (current_ssd.start == 0 && *ssd_block != 0)
                 || (current_ssd.start != 0 && *ssd_block != current_ssd.end + offset as u64)
             {
@@ -814,8 +822,10 @@ impl Rnvpc {
                 && prepared[range_end].1.inode == prepared[range_end - 1].1.inode
                 && prepared[range_end - 1].1.page_index.checked_add(1)
                     == Some(prepared[range_end].1.page_index)
-                && prepared[range_end - 1].0.index().checked_add(1)
-                    == Some(prepared[range_end].0.index())
+                && self.redirect_slots_can_share_entry(
+                    prepared[range_end - 1].0.index(),
+                    prepared[range_end].0.index(),
+                )
                 && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
                     || (prepared[range_end - 1].2 != 0
                         && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)))
@@ -1045,8 +1055,10 @@ impl Rnvpc {
                 && prepared[range_end].1.inode == prepared[range_end - 1].1.inode
                 && prepared[range_end - 1].1.page_index.checked_add(1)
                     == Some(prepared[range_end].1.page_index)
-                && prepared[range_end - 1].0.index().checked_add(1)
-                    == Some(prepared[range_end].0.index())
+                && self.redirect_slots_can_share_entry(
+                    prepared[range_end - 1].0.index(),
+                    prepared[range_end].0.index(),
+                )
                 && ((prepared[range_end - 1].2 == 0 && prepared[range_end].2 == 0)
                     || (prepared[range_end - 1].2 != 0
                         && prepared[range_end - 1].2.checked_add(1) == Some(prepared[range_end].2)))

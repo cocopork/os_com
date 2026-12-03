@@ -112,6 +112,12 @@ pub(super) type Iblock = u32;
 /// encodes a 48-bit physical block.
 pub(super) type Ext4Bid = u64;
 
+pub(super) struct RnvpceSsdMapping {
+    pub(super) logical_start: u64,
+    pub(super) ssd_start: Ext4Bid,
+    pub(super) page_count: u16,
+}
+
 /// Inode number.
 pub(super) type Ext4Ino = u32;
 
@@ -1911,7 +1917,7 @@ impl Inode {
         Ok(read_len)
     }
 
-    pub(super) fn materialize_rnvpce_ssd_page(
+    pub(super) fn install_rnvpce_ssd_page(
         &self,
         fs: &Ext4,
         logical_block: u64,
@@ -1940,23 +1946,31 @@ impl Inode {
         result
     }
 
-    pub(super) fn materialize_rnvpce_ssd_range(
+    pub(super) fn install_rnvpce_ssd_mappings(
         &self,
         fs: &Ext4,
-        logical_start: u64,
-        ssd_start: u64,
-        page_count: u16,
+        mappings: &[RnvpceSsdMapping],
     ) -> Result<()> {
-        let logical = Iblock::try_from(logical_start).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+        if mappings.is_empty() {
+            return Ok(());
+        }
         let mut inner = self.inner.write();
         let depth = inner.extent_manager()?.root_depth();
-        let op = fs.begin_op(fs.write_credits(depth))?;
-        inner.extent_manager()?.install_preallocated_written_range(
-            logical,
-            ssd_start,
-            u32::from(page_count),
-            op.get(),
-        )?;
+        let credits = fs
+            .write_credits(depth)
+            .checked_mul(mappings.len())
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+        let op = fs.begin_op(credits)?;
+        for mapping in mappings {
+            let logical = Iblock::try_from(mapping.logical_start)
+                .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            inner.extent_manager()?.install_preallocated_written_range(
+                logical,
+                mapping.ssd_start,
+                u32::from(mapping.page_count),
+                op.get(),
+            )?;
+        }
         inner.desc.mark_dirty();
         inner.write_back_inode_desc_forced(fs, self.ino, op.get())
     }

@@ -29,6 +29,7 @@ pub(crate) mod id;
 pub(crate) mod index;
 pub(crate) mod layout;
 pub(crate) mod metadata;
+pub(crate) mod metadata_wal;
 pub(crate) mod mode;
 pub(crate) mod native_metadata;
 pub(crate) mod native_write_transaction;

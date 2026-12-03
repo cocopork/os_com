@@ -57,10 +57,10 @@ SSD block号，因此同一棵树可以同时包含NVM驻留节点和仅存在�
 - completion重新短暂取得独占准入；generation未变化才解除驻留，发生并发更新则保留NVM最新副本；
 - 禁止shared到exclusive升级，禁止持有slot后反向取得块准入，禁止任何准入或slot锁跨设备I/O。
 
-共享块不能通过直接原地覆盖slot来获得并发性，因为掉电可能留下部分inode字段和失配checksum。实现保留一个
-不可变的4 KiB原生基线镜像，并为共享块中的活跃slot发布CoW after-image。after-image保存目标范围的原生
-EXT4字节，不引入第二套语义inode格式。读取和迁移在块独占准入内把属于当前基线的after-image覆盖到基线
-上；新整块基线发布后，旧基线的after-image即使尚未回收也不会再被应用。
+共享块中的前台更新不再以CoW after-image作为最终协议。非重叠slot仍通过各自的slot锁并行原地修改同一
+4 KiB原生镜像；不能由单次原子写完成的slot内部修改由2.6节的局部metadata undo record保护。掉电不会要求
+恢复代码解释部分更新的`RawInode`、extent entry或失配checksum：存在`Prepared` record时回滚该对象，
+没有对应record时该对象处于稳定状态。
 
 该协议只有固定的局部次序`block shared admission -> one slot`。后台只取得`block exclusive admission`，
 因而不要求所有文件系统操作建立全局slot编号，也不存在后台持有一个slot再等待另一个slot的锁环。
@@ -98,6 +98,40 @@ NativeMetadataBlockIndex
 block entry创建后保留到卸载。迁回SSD只清除residency和slot引用，不删除coordinator，从而避免并发
 路径因entry删除和重建获得不同的块协调器。整块替换和回收在block独占准入内遍历全部slot partition。
 
+### 2.6 Per-worker局部metadata undo WAL
+
+SSU只维护多个元数据对象之间的依赖顺序，例如“初始化目标块后发布指针”和“持久化bitmap分配后发布
+extent引用”。一个原生元数据对象内部无法由单次原子写完成的多字段修改，使用局部undo record实现故障
+原子性；不再为每次更新分配after-image、替换对象引用和回收旧对象。首次发布仍建立一个稳定的
+`NativeMetadataSlotRecord`作为NVM子对象容器，后续更新在该对象内原地修改差异字节。
+
+每个rTIO worker拥有一个固定大小的metadata WAL lane。lane只保存当前正在进行的操作，不保存迁移历史，
+也不为每个metadata slot预留记录。前台根据已有inode owner或原生块owner选择lane，通过原子槽位预留取得
+一条record；不增加WAL mutex，不改变`block shared admission -> one slot`的锁范围。记录至少包含目标原生
+块、slot/byte范围、image allocation generation、操作类型、被覆盖字段的旧值、record checksum、sequence
+和独立8字节状态字。
+
+```text
+acquire existing block shared admission and slot lock
+    -> reserve one owner-worker WAL record without a new lock
+    -> persist old fields and publish Prepared(sequence)
+    -> update native metadata and its native checksum in place
+    -> persist all modified cache lines
+    -> publish Committed(sequence)
+    -> retire/reuse the record
+    -> release the existing slot lock and block admission
+```
+
+恢复扫描全部持久WAL lane：无有效record时不处理目标；`Prepared`表示原地更新可能只完成一部分，按旧字段
+回滚并恢复原生checksum；`Committed`表示目标已经完整持久化，只清理record。record不得在目标持久化和
+`Committed`发布前消失，因此“没有对应WAL record”严格表示该元数据对象没有未完成的部分更新。已提交
+record可以短暂存在于等待复用状态，但不承担长期日志或checkpoint职责。
+
+WAL只保证单个元数据对象内部的原子更新，不建立跨lane分布式事务。inode、extent entry、bitmap word和
+group descriptor各自可以使用操作特定的固定长度undo payload；这些对象之间的依赖仍由SSU顺序保护。
+后台取得block独占准入前等待已有slot writer退出，因而形成的4 KiB快照不包含`Prepared`更新；后台不扫描
+WAL、不逐个取得slot锁，BIO和flush期间也不持有准入或slot锁。
+
 ## 3. 已完成且继续复用的实现
 
 截至2026-12-02，当前分支已经实现：
@@ -111,8 +145,10 @@ block entry创建后保留到卸载。迁回SSD只清除residency和slot引用�
 - metadata batch先提交BIO、统一等待并执行一次设备flush；
 - 外部extent节点按原生物理块号选择NVM镜像或SSD读取。
 
-这些实现应在029中复用，但当前命名和终态协议仍需收敛：`NativeMetadataLatestCopyRecord`应替换为
-生命周期受限的`NativeMetadataResidencyRecord`，`LatestOnSsd`与持久化`NvmWriteback`应删除。
+这些实现应在029中复用。2026-12-03已经用2.6节的局部undo record替换前台inode slot的重复
+after-image更新：首次发布的slot对象保持稳定，后续更新不再分配新对象或更换引用；恢复在重建
+native metadata索引前先处理`Prepared/Committed`。`NativeMetadataLatestCopyRecord`也已经替换为
+生命周期受限的`NativeMetadataResidencyRecord`，并删除`LatestOnSsd`与持久化`NvmWriteback`。
 
 ## 4. 不再单独实施的028工作
 
@@ -140,6 +176,10 @@ redirect按文件逻辑范围索引数据页；residency record按原生物理�
 - NVM image与对应原生EXT4块具有相同字节布局；
 - 原生物理块号在NVM/SSD混合位置遍历中保持不变；
 - 共享物理元数据块的非重叠slot并发更新不丢失，也不因整块伪共享而串行；
+- 只有正在执行非原子原地更新的对象占用metadata WAL record；稳定对象不维护WAL状态；
+- metadata WAL不增加锁，不扩大既有block admission和slot锁的保护对象；
+- `Prepared`恢复为完整旧对象，`Committed`保留完整新对象，任一故障点均不产生部分字段或失配checksum；
+- 跨对象依赖继续由SSU保护，不存在跨worker WAL事务；
 - 后台冻结不逐个获取slot锁，且等待中的后台写者不会被后来前台写者无限越过；
 - 旧generation completion不能解除新generation的驻留记录；
 - 未被驻留记录引用的image可在恢复时识别为孤儿；

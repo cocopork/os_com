@@ -2496,9 +2496,17 @@ fn try_extend_preceding_redirect(
         .iter()
         .enumerate()
         .any(|(offset, (page, key, ssd_block))| {
+            let previous_slot = if offset == 0 {
+                nv_start.checked_sub(1)
+            } else {
+                Some(pending[offset - 1].0.index())
+            };
             (key.fs_id, key.inode) != (entry.fs_id(), entry.inode())
                 || key.page_index != logical_start + offset as u64
                 || page.index() != nv_start + offset
+                || !previous_slot.is_some_and(|previous| {
+                    pool.redirect_slots_can_share_entry(previous, page.index())
+                })
                 || (ssd_range.start == 0 && *ssd_block != 0)
                 || (ssd_range.start != 0 && *ssd_block != ssd_range.end + offset as u64)
         })

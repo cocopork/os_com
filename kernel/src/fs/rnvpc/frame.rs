@@ -38,6 +38,9 @@ use super::{
         PersistentMetadataHeader, PersistentMetadataKind, PersistentMetadataRecord,
         PersistentObjectRef, ProtocolRecord, extent_entry_field_offset,
     },
+    metadata_wal::{
+        MetadataUndoBody, MetadataWal, MetadataWalFaultPoint, RecoveredMetadataUndo, inject_fault,
+    },
     native_metadata::{
         NativeMetadataBlockIndex, NativeMetadataImage, NativeMetadataKey,
         is_native_image_object_key, native_image_object_key,
@@ -444,6 +447,7 @@ pub(crate) struct Rnvpc {
     pending_extent_index: PendingExtentIndex,
     redirects: RedirectDirectory,
     pub(super) native_metadata: NativeMetadataBlockIndex,
+    pub(super) metadata_wal: MetadataWal,
     recovered_pcache: Mutex<Option<recover::RecoveredPcacheCatalog>>,
     objects: ObjectTable,
     // Diagnostic total only. Admission/freeing uses the slot-protected pins.
@@ -689,6 +693,10 @@ impl Rnvpc {
         (self.config.meta_reserve_pages() / 16).max(1)
     }
 
+    pub(crate) fn metadata_reserve_pages(&self) -> usize {
+        self.config.meta_reserve_pages()
+    }
+
     pub(crate) fn data_page_lease_epoch(&self) -> u64 {
         DATA_PAGE_LEASE_EPOCH.load(Ordering::Acquire)
     }
@@ -783,7 +791,7 @@ impl Rnvpc {
         let objects = ObjectTable::new(total_pages)?;
         let persist = PersistEngine::new(backend.clone(), total_pages)?;
         Ok(Self {
-            backend,
+            backend: backend.clone(),
             persist,
             config,
             objects,
@@ -793,6 +801,7 @@ impl Rnvpc {
             pending_extent_index: PendingExtentIndex::new(),
             redirects: RedirectDirectory::new()?,
             native_metadata: NativeMetadataBlockIndex::new(),
+            metadata_wal: MetadataWal::new(backend.clone(), total_pages),
             recovered_pcache: Mutex::new(None),
             allocation: AllocationState::new(config)?,
             state: SpinLock::new(PoolState {
@@ -1077,6 +1086,7 @@ impl Rnvpc {
         }
         pool.persist = persist;
         let pool = Arc::new(pool);
+        pool.recover_local_metadata_wal()?;
         pool.recover_native_metadata()?;
         recover::reconcile_profiled(&pool, profile.then_some(&mut recovery_profile))?;
         recovery_profile.total_ns = recovery_elapsed_ns(profile, total_start);
@@ -4190,6 +4200,31 @@ impl Rnvpc {
         self.update_latest_metadata_in_place_inner(frame, current, record, fault, None)
     }
 
+    /// Updates one native metadata object in place under a local undo record.
+    ///
+    /// The caller already owns the normal object mutation guard. The WAL adds
+    /// no lock and protects only the byte ranges changed inside this object.
+    pub(crate) fn update_native_metadata_with_undo<T>(
+        self: &Arc<Self>,
+        guard: &MetadataMutationGuard,
+        current: PersistentObjectRef,
+        key: NativeMetadataKey,
+        record: &T,
+        fault: Option<MetadataWalFaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: LatestCopyRecord,
+    {
+        record.validate_record()?;
+        let (_, object_key) = self.metadata_identity(current)?;
+        Self::validate_metadata_identity(object_key, record)?;
+        if object_key.fs_id != key.fs_id() || object_key.inode != key.native_block() {
+            return_errno_with_message!(Errno::ESTALE, "metadata WAL target identity changed");
+        }
+        let frame = self.validate_metadata_mutation_guard(guard, current, object_key)?;
+        self.update_native_metadata_with_undo_inner(frame, current, key, record, fault)
+    }
+
     /// Updates a protocol record while holding its exact-object mutation guard.
     pub(crate) fn update_protocol_record_with_guard<T>(
         self: &Arc<Self>,
@@ -4646,6 +4681,126 @@ impl Rnvpc {
             LATENCY_STATS.leaf_update_notify.record_since(started);
         }
         result.map(|_| current)
+    }
+
+    fn update_native_metadata_with_undo_inner<T>(
+        self: &Arc<Self>,
+        frame: NvFrameId,
+        current: PersistentObjectRef,
+        key: NativeMetadataKey,
+        record: &T,
+        fault: Option<MetadataWalFaultPoint>,
+    ) -> Result<PersistentObjectRef>
+    where
+        T: PersistentMetadataRecord,
+    {
+        if size_of::<T>() > PAGE_SIZE {
+            return_errno_with_message!(Errno::E2BIG, "persistent metadata record exceeds one NVBH");
+        }
+        self.begin_exclusive_metadata_update(frame, current.allocation_seq())?;
+        let mut old_page = [0u8; PAGE_SIZE];
+        let mut new_page = [0u8; PAGE_SIZE];
+        let mut committed_generation = None;
+        let result = (|| {
+            self.backend.read_page(self.page_id(frame), &mut old_page)?;
+            let old_record = T::ref_from_bytes(&old_page[..size_of::<T>()])
+                .map_err(|_| Error::new(Errno::EUCLEAN))?;
+            old_record.validate_record()?;
+            if record.metadata_header().generation() <= old_record.metadata_header().generation() {
+                return_errno_with_message!(Errno::ESTALE, "metadata generation did not advance");
+            }
+            new_page[..size_of::<T>()].copy_from_slice(record.as_bytes());
+            let mut undo = self.metadata_wal.prepare(
+                key,
+                current,
+                &old_page[..size_of::<T>()],
+                &new_page[..size_of::<T>()],
+                fault,
+            )?;
+            let update_result = (|| {
+                for (index, (offset, old_bytes)) in undo.fragments().enumerate() {
+                    let end = offset + old_bytes.len();
+                    self.backend.write_page_range(
+                        self.page_id(frame),
+                        offset,
+                        &new_page[offset..end],
+                    )?;
+                    self.backend
+                        .persist(frame.index() * PAGE_SIZE + offset, old_bytes.len())?;
+                    inject_fault(fault, MetadataWalFaultPoint::AfterTargetFragment(index))?;
+                }
+                self.backend.fence()?;
+                inject_fault(fault, MetadataWalFaultPoint::AfterTargetPersist)?;
+                undo.commit(fault)
+            })();
+            if update_result.is_err() && !undo.is_committed() && fault.is_none() {
+                undo.rollback(|body| self.restore_metadata_undo(frame, body))?;
+            }
+            if undo.is_committed() {
+                committed_generation = Some(record.metadata_header().generation());
+            }
+            update_result
+        })();
+
+        let mut state = self.objects.lock(frame.index());
+        state.records[frame.index()].pins -= 1;
+        state.records[frame.index()].persisting = false;
+        if let Some(generation) = committed_generation {
+            state.records[frame.index()].version = generation;
+        }
+        self.account_unpin();
+        drop(state);
+        note_metadata_pin_change();
+        result.map(|_| current)
+    }
+
+    fn restore_metadata_undo(&self, frame: NvFrameId, body: &MetadataUndoBody) -> Result<()> {
+        for (offset, old_bytes) in body.fragments() {
+            self.backend
+                .write_page_range(self.page_id(frame), offset, old_bytes)?;
+            self.backend
+                .persist(frame.index() * PAGE_SIZE + offset, old_bytes.len())?;
+        }
+        self.backend.fence()
+    }
+
+    pub(super) fn recover_local_metadata_wal(self: &Arc<Self>) -> Result<()> {
+        for (record_offset, recovered) in self.metadata_wal.recover_records()? {
+            if let RecoveredMetadataUndo::Prepared(body) = recovered {
+                let target = body.target();
+                let (frame, object_key) = self
+                    .metadata_identity(target)
+                    .map_err(|_| Error::new(Errno::EUCLEAN))?;
+                if object_key.fs_id != body.key().fs_id()
+                    || object_key.inode != body.key().native_block()
+                    || self.persistent_metadata_kind(target)?
+                        != PersistentMetadataKind::NativeMetadataSlot
+                {
+                    return_errno_with_message!(Errno::EUCLEAN, "metadata WAL target changed");
+                }
+                self.begin_exclusive_metadata_update(frame, target.allocation_seq())?;
+                let restored = self.restore_metadata_undo(frame, &body);
+                let mut state = self.objects.lock(frame.index());
+                state.records[frame.index()].pins -= 1;
+                state.records[frame.index()].persisting = false;
+                self.account_unpin();
+                drop(state);
+                note_metadata_pin_change();
+                restored?;
+            }
+            self.metadata_wal.clear_recovered(record_offset)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(ktest)]
+    pub(crate) fn metadata_wal_active_records_for_test(&self) -> usize {
+        self.metadata_wal.active_records()
+    }
+
+    #[cfg(ktest)]
+    pub(crate) const fn metadata_wal_lane_count_for_test(&self) -> usize {
+        super::layout::METADATA_WAL_LANE_COUNT
     }
 
     pub(crate) fn read_metadata_by_ref<T>(

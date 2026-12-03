@@ -116,6 +116,14 @@ fn rnvpce_redirect_mapping_state() {
 }
 
 #[ktest]
+fn redirect_entry_merge_stops_at_allocation_domain_boundary() {
+    let pool = test_pool(2_048, 1, 2_047, None);
+
+    assert!(pool.redirect_slots_can_share_entry(1_022, 1_023));
+    assert!(!pool.redirect_slots_can_share_entry(1_023, 1_024));
+}
+
+#[ktest]
 fn rnvpce_foreground_delayed_allocation() {
     const FS_ID: u64 = 0xd311_a111;
     let records = [NvRedirectExtentRecord::new(
