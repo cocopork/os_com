@@ -2515,7 +2515,7 @@ fn try_extend_preceding_redirect(
     }
     match pool.extend_redirect_entry(&entry, pending, None) {
         Ok(()) => Ok(true),
-        Err(error) if error.error() == Errno::EBUSY => Ok(false),
+        Err(error) if matches!(error.error(), Errno::EAGAIN | Errno::EBUSY) => Ok(false),
         Err(error) => Err(error),
     }
 }

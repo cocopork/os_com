@@ -159,7 +159,10 @@ impl Rnvpc {
                 || (current_ssd.start == 0 && *ssd_block != 0)
                 || (current_ssd.start != 0 && *ssd_block != current_ssd.end + offset as u64)
             {
-                return_errno_with_message!(Errno::EINVAL, "redirect extension is not contiguous");
+                return_errno_with_message!(
+                    Errno::EAGAIN,
+                    "redirect entry changed before extension"
+                );
             }
         }
         let extension = self.begin_nv_entry_extension(entry, expected_pages, committed_pages)?;

@@ -77,6 +77,10 @@ fn should_run_background_migration(
 fn is_retryable_migration_round_error(errno: Errno) -> bool {
     matches!(errno, Errno::EAGAIN | Errno::EBUSY)
 }
+
+fn is_stale_allocation_writeback_candidate(errno: Errno) -> bool {
+    matches!(errno, Errno::EBUSY | Errno::ENOENT | Errno::ESTALE)
+}
 const MAX_RTIO_WORKERS: usize = 16;
 const DEFAULT_RTIO_WORKERS: usize = 8;
 
@@ -585,7 +589,7 @@ impl Ext4 {
         let _allocation_export = self.nv_migration_lock.lock();
         match self.writeback_rnvpce_allocation_group(victim.0, victim.1) {
             Ok(()) => {}
-            Err(error) if matches!(error.error(), Errno::ESTALE | Errno::EBUSY) => {}
+            Err(error) if is_stale_allocation_writeback_candidate(error.error()) => {}
             Err(error) => return Err(error),
         }
         Ok(true)
@@ -2519,5 +2523,13 @@ pub(super) mod tests {
     #[ktest]
     fn rnvpce_busy_group_contention_is_retryable() {
         assert!(is_retryable_migration_round_error(Errno::EBUSY));
+    }
+
+    #[ktest]
+    fn rnvpce_missing_allocation_writeback_candidate_is_stale() {
+        for errno in [Errno::EBUSY, Errno::ENOENT, Errno::ESTALE] {
+            assert!(is_stale_allocation_writeback_candidate(errno));
+        }
+        assert!(!is_stale_allocation_writeback_candidate(Errno::EIO));
     }
 }

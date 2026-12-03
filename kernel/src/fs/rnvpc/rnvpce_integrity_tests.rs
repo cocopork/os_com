@@ -4836,6 +4836,32 @@ fn rnvpce_adjacent_overwrite_syscalls_extend_one_redirect_entry() {
 }
 
 #[ktest]
+fn rnvpce_stale_redirect_extension_is_retryable() {
+    const FS_ID: u64 = 0x9929;
+    const INODE: u64 = 39;
+    let pool = test_pool(32, 8, 24, None);
+    let first = staged_redirect_page(&pool, 0x61);
+    let entry = pool
+        .publish_redirect_entries(&[(first, PageKey::new(FS_ID, INODE, 0), 73_000)], 1, None)
+        .unwrap()
+        .remove(0);
+    let stale_tail = staged_redirect_page(&pool, 0x62);
+
+    let error = pool
+        .extend_redirect_entry(
+            &entry,
+            &[(stale_tail, PageKey::new(FS_ID, INODE, 2), 73_002)],
+            None,
+        )
+        .unwrap_err();
+
+    assert_eq!(error.error(), Errno::EAGAIN);
+    assert!(!pool.redirect_publication_uncertain());
+    pool.free_native_data_range(stale_tail.index()..stale_tail.index() + 1)
+        .unwrap();
+}
+
+#[ktest]
 fn rnvpce_failed_inode_publication_keeps_redirect_invisible() {
     const FS_ID: u64 = 0x9927;
     const INODE: u64 = 37;
