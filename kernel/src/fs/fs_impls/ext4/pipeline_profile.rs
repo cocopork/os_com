@@ -206,6 +206,10 @@ pub(crate) static NV_CANDIDATE_SELECT: Metric = Metric::new();
 pub(crate) static NV_TARGET_PREPARE: Metric = Metric::new();
 pub(crate) static NV_DATA_SUBMIT: Metric = Metric::new();
 pub(crate) static NV_METADATA_SUBMIT: Metric = Metric::new();
+pub(crate) static NV_METADATA_BATCH_BUILD: Metric = Metric::new();
+pub(crate) static NV_METADATA_ALLOCATION_PUBLISH: Metric = Metric::new();
+pub(crate) static NV_METADATA_EXTENT_INSTALL: Metric = Metric::new();
+pub(crate) static NV_METADATA_REDIRECT_COMMIT: Metric = Metric::new();
 pub(crate) static NV_MAPPING_FREE_PAGES: Metric = Metric::new();
 pub(crate) static NV_ADMISSION_CREDITS: Metric = Metric::new();
 pub(crate) static NV_MIGRATION_PHYSICAL_RUNS: Metric = Metric::new();
@@ -255,6 +259,14 @@ struct RtioMultiWorkerMetrics {
     submitted_pages: AtomicU64,
     submitted_bios: AtomicU64,
     max_in_flight_pages: AtomicU64,
+    current_in_flight_bios: AtomicU64,
+    max_in_flight_bios: AtomicU64,
+    in_flight_bios_sample_total: AtomicU64,
+    in_flight_bios_samples: AtomicU64,
+    completed_pages: AtomicU64,
+    page_migration_latency_ns: AtomicU64,
+    first_submission_ns: AtomicU64,
+    last_completion_ns: AtomicU64,
     candidate_rounds: AtomicU64,
     candidate_pages: AtomicU64,
     candidate_queued_pages_sampled: AtomicU64,
@@ -277,6 +289,14 @@ impl RtioMultiWorkerMetrics {
             submitted_pages: AtomicU64::new(0),
             submitted_bios: AtomicU64::new(0),
             max_in_flight_pages: AtomicU64::new(0),
+            current_in_flight_bios: AtomicU64::new(0),
+            max_in_flight_bios: AtomicU64::new(0),
+            in_flight_bios_sample_total: AtomicU64::new(0),
+            in_flight_bios_samples: AtomicU64::new(0),
+            completed_pages: AtomicU64::new(0),
+            page_migration_latency_ns: AtomicU64::new(0),
+            first_submission_ns: AtomicU64::new(0),
+            last_completion_ns: AtomicU64::new(0),
             candidate_rounds: AtomicU64::new(0),
             candidate_pages: AtomicU64::new(0),
             candidate_queued_pages_sampled: AtomicU64::new(0),
@@ -302,6 +322,14 @@ pub(crate) struct RtioMultiWorkerSnapshot {
     pub(crate) submitted_pages: u64,
     pub(crate) submitted_bios: u64,
     pub(crate) max_in_flight_pages: u64,
+    pub(crate) current_in_flight_bios: u64,
+    pub(crate) max_in_flight_bios: u64,
+    pub(crate) in_flight_bios_sample_total: u64,
+    pub(crate) in_flight_bios_samples: u64,
+    pub(crate) completed_pages: u64,
+    pub(crate) page_migration_latency_ns: u64,
+    pub(crate) first_submission_ns: u64,
+    pub(crate) last_completion_ns: u64,
     pub(crate) candidate_rounds: u64,
     pub(crate) candidate_pages: u64,
     pub(crate) candidate_queued_pages_sampled: u64,
@@ -364,6 +392,66 @@ pub(crate) fn record_rtio_submission(pages: usize, bios: usize, in_flight_pages:
     RTIO_MULTI_WORKER
         .max_in_flight_pages
         .fetch_max(in_flight_pages as u64, Ordering::Relaxed);
+    let now = now();
+    let _ = RTIO_MULTI_WORKER.first_submission_ns.compare_exchange(
+        0,
+        now,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn record_rtio_bio_submission() {
+    if !rtio_metrics_enabled() {
+        return;
+    }
+    let current = RTIO_MULTI_WORKER
+        .current_in_flight_bios
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+    RTIO_MULTI_WORKER
+        .max_in_flight_bios
+        .fetch_max(current, Ordering::Relaxed);
+    RTIO_MULTI_WORKER
+        .in_flight_bios_sample_total
+        .fetch_add(current, Ordering::Relaxed);
+    RTIO_MULTI_WORKER
+        .in_flight_bios_samples
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn record_rtio_bio_completion() {
+    if !rtio_metrics_enabled() {
+        return;
+    }
+    let current = RTIO_MULTI_WORKER
+        .current_in_flight_bios
+        .fetch_sub(1, Ordering::Relaxed)
+        .saturating_sub(1);
+    RTIO_MULTI_WORKER
+        .in_flight_bios_sample_total
+        .fetch_add(current, Ordering::Relaxed);
+    RTIO_MULTI_WORKER
+        .in_flight_bios_samples
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn record_rtio_batch_completion(pages: usize, created_at_ns: u64, completed_at_ns: u64) {
+    if !rtio_metrics_enabled() {
+        return;
+    }
+    RTIO_MULTI_WORKER
+        .completed_pages
+        .fetch_add(pages as u64, Ordering::Relaxed);
+    RTIO_MULTI_WORKER.page_migration_latency_ns.fetch_add(
+        completed_at_ns
+            .saturating_sub(created_at_ns)
+            .saturating_mul(pages as u64),
+        Ordering::Relaxed,
+    );
+    RTIO_MULTI_WORKER
+        .last_completion_ns
+        .store(completed_at_ns, Ordering::Relaxed);
 }
 
 pub(crate) fn record_rtio_candidate_round(
@@ -434,6 +522,24 @@ pub(crate) fn rtio_multi_worker_snapshot() -> RtioMultiWorkerSnapshot {
         max_in_flight_pages: RTIO_MULTI_WORKER
             .max_in_flight_pages
             .load(Ordering::Relaxed),
+        current_in_flight_bios: RTIO_MULTI_WORKER
+            .current_in_flight_bios
+            .load(Ordering::Relaxed),
+        max_in_flight_bios: RTIO_MULTI_WORKER.max_in_flight_bios.load(Ordering::Relaxed),
+        in_flight_bios_sample_total: RTIO_MULTI_WORKER
+            .in_flight_bios_sample_total
+            .load(Ordering::Relaxed),
+        in_flight_bios_samples: RTIO_MULTI_WORKER
+            .in_flight_bios_samples
+            .load(Ordering::Relaxed),
+        completed_pages: RTIO_MULTI_WORKER.completed_pages.load(Ordering::Relaxed),
+        page_migration_latency_ns: RTIO_MULTI_WORKER
+            .page_migration_latency_ns
+            .load(Ordering::Relaxed),
+        first_submission_ns: RTIO_MULTI_WORKER
+            .first_submission_ns
+            .load(Ordering::Relaxed),
+        last_completion_ns: RTIO_MULTI_WORKER.last_completion_ns.load(Ordering::Relaxed),
         candidate_rounds: RTIO_MULTI_WORKER.candidate_rounds.load(Ordering::Relaxed),
         candidate_pages: RTIO_MULTI_WORKER.candidate_pages.load(Ordering::Relaxed),
         candidate_queued_pages_sampled: RTIO_MULTI_WORKER
@@ -467,6 +573,14 @@ fn reset_rtio_multi_worker_for_test() {
         &RTIO_MULTI_WORKER.submitted_pages,
         &RTIO_MULTI_WORKER.submitted_bios,
         &RTIO_MULTI_WORKER.max_in_flight_pages,
+        &RTIO_MULTI_WORKER.current_in_flight_bios,
+        &RTIO_MULTI_WORKER.max_in_flight_bios,
+        &RTIO_MULTI_WORKER.in_flight_bios_sample_total,
+        &RTIO_MULTI_WORKER.in_flight_bios_samples,
+        &RTIO_MULTI_WORKER.completed_pages,
+        &RTIO_MULTI_WORKER.page_migration_latency_ns,
+        &RTIO_MULTI_WORKER.first_submission_ns,
+        &RTIO_MULTI_WORKER.last_completion_ns,
         &RTIO_MULTI_WORKER.candidate_rounds,
         &RTIO_MULTI_WORKER.candidate_pages,
         &RTIO_MULTI_WORKER.candidate_queued_pages_sampled,
@@ -836,6 +950,13 @@ pub(super) fn dump_snapshot(
         ("nv_target_prepare", &NV_TARGET_PREPARE),
         ("nv_data_submit", &NV_DATA_SUBMIT),
         ("nv_metadata_submit", &NV_METADATA_SUBMIT),
+        ("nv_metadata_batch_build", &NV_METADATA_BATCH_BUILD),
+        (
+            "nv_metadata_allocation_publish",
+            &NV_METADATA_ALLOCATION_PUBLISH,
+        ),
+        ("nv_metadata_extent_install", &NV_METADATA_EXTENT_INSTALL),
+        ("nv_metadata_redirect_commit", &NV_METADATA_REDIRECT_COMMIT),
         ("nv_mapping_free_pages", &NV_MAPPING_FREE_PAGES),
         ("nv_admission_credits", &NV_ADMISSION_CREDITS),
         ("nv_migration_physical_runs", &NV_MIGRATION_PHYSICAL_RUNS),
@@ -895,7 +1016,7 @@ pub(super) fn dump_snapshot(
     }
     let rtio = rtio_multi_worker_snapshot();
     ostd::error!(
-        "[PIPELINE] name=rtio_multi_worker configured={} active={} peak={} epochs={} epoch_batches={} epoch_pages={} device_flushes={} submitted_pages={} submitted_bios={} max_in_flight_pages={} candidate_rounds={} candidate_pages={} candidate_queued_pages_sampled={} candidate_in_flight_pages_sampled={} candidate_completion_pages_sampled={} candidate_reclaim_pages_sampled={} candidate_pressure_rounds={}",
+        "[PIPELINE] name=rtio_multi_worker configured={} active={} peak={} epochs={} epoch_batches={} epoch_pages={} device_flushes={} submitted_pages={} submitted_bios={} max_in_flight_pages={} current_in_flight_bios={} max_in_flight_bios={} in_flight_bios_sample_total={} in_flight_bios_samples={} completed_pages={} page_migration_latency_ns={} first_submission_ns={} last_completion_ns={} candidate_rounds={} candidate_pages={} candidate_queued_pages_sampled={} candidate_in_flight_pages_sampled={} candidate_completion_pages_sampled={} candidate_reclaim_pages_sampled={} candidate_pressure_rounds={}",
         rtio.configured_workers,
         rtio.active_workers,
         rtio.peak_workers,
@@ -906,6 +1027,14 @@ pub(super) fn dump_snapshot(
         rtio.submitted_pages,
         rtio.submitted_bios,
         rtio.max_in_flight_pages,
+        rtio.current_in_flight_bios,
+        rtio.max_in_flight_bios,
+        rtio.in_flight_bios_sample_total,
+        rtio.in_flight_bios_samples,
+        rtio.completed_pages,
+        rtio.page_migration_latency_ns,
+        rtio.first_submission_ns,
+        rtio.last_completion_ns,
         rtio.candidate_rounds,
         rtio.candidate_pages,
         rtio.candidate_queued_pages_sampled,

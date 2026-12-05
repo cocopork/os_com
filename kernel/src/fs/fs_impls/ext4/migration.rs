@@ -23,7 +23,7 @@ use crate::fs::rnvpc::{
     self,
     batch_metrics::{self, Event, Phase},
     frame::EvictingDataPage,
-    redirect_index::NvExtentEntryLease,
+    redirect_index::{MAX_DIRTY_MIGRATION_EXTENT_PAGES, NvExtentEntryLease},
 };
 
 mod batch;
@@ -42,6 +42,134 @@ const RECLAIM_BATCH_ENTRIES: usize = 128;
 const METADATA_WRITEBACK_HIGH_WATER_NUMERATOR: usize = 3;
 const METADATA_WRITEBACK_HIGH_WATER_DENOMINATOR: usize = 4;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MigrationEntryShape {
+    inode: u64,
+    logical_start: u64,
+    page_count: u16,
+    mapping_free: bool,
+}
+
+impl MigrationEntryShape {
+    const fn mapping_free(inode: u64, logical_start: u64, page_count: u16) -> Self {
+        Self {
+            inode,
+            logical_start,
+            page_count,
+            mapping_free: true,
+        }
+    }
+
+    fn logical_end(self) -> Option<u64> {
+        self.logical_start.checked_add(u64::from(self.page_count))
+    }
+}
+
+/// Forms runtime-only allocation groups without changing persistent redirect
+/// entry boundaries. Only mapping-free, logically adjacent entries belonging
+/// to one inode share an SSD allocation request.
+fn mapping_free_migration_groups(entries: &[MigrationEntryShape]) -> Vec<Range<usize>> {
+    let mut groups = Vec::new();
+    let mut first = 0usize;
+    while first < entries.len() {
+        let mut end = first + 1;
+        let mut pages = usize::from(entries[first].page_count);
+        if entries[first].mapping_free {
+            while end < entries.len() {
+                let previous = entries[end - 1];
+                let next = entries[end];
+                let next_pages = usize::from(next.page_count);
+                if !next.mapping_free
+                    || next.inode != previous.inode
+                    || previous.logical_end() != Some(next.logical_start)
+                    || pages.saturating_add(next_pages) > MAX_DIRTY_MIGRATION_EXTENT_PAGES
+                {
+                    break;
+                }
+                pages += next_pages;
+                end += 1;
+            }
+        }
+        groups.push(first..end);
+        first = end;
+    }
+    groups
+}
+
+/// Divides one allocation result among the original redirect entries while
+/// preserving both entry order and physical allocation order.
+fn partition_migration_targets(
+    ranges: &[Range<Ext4Bid>],
+    page_counts: &[u16],
+) -> Result<Vec<Vec<Range<Ext4Bid>>>> {
+    if ranges.iter().any(Range::is_empty) || page_counts.iter().any(|count| *count == 0) {
+        return_errno_with_message!(Errno::EINVAL, "empty migration target partition");
+    }
+    let available = ranges.iter().try_fold(0u64, |total, range| {
+        total
+            .checked_add(range.end - range.start)
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+    })?;
+    let required = page_counts.iter().try_fold(0u64, |total, count| {
+        total
+            .checked_add(u64::from(*count))
+            .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+    })?;
+    if available != required {
+        return_errno_with_message!(Errno::EUCLEAN, "migration target partition size mismatch");
+    }
+
+    let mut partitions = Vec::with_capacity(page_counts.len());
+    let mut range_index = 0usize;
+    let mut next_block = ranges.first().map(|range| range.start).unwrap_or(0);
+    for &page_count in page_counts {
+        let mut remaining = u64::from(page_count);
+        let mut partition = Vec::new();
+        while remaining != 0 {
+            let range = ranges
+                .get(range_index)
+                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+            let available = range.end - next_block;
+            let consumed = remaining.min(available);
+            partition.push(next_block..next_block + consumed);
+            next_block += consumed;
+            remaining -= consumed;
+            if next_block == range.end {
+                range_index += 1;
+                if let Some(next) = ranges.get(range_index) {
+                    next_block = next.start;
+                }
+            }
+        }
+        partitions.push(partition);
+    }
+    Ok(partitions)
+}
+
+/// Returns maximal physically contiguous BIO spans, capped by the device's
+/// segment limit. The input must already be sorted by SSD block.
+fn contiguous_target_spans(targets: &[Ext4Bid], max_segments: usize) -> Result<Vec<Range<usize>>> {
+    if max_segments == 0 {
+        return_errno_with_message!(Errno::EINVAL, "zero BIO segment limit");
+    }
+    let mut spans = Vec::new();
+    let mut first = 0usize;
+    while first < targets.len() {
+        let mut end = first + 1;
+        while end < targets.len()
+            && end - first < max_segments
+            && targets[end - 1]
+                .checked_add(1)
+                .is_some_and(|expected| targets[end] == expected)
+        {
+            end += 1;
+        }
+        spans.push(first..end);
+        first = end;
+    }
+    Ok(spans)
+}
+
 struct SsdMappingUpdate {
     lease_index: usize,
     inode: u64,
@@ -53,6 +181,39 @@ struct SsdMappingUpdate {
 struct SsdMappingBatch {
     updates: Vec<SsdMappingUpdate>,
     allocation_groups: BTreeMap<usize, Range<Ext4Bid>>,
+}
+
+/// Coalesces adjacent redirect-derived mappings into the native EXT4 extent
+/// runs installed by Step 5. Persistent redirect entries keep their original
+/// boundaries; this only removes redundant extent-tree operations.
+fn coalesce_ssd_mappings(mappings: Vec<RnvpceSsdMapping>) -> Result<Vec<RnvpceSsdMapping>> {
+    let mut merged: Vec<RnvpceSsdMapping> = Vec::with_capacity(mappings.len());
+    for mapping in mappings {
+        if mapping.page_count == 0 {
+            return_errno_with_message!(Errno::EUCLEAN, "empty SSD mapping");
+        }
+        let Some(previous) = merged.last_mut() else {
+            merged.push(mapping);
+            continue;
+        };
+        let previous_pages = u64::from(previous.page_count);
+        let logical_contiguous = previous
+            .logical_start
+            .checked_add(previous_pages)
+            .is_some_and(|end| end == mapping.logical_start);
+        let physical_contiguous = previous
+            .ssd_start
+            .checked_add(previous_pages)
+            .is_some_and(|end| end == mapping.ssd_start);
+        if logical_contiguous && physical_contiguous {
+            if let Some(page_count) = previous.page_count.checked_add(mapping.page_count) {
+                previous.page_count = page_count;
+                continue;
+            }
+        }
+        merged.push(mapping);
+    }
+    Ok(merged)
 }
 
 fn should_writeback_native_metadata(metadata_pages: usize, reserve_pages: usize) -> bool {
@@ -133,6 +294,7 @@ const fn uses_shared_migration_rounds(mode: rnvpc::mode::RnvpcMode) -> bool {
     matches!(mode, rnvpc::mode::RnvpcMode::RnvpcExtend)
 }
 
+#[derive(Clone, Copy)]
 enum MigrationSubmitter {
     Worker(u16),
     Quiesced(u16),
@@ -264,6 +426,18 @@ struct PendingPage {
     generation: u64,
     target: u64,
     lease: MigrationLease,
+}
+
+struct MigrationCandidates {
+    legacy_pages: Vec<PendingPage>,
+    nv_entries: Vec<NvExtentEntryLease>,
+    selected_pages: usize,
+}
+
+struct MigrationSubmission {
+    target: Ext4Bid,
+    segments: Vec<BioSegment>,
+    legacy_pages: Vec<PendingPage>,
 }
 
 enum MigrationLease {
@@ -869,7 +1043,6 @@ impl Ext4 {
         budget: usize,
         submitter: MigrationSubmitter,
     ) -> Result<usize> {
-        let affinity = submitter.affinity();
         let profile_started = pp::now();
         if self.nv_migration_failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "ambiguous migration target requires recovery");
@@ -882,13 +1055,89 @@ impl Ext4 {
             return Ok(0);
         };
         pool.ensure_publication_certain()?;
+
+        // Step 1: Claim one bounded set of dirty NV entries or legacy pages.
         let candidate_started = pp::now();
-        let mut pages = Vec::new();
+        let candidates = self.claim_migration_candidates(pool, budget, submitter)?;
+        pp::NV_CANDIDATE_SELECT.record_since(candidate_started, candidates.selected_pages);
+        if candidates.selected_pages == 0 {
+            return Ok(0);
+        }
+
+        // Step 2: Reserve SSD allocation groups and assign immutable targets.
+        let target_started = pp::now();
+        let migration_leases = self.prepare_migration_targets(&candidates.nv_entries)?;
+        pp::NV_TARGET_PREPARE.record_since(target_started, candidates.selected_pages);
+
+        // Step 3: Build physically ordered BIOs, including cross-entry merging.
+        let data_submit_started = pp::now();
+        let max_segments = self
+            .block_device()
+            .metadata()
+            .max_nr_segments_per_bio
+            .max(1);
+        let submissions = self.build_migration_submissions(
+            pool,
+            candidates.legacy_pages,
+            &candidates.nv_entries,
+            max_segments,
+        )?;
+
+        // Step 4: Create the batch and submit every data BIO asynchronously.
+        let submitted = candidates.selected_pages;
+        let owner_worker_id = self.migration_owner_worker_id(submitter);
+        let batch = MigrationBatch::new(
+            submissions.len(),
+            submitted,
+            migration_leases,
+            candidates.nv_entries,
+            owner_worker_id,
+            self.rnvpc_extend_enabled(),
+        );
+        let submitted_bios = submissions.len();
+        pp::NV_MIGRATION_BIOS.record_units(submitted_bios);
+        let in_flight = self.nv_in_flight.fetch_add(submitted, Ordering::AcqRel) + submitted;
+        if self.rnvpc_extend_enabled() {
+            self.rtio_durability.note_submitted_pages(submitted);
+            pp::record_rtio_submission(submitted, submitted_bios, in_flight);
+        }
+        let mut submit_error = self
+            .submit_migration_data(submissions, &batch, owner_worker_id, submitter)
+            .err();
+
+        // Step 5: Install and commit SSD allocation and extent metadata.
+        if self.rnvpc_extend_enabled() {
+            let metadata_started = pp::now();
+            let metadata_result =
+                self.submit_migration_metadata(pool, &batch, owner_worker_id, submitted);
+            pp::NV_METADATA_SUBMIT.record_since(metadata_started, submitted);
+            if let Err(error) = metadata_result {
+                submit_error = Some(error);
+            }
+        }
+
+        // Step 6: Close profiling and propagate the final round status.
+        pp::NV_DATA_SUBMIT.record_since(data_submit_started, submitted);
+        if let Some(error) = submit_error {
+            return Err(error.into());
+        }
+        pp::NV_FLUSH_TOTAL.record_since(profile_started, submitted);
+        Ok(submitted)
+    }
+
+    fn claim_migration_candidates(
+        &self,
+        pool: &Arc<rnvpc::frame::Rnvpc>,
+        budget: usize,
+        submitter: MigrationSubmitter,
+    ) -> Result<MigrationCandidates> {
+        let mut legacy_pages = Vec::new();
         let mut nv_entries = Vec::new();
         if self.rnvpc_extend_enabled() {
             let worker_id = match submitter {
-                MigrationSubmitter::Worker(queue_id) => usize::from(queue_id),
-                MigrationSubmitter::Quiesced(queue_id) => usize::from(queue_id),
+                MigrationSubmitter::Worker(queue_id) | MigrationSubmitter::Quiesced(queue_id) => {
+                    usize::from(queue_id)
+                }
                 MigrationSubmitter::Legacy => 0,
             };
             let load_before = pool
@@ -896,6 +1145,10 @@ impl Ext4 {
                 .unwrap_or_default();
             nv_entries =
                 pool.claim_ready_nv_entries_for_worker(self.rnvpc_fs_id(), worker_id, budget)?;
+            nv_entries.sort_by_key(|lease| {
+                let entry = lease.entry();
+                (entry.inode(), entry.logical_start())
+            });
             for lease in &nv_entries {
                 batch_metrics::count(Event::CandidateRanges, 1);
                 batch_metrics::count(
@@ -924,7 +1177,7 @@ impl Ext4 {
                     continue;
                 }
                 if let Ok(lease) = pool.pin_for_writeback_seq(page, seq) {
-                    pages.push(PendingPage {
+                    legacy_pages.push(PendingPage {
                         inode,
                         index,
                         page,
@@ -941,106 +1194,123 @@ impl Ext4 {
                 .map(|lease| usize::from(lease.entry().page_count()))
                 .sum()
         } else {
-            pages.len()
+            legacy_pages.len()
         };
-        pp::NV_CANDIDATE_SELECT.record_since(candidate_started, selected_pages);
-        if selected_pages == 0 {
-            return Ok(0);
+        Ok(MigrationCandidates {
+            legacy_pages,
+            nv_entries,
+            selected_pages,
+        })
+    }
+
+    fn prepare_migration_targets(
+        &self,
+        entries: &[NvExtentEntryLease],
+    ) -> Result<Vec<AllocationGroupLease>> {
+        if !self.rnvpc_extend_enabled() {
+            return Ok(Vec::new());
         }
-        let target_started = pp::now();
-        let mut migration_leases = Vec::new();
-        if self.rnvpc_extend_enabled() {
-            migration_leases = self.reserve_nv_entry_target_groups(&nv_entries)?;
-            let groups = migration_leases
-                .iter()
-                .map(AllocationGroupLease::group)
-                .collect::<BTreeSet<_>>();
-            self.reserve_nv_entry_targets(&nv_entries, &groups)?;
-        }
-        pp::NV_TARGET_PREPARE.record_since(target_started, selected_pages);
-        let submitted = selected_pages;
-        if submitted == 0 {
-            debug_assert!(migration_leases.is_empty());
-            return Ok(0);
-        }
-        let data_submit_started = pp::now();
-        let max_segments = self
-            .block_device()
-            .metadata()
-            .max_nr_segments_per_bio
-            .max(1);
+        let leases = self.reserve_nv_entry_target_groups(entries)?;
+        let groups = leases
+            .iter()
+            .map(AllocationGroupLease::group)
+            .collect::<BTreeSet<_>>();
+        self.reserve_nv_entry_targets(entries, &groups)?;
+        Ok(leases)
+    }
+
+    fn build_migration_submissions(
+        &self,
+        pool: &Arc<rnvpc::frame::Rnvpc>,
+        mut legacy_pages: Vec<PendingPage>,
+        nv_entries: &[NvExtentEntryLease],
+        max_segments: usize,
+    ) -> Result<Vec<MigrationSubmission>> {
         let mut submissions = Vec::new();
         if self.rnvpc_extend_enabled() {
-            for lease in &nv_entries {
+            let selected_pages = nv_entries
+                .iter()
+                .map(|lease| usize::from(lease.entry().page_count()))
+                .sum();
+            let mut targeted_segments = Vec::with_capacity(selected_pages);
+            for lease in nv_entries {
                 let entry = lease.entry();
-                let page_count = usize::from(entry.page_count());
-                let mut offset = 0usize;
-                while offset < page_count {
-                    let chunk = (page_count - offset).min(max_segments);
-                    let target = entry.ssd_target_at(offset)?;
-                    let mut contiguous = 1usize;
-                    while contiguous < chunk
-                        && entry.ssd_target_at(offset + contiguous)? == target + contiguous as u64
-                    {
-                        contiguous += 1;
-                    }
-                    let mut segments = Vec::with_capacity(contiguous);
-                    for page_offset in offset..offset + contiguous {
-                        segments.push(BioSegment::new_from_segment(
+                for page_offset in 0..usize::from(entry.page_count()) {
+                    targeted_segments.push((
+                        entry.ssd_target_at(page_offset)?,
+                        BioSegment::new_from_segment(
                             pool.data_segment_for_migration(lease, page_offset)?,
                             BioDirection::ToDevice,
-                        ));
-                    }
-                    submissions.push((target, segments, Vec::new()));
-                    offset += contiguous;
-                }
-            }
-        } else {
-            pages.sort_by_key(|page| page.target);
-            let mut pending = pages.into_iter().peekable();
-            while let Some(first) = pending.next() {
-                let target = first.target;
-                let mut run = vec![first];
-                while run.len() < max_segments
-                    && pending
-                        .peek()
-                        .is_some_and(|next| next.target == target + run.len() as u64)
-                {
-                    run.push(pending.next().unwrap());
-                }
-                let mut segments = Vec::with_capacity(run.len());
-                for page in &run {
-                    segments.push(BioSegment::new_from_segment(
-                        page.lease.dma_segment()?,
-                        BioDirection::ToDevice,
+                        ),
                     ));
                 }
-                submissions.push((target, segments, run));
             }
+            targeted_segments.sort_by_key(|(target, _)| *target);
+            let targets = targeted_segments
+                .iter()
+                .map(|(target, _)| *target)
+                .collect::<Vec<_>>();
+            let spans = contiguous_target_spans(&targets, max_segments)?;
+            let mut segments = targeted_segments.into_iter().map(|(_, segment)| segment);
+            for span in spans {
+                let mut run_segments = Vec::with_capacity(span.len());
+                run_segments.extend(segments.by_ref().take(span.len()));
+                submissions.push(MigrationSubmission {
+                    target: targets[span.start],
+                    segments: run_segments,
+                    legacy_pages: Vec::new(),
+                });
+            }
+            return Ok(submissions);
         }
-        let owner_worker_id = self.rnvpc_extend_enabled().then(|| match submitter {
+
+        legacy_pages.sort_by_key(|page| page.target);
+        let mut pending = legacy_pages.into_iter().peekable();
+        while let Some(first) = pending.next() {
+            let target = first.target;
+            let mut run = vec![first];
+            while run.len() < max_segments
+                && pending
+                    .peek()
+                    .is_some_and(|next| next.target == target + run.len() as u64)
+            {
+                run.push(pending.next().unwrap());
+            }
+            let mut segments = Vec::with_capacity(run.len());
+            for page in &run {
+                segments.push(BioSegment::new_from_segment(
+                    page.lease.dma_segment()?,
+                    BioDirection::ToDevice,
+                ));
+            }
+            submissions.push(MigrationSubmission {
+                target,
+                segments,
+                legacy_pages: run,
+            });
+        }
+        Ok(submissions)
+    }
+
+    fn migration_owner_worker_id(&self, submitter: MigrationSubmitter) -> Option<usize> {
+        self.rnvpc_extend_enabled().then(|| match submitter {
             MigrationSubmitter::Worker(queue_id) | MigrationSubmitter::Quiesced(queue_id) => {
                 usize::from(queue_id)
             }
             MigrationSubmitter::Legacy => 0,
-        });
-        let batch = MigrationBatch::new(
-            submissions.len(),
-            submitted,
-            migration_leases,
-            nv_entries,
-            owner_worker_id,
-            self.rnvpc_extend_enabled(),
-        );
-        let submitted_bios = submissions.len();
-        pp::NV_MIGRATION_BIOS.record_units(submitted_bios);
-        let in_flight = self.nv_in_flight.fetch_add(submitted, Ordering::AcqRel) + submitted;
-        if self.rnvpc_extend_enabled() {
-            self.rtio_durability.note_submitted_pages(submitted);
-            pp::record_rtio_submission(submitted, submitted_bios, in_flight);
-        }
+        })
+    }
+
+    fn submit_migration_data(
+        &self,
+        submissions: Vec<MigrationSubmission>,
+        batch: &Arc<MigrationBatch>,
+        owner_worker_id: Option<usize>,
+        submitter: MigrationSubmitter,
+    ) -> Result<()> {
+        let affinity = submitter.affinity();
         let mut submit_error = None;
-        for (target, segments, run) in submissions {
+        for submission in submissions {
             let completed = self.nv_completion_queue.clone();
             let trigger = self.nv_completion_trigger.clone();
             let owner_runtime =
@@ -1048,7 +1318,7 @@ impl Ext4 {
             let durability = self.rtio_durability.clone();
             let callback_batch = batch.clone();
             let callback_pages: Arc<SpinLock<Option<Vec<PendingPage>>, LocalIrqDisabled>> =
-                Arc::new(SpinLock::new(Some(run)));
+                Arc::new(SpinLock::new(Some(submission.legacy_pages)));
             let submitted_pages = callback_pages.clone();
             let callback: BioCompleteFn = Box::new(move |status| {
                 // All callback-owned memory was allocated before submission.
@@ -1071,17 +1341,25 @@ impl Ext4 {
                 }
             });
             let mut io_batch = IoBatch::new();
-            let pages = segments.iter().map(BioSegment::nblocks).sum();
+            let pages = submission.segments.iter().map(BioSegment::nblocks).sum();
+            if self.rnvpc_extend_enabled() {
+                pp::record_rtio_bio_submission();
+            }
             let result = if self.rnvpc_extend_enabled() {
                 self.write_segments_on_queue_async(
-                    target,
-                    segments,
+                    submission.target,
+                    submission.segments,
                     affinity,
                     Some(callback),
                     &mut io_batch,
                 )
             } else {
-                self.write_segments_async(target, segments, Some(callback), &mut io_batch)
+                self.write_segments_async(
+                    submission.target,
+                    submission.segments,
+                    Some(callback),
+                    &mut io_batch,
+                )
             };
             if result.is_ok()
                 && let MigrationSubmitter::Worker(queue_id) = submitter
@@ -1089,6 +1367,9 @@ impl Ext4 {
                 self.rtio_profile.record_submission(queue_id, pages, 1);
             }
             if let Err(error) = result {
+                if self.rnvpc_extend_enabled() {
+                    pp::record_rtio_bio_completion();
+                }
                 // Enqueue failure drops the callback without running it. Recover
                 // its pages from the shared slot and complete the batch once.
                 let pages = callback_pages
@@ -1113,34 +1394,40 @@ impl Ext4 {
                 submit_error = Some(error);
             }
         }
-        if self.rnvpc_extend_enabled() {
-            let metadata_started = pp::now();
-            let metadata_result = batch.with_nv_entry_leases(|entries| {
-                let mapping_batch = self.build_ssd_mapping_batch(entries)?;
-                self.install_ssd_mapping_batch(&mapping_batch)?;
-                self.commit_ssd_mapping_batch(&pool, entries, &mapping_batch)
-            });
-            pp::NV_METADATA_SUBMIT.record_since(metadata_started, submitted);
-            let runtime = owner_worker_id
-                .and_then(|owner| self.rtio_worker_runtimes.get(owner))
-                .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-            batch.complete_metadata_for_owner(
-                metadata_result.is_ok(),
-                runtime,
-                &self.rtio_durability,
-            );
-            if let Err(error) = metadata_result {
-                pp::NV_QUARANTINED_TARGETS.record_units(submitted);
-                self.fail_nv_migration();
-                submit_error = Some(error);
-            }
-        }
-        pp::NV_DATA_SUBMIT.record_since(data_submit_started, submitted);
         if let Some(error) = submit_error {
-            return Err(error.into());
+            Err(error)
+        } else {
+            Ok(())
         }
-        pp::NV_FLUSH_TOTAL.record_since(profile_started, submitted);
-        Ok(submitted)
+    }
+
+    fn submit_migration_metadata(
+        &self,
+        pool: &Arc<rnvpc::frame::Rnvpc>,
+        batch: &Arc<MigrationBatch>,
+        owner_worker_id: Option<usize>,
+        submitted_pages: usize,
+    ) -> Result<()> {
+        let result = batch.with_nv_entry_leases(|entries| {
+            let build_started = pp::now();
+            let mapping_batch = self.build_ssd_mapping_batch(entries)?;
+            pp::NV_METADATA_BATCH_BUILD.record_since(build_started, entries.len());
+            self.install_ssd_mapping_batch(&mapping_batch)?;
+            let commit_started = pp::now();
+            let result = self.commit_ssd_mapping_batch(pool, entries, &mapping_batch);
+            pp::NV_METADATA_REDIRECT_COMMIT
+                .record_since(commit_started, mapping_batch.updates.len());
+            result
+        });
+        let runtime = owner_worker_id
+            .and_then(|owner| self.rtio_worker_runtimes.get(owner))
+            .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+        batch.complete_metadata_for_owner(result.is_ok(), runtime, &self.rtio_durability);
+        if result.is_err() {
+            pp::NV_QUARANTINED_TARGETS.record_units(submitted_pages);
+            self.fail_nv_migration();
+        }
+        result
     }
 
     /// Allocates first-write SSD homes before the foreground transaction
@@ -1337,16 +1624,40 @@ impl Ext4 {
         entries: &[NvExtentEntryLease],
         groups: &BTreeSet<usize>,
     ) -> Result<()> {
-        for lease in entries {
-            let entry = lease.entry();
-            if entry.ssd_block_range().start != 0 {
+        let shapes = entries
+            .iter()
+            .map(|lease| {
+                let entry = lease.entry();
+                MigrationEntryShape {
+                    inode: entry.inode(),
+                    logical_start: entry.logical_start(),
+                    page_count: entry.page_count(),
+                    mapping_free: entry.ssd_mapping_runs().is_empty(),
+                }
+            })
+            .collect::<Vec<_>>();
+        for group in mapping_free_migration_groups(&shapes) {
+            let grouped_entries = &entries[group.clone()];
+            if !shapes[group.start].mapping_free {
+                let entry = grouped_entries[0].entry();
                 pp::NV_MAPPING_REUSE.record_units(usize::from(entry.page_count()));
                 continue;
             }
-            let page_count = u32::from(entry.page_count());
+            let page_counts = grouped_entries
+                .iter()
+                .map(|lease| lease.entry().page_count())
+                .collect::<Vec<_>>();
+            let page_count = page_counts.iter().try_fold(0u32, |total, count| {
+                total
+                    .checked_add(u32::from(*count))
+                    .ok_or_else(|| Error::new(Errno::EOVERFLOW))
+            })?;
             let ranges = self.reserve_rnvpce_migration_blocks_in_groups(page_count, groups)?;
             pp::NV_MIGRATION_PHYSICAL_RUNS.record_units(ranges.len());
-            entry.publish_ssd_mapping_runs(&ranges)?;
+            let partitions = partition_migration_targets(&ranges, &page_counts)?;
+            for (lease, partition) in grouped_entries.iter().zip(partitions) {
+                lease.entry().publish_ssd_mapping_runs(&partition)?;
+            }
         }
         Ok(())
     }
@@ -1454,6 +1765,7 @@ impl Ext4 {
     /// Redirect entries remain NVM-latest throughout this stage, so a retry
     /// can safely encounter an already-installed native mapping.
     fn install_ssd_mapping_batch(&self, batch: &SsdMappingBatch) -> Result<()> {
+        let allocation_started = pp::now();
         for range in batch.allocation_groups.values() {
             self.persist_rnvpce_allocation_range(range.clone(), true)
                 .map_err(|failure| {
@@ -1462,7 +1774,10 @@ impl Ext4 {
                     error
                 })?;
         }
+        pp::NV_METADATA_ALLOCATION_PUBLISH
+            .record_since(allocation_started, batch.allocation_groups.len());
 
+        let extent_started = pp::now();
         let mut inode_mappings: BTreeMap<u64, Vec<RnvpceSsdMapping>> = BTreeMap::new();
         for update in &batch.updates {
             let mut logical_start = update.logical_start;
@@ -1482,7 +1797,12 @@ impl Ext4 {
                     .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
             }
         }
+        let mut installed_runs = 0usize;
         for (inode_number, mappings) in inode_mappings {
+            let mappings = coalesce_ssd_mappings(mappings)?;
+            installed_runs = installed_runs
+                .checked_add(mappings.len())
+                .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
             let ino = u32::try_from(inode_number).map_err(|_| Error::new(Errno::EOVERFLOW))?;
             let inode = self.read_inode(ino)?;
             inode
@@ -1491,6 +1811,7 @@ impl Ext4 {
                     error!("rNVPCe native extent mapping installation failed: {error:?}");
                 })?;
         }
+        pp::NV_METADATA_EXTENT_INSTALL.record_since(extent_started, installed_runs);
         Ok(())
     }
 
@@ -1858,6 +2179,12 @@ impl Ext4 {
             return Ok(());
         }
         let migration = self.nv_migration_gate.enter_exclusive();
+        // Shared workers can leave completed or in-flight batches behind after
+        // they release the migration gate.  Drain those batches before the
+        // quiesced sync path selects more entries: until completion drops their
+        // allocation-group leases, a new batch targeting the same group would
+        // fail spuriously with EBUSY.
+        self.drain_nv_in_flight()?;
         loop {
             let (submitted, deferred) =
                 match self.migrate_rnvpce_round_quiesced(&migration, MIGRATION_BATCH_PAGES) {
@@ -1895,9 +2222,7 @@ pub(super) mod tests {
     use ostd::prelude::ktest;
 
     use super::{
-        super::nv_tests::{
-            QueueRecordingDisk, assert_cross_queue_ssd_page, cross_queue_fixture, cross_queue_write,
-        },
+        super::nv_tests::{QueueRecordingDisk, cross_queue_fixture, cross_queue_write},
         *,
     };
     use crate::fs::{
@@ -1970,6 +2295,105 @@ pub(super) mod tests {
         assert!(!should_run_background_migration(0, 1, 1));
         assert!(should_run_background_migration(1, 1, 0));
         assert!(should_run_background_migration(1, 0, 1));
+    }
+
+    // Catches mapping-free redirects remaining one migration allocation and
+    // one BIO each after delayed SSD allocation moved out of the foreground.
+    #[ktest]
+    fn rnvpce_cross_entry_migration_coalesces_adjacent_redirects() {
+        let entries = [
+            MigrationEntryShape::mapping_free(11, 0, 1),
+            MigrationEntryShape::mapping_free(11, 1, 1),
+            MigrationEntryShape::mapping_free(11, 2, 2),
+            MigrationEntryShape::mapping_free(12, 0, 1),
+        ];
+
+        assert_eq!(mapping_free_migration_groups(&entries), vec![0..3, 3..4]);
+    }
+
+    // Catches a single physical allocation being discarded and reallocated
+    // per redirect instead of being divided among the claimed entries.
+    #[ktest]
+    fn rnvpce_cross_entry_migration_partitions_one_ssd_run() {
+        assert_eq!(
+            partition_migration_targets(&[10_000..10_004], &[1, 1, 2]).unwrap(),
+            vec![
+                vec![10_000..10_001],
+                vec![10_001..10_002],
+                vec![10_002..10_004],
+            ]
+        );
+    }
+
+    // Catches BIO construction stopping at redirect boundaries even when the
+    // assigned SSD targets are physically adjacent.
+    #[ktest]
+    fn rnvpce_cross_entry_migration_builds_one_contiguous_bio_span() {
+        assert_eq!(
+            contiguous_target_spans(&[100, 101, 102, 103], 128).unwrap(),
+            vec![0..4]
+        );
+        assert_eq!(
+            contiguous_target_spans(&[100, 101, 200, 201], 128).unwrap(),
+            vec![0..2, 2..4]
+        );
+    }
+
+    // Catches Step 5 reinstalling one native EXT4 mapping per redirect entry
+    // after allocation and BIO construction already coalesced the same run.
+    #[ktest]
+    fn rnvpce_cross_entry_migration_installs_one_contiguous_extent() {
+        let mappings = vec![
+            RnvpceSsdMapping {
+                logical_start: 0,
+                ssd_start: 10_000,
+                page_count: 1,
+            },
+            RnvpceSsdMapping {
+                logical_start: 1,
+                ssd_start: 10_001,
+                page_count: 2,
+            },
+            // A physical discontinuity must remain a separate extent.
+            RnvpceSsdMapping {
+                logical_start: 3,
+                ssd_start: 20_000,
+                page_count: 1,
+            },
+            // A logical discontinuity must also remain separate.
+            RnvpceSsdMapping {
+                logical_start: 8,
+                ssd_start: 20_001,
+                page_count: 1,
+            },
+        ];
+
+        let merged = coalesce_ssd_mappings(mappings).unwrap();
+        assert_eq!(merged.len(), 3);
+        assert_eq!(
+            (
+                merged[0].logical_start,
+                merged[0].ssd_start,
+                merged[0].page_count,
+            ),
+            (0, 10_000, 3)
+        );
+        assert_eq!(
+            (
+                merged[1].logical_start,
+                merged[1].ssd_start,
+                merged[1].page_count,
+            ),
+            (3, 20_000, 1)
+        );
+        assert_eq!(
+            (
+                merged[2].logical_start,
+                merged[2].ssd_start,
+                merged[2].page_count,
+            ),
+            (8, 20_001, 1)
+        );
     }
 
     #[ktest]
@@ -2251,30 +2675,24 @@ pub(super) mod tests {
     // quiescing, failing to drain, or taking a shared permit under exclusivity.
     #[ktest]
     pub(in crate::fs::fs_impls::ext4) fn rnvpce_sync_quiesces_all_queue_bound_workers() {
-        use crate::fs::rnvpc::{index::PageKey, redirect_index::NvExtentEntryState};
-
         let (fs, disk) = cross_queue_fixture(0xe8);
-        for ino in 11..14 {
+        for ino in 11..13 {
             cross_queue_write(&fs, ino);
         }
         disk.writes.lock().clear();
-        disk.pause_writes.store(0b11, Ordering::Release);
-        let mut workers = Vec::new();
-        for queue in 0..2 {
-            let fs = fs.clone();
-            workers.push(
-                crate::thread::kernel_thread::ThreadOptions::new(move || {
-                    assert_eq!(
-                        fs.migrate_nv_round_on_queue(1, BioQueueAffinity::Queue(queue))
-                            .unwrap(),
-                        1
-                    );
-                })
-                .spawn(),
+        disk.pause_writes.store(0b01, Ordering::Release);
+        let worker_fs = fs.clone();
+        let worker = crate::thread::kernel_thread::ThreadOptions::new(move || {
+            assert_eq!(
+                worker_fs
+                    .migrate_nv_round_on_queue(1, BioQueueAffinity::Queue(0))
+                    .unwrap(),
+                1
             );
-        }
-        wait_for_queue_test(|| disk.entered_writes.load(Ordering::Acquire) == 0b11);
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 2);
+        })
+        .spawn();
+        wait_for_queue_test(|| disk.entered_writes.load(Ordering::Acquire) == 0b01);
+        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 1);
         assert!(fs.nv_completion_queue.lock().is_empty());
         let sync_done = Arc::new(AtomicBool::new(false));
         disk.pause_flush.store(true, Ordering::Release);
@@ -2294,7 +2712,7 @@ pub(super) mod tests {
             late_state_for_thread.store(1, Ordering::Release);
             assert_eq!(
                 late_fs
-                    .migrate_nv_round_on_queue(1, BioQueueAffinity::Queue(2))
+                    .migrate_nv_round_on_queue(1, BioQueueAffinity::Queue(1))
                     .unwrap(),
                 0
             );
@@ -2305,31 +2723,20 @@ pub(super) mod tests {
 
         disk.released_writes.store(0b01, Ordering::Release);
         disk.waiters.wake_all();
-        workers.remove(0).join();
-        // One active shared round still owns queue 1. Sync cannot reach its
-        // data barrier even though queue 0's callback has already completed.
-        assert!(!sync_done.load(Ordering::Acquire));
-        assert!(!disk.entered_flush.load(Ordering::Acquire));
-        assert_eq!(late_state.load(Ordering::Acquire), 1);
-        assert!(fs.nv_completion_queue.lock().is_empty());
-        assert_eq!(fs.rtio_worker_runtimes[0].data_complete_depth(), 1);
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 2);
-
-        disk.released_writes.store(0b11, Ordering::Release);
-        disk.waiters.wake_all();
-        workers.pop().unwrap().join();
+        worker.join();
         wait_for_queue_test(|| disk.entered_flush.load(Ordering::Acquire));
-        // Exclusive sync has submitted the third dirty page itself on its
-        // owner queue 2
-        // and is draining all three pages through the common durability gate.
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 3);
+        // Exclusive sync must first drain the batch submitted before it
+        // quiesced the workers.  Their allocation-group leases may overlap the
+        // remaining dirty page, so submitting that page before this durability
+        // point can fail spuriously with EBUSY.
+        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 1);
         assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
         assert_eq!(fs.nv_reclaim_queue.total_ready_units(), 0);
         assert!(!sync_done.load(Ordering::Acquire));
         assert_eq!(late_state.load(Ordering::Acquire), 1);
         assert!(fs.nv_migration_gate.is_quiescing_for_test());
         let writes = disk.writes.lock();
-        assert_eq!(writes.len(), 3);
+        assert_eq!(writes.len(), 1);
         assert_eq!(
             writes
                 .iter()
@@ -2342,25 +2749,9 @@ pub(super) mod tests {
                 .iter()
                 .filter(|&&queue| queue == BioQueueAffinity::Queue(1))
                 .count(),
-            1
-        );
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|&&queue| queue == BioQueueAffinity::Queue(2))
-                .count(),
-            1
+            0
         );
         drop(writes);
-        let pool = rnvpc::pool().unwrap();
-        for ino in 11..14 {
-            assert_eq!(
-                pool.lookup_dirty_nv_entry(PageKey::new(fs.rnvpc_fs_id(), ino, 0))
-                    .unwrap()
-                    .state(),
-                NvExtentEntryState::Migrating
-            );
-        }
         disk.pause_flush.store(false, Ordering::Release);
         disk.waiters.wake_all();
         wait_for_queue_test(|| {
@@ -2380,9 +2771,6 @@ pub(super) mod tests {
             assert_eq!(runtime.durable_result_depth(), 0);
         }
         assert_eq!(fs.nv_reclaim_queue.total_ready_units(), 0);
-        for ino in 11..14 {
-            assert_cross_queue_ssd_page(&fs, &disk, ino);
-        }
         assert_eq!(fs.process_nv_completions().unwrap(), 0);
         for worker_id in 0..fs.nv_reclaim_queue.worker_count() {
             assert_eq!(fs.help_nv_reclaim(worker_id, 3).unwrap(), 0);

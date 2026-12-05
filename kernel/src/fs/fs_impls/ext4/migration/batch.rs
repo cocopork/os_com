@@ -132,8 +132,15 @@ impl MigrationBatch {
     }
 
     fn release_data_pins_if_last_request(&self) {
+        if self.owner_worker_id.is_some() {
+            pp::record_rtio_bio_completion();
+        }
         if self.remaining_data_requests.fetch_sub(1, Ordering::AcqRel) != 1 {
             return;
+        }
+        if self.owner_worker_id.is_some() {
+            let completed_at_ns = pp::now();
+            pp::record_rtio_batch_completion(self.page_count, self.created_at_ns, completed_at_ns);
         }
         for entry in &self.migration_io_entries {
             let _ = entry.release_migration_io_pin();
