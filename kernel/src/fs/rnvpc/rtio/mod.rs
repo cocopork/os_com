@@ -8,6 +8,7 @@
 
 mod filesystem_ops;
 mod manager;
+mod reclaim;
 
 pub(crate) use filesystem_ops::{
     PreparedTargets, RtioCompletion, RtioEntryTargets, RtioFilesystemOps, RtioIoLimits,
@@ -16,3 +17,6 @@ pub(crate) use filesystem_ops::{
 pub(crate) use manager::{
     MigrationGate, MigrationPermit, MigrationQuiesceGuard, RtioConfig, RtioManager,
 };
+pub(crate) use reclaim::ReclaimQueueSet;
+#[cfg(ktest)]
+pub(crate) use reclaim::assert_queue_contract;

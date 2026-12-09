@@ -30,13 +30,12 @@ use crate::fs::rnvpc::{
 mod batch;
 mod durability;
 mod metadata_pager;
-mod reclaim;
 mod rtio_ops;
 pub(crate) mod worker;
 
 use batch::MigrationBatch;
 pub(super) use durability::DurabilityArbiter;
-use reclaim::ReclaimQueueSet;
+use rnvpc::rtio::ReclaimQueueSet;
 use worker::DurableBatchResult;
 pub(super) use worker::RtioWorkerRuntime;
 pub(super) use rtio_ops::{Ext4RtioManager, Ext4RtioOps};
@@ -337,7 +336,7 @@ pub(super) fn reclaim_queue(worker_count: usize) -> Result<ReclaimQueue> {
 
 #[cfg(ktest)]
 pub(super) fn assert_reclaim_queue_contract() {
-    reclaim::assert_queue_contract();
+    rnvpc::rtio::assert_queue_contract();
 }
 
 pub(super) struct ReclaimWorkItem {
