@@ -11,7 +11,7 @@
 
 #[cfg(ktest)]
 use core::sync::atomic::AtomicI64;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use aster_block::bio::BioQueueAffinity;
 use device_id::DeviceId;
@@ -262,25 +262,8 @@ pub struct Ext4 {
     mount_options: Ext4MountOptions,
     rnvpc_mode: RnvpcModeConfig,
     pub(super) cache_pressure: Arc<super::writeback::CachePressure>,
-    pub(super) nv_migration_lock: Mutex<()>,
-    pub(super) nv_migration_gate: super::migration::MigrationGate,
-    pub(super) rtio_profile: super::pipeline_profile::RtioQueueProfile,
-    pub(super) nv_migration_triggers: Box<[Arc<ostd::sync::WaitQueue>]>,
-    pub(super) nv_migration_worker_epochs: Box<[AtomicUsize]>,
-    pub(super) nv_migration_wake_pending: Box<[AtomicBool]>,
-    pub(super) rtio_worker_runtimes: Box<[Arc<super::migration::RtioWorkerRuntime>]>,
-    pub(super) rtio_durability: Arc<super::migration::DurabilityArbiter>,
-    pub(super) nv_capacity_waiters: AtomicUsize,
-    pub(super) nv_migration_progress_waiters: AtomicUsize,
-    pub(super) nv_completion_lock: Mutex<()>,
-    pub(super) nv_completion_queue: super::migration::CompletionQueue,
-    pub(super) nv_completion_trigger: Arc<ostd::sync::WaitQueue>,
-    pub(super) nv_reclaim_queue: super::migration::ReclaimQueue,
-    pub(super) nv_reclaim_pending: AtomicUsize,
-    pub(super) nv_allocation_pager_trigger: Arc<ostd::sync::WaitQueue>,
-    pub(super) nv_allocation_pager_epoch: AtomicUsize,
-    pub(super) nv_in_flight: AtomicUsize,
-    pub(super) nv_migration_failed: AtomicBool,
+    pub(super) rtio: spin::Once<Arc<super::migration::Ext4RtioManager>>,
+    pub(super) allocation_metadata_pager: super::migration::Ext4MetadataPager,
     rnvpc_fs_id: u64,
     block_capacity: Arc<Capacity>,
     /// Immutable geometry avoids even a superblock read on allocation.
@@ -325,6 +308,18 @@ pub struct Ext4 {
 impl Ext4 {
     pub(super) fn nv_migration_enabled(&self) -> bool {
         self.rnvpc_mode.rtio() && self.rnvpc_mode() != RnvpcMode::Native
+    }
+
+    pub(super) fn rtio(&self) -> Result<&Arc<super::migration::Ext4RtioManager>> {
+        self.rtio
+            .get()
+            .ok_or_else(|| Error::with_message(Errno::EINVAL, "rTIO is not configured"))
+    }
+
+    pub(super) fn rtio_ref(&self) -> &super::migration::Ext4RtioManager {
+        self.rtio
+            .get()
+            .expect("rTIO runtime is required by this migration path")
     }
     pub(super) fn rnvpc_mode(&self) -> RnvpcMode {
         self.rnvpc_mode.mode()
@@ -568,40 +563,11 @@ impl Ext4 {
         // Reject impossible policies before recovery, metadata writes, or spawning.
         let rtio_workers =
             super::migration::configured_rtio_worker_count(rnvpc_mode.mode(), submission_queues)?;
-        let rtio_profile = super::pipeline_profile::RtioQueueProfile::new(
-            if rnvpc_mode.mode() == RnvpcMode::RnvpcExtend {
-                rtio_workers
-            } else {
-                0
-            },
-            submission_queues,
-        );
         let migration_worker_slots = if rnvpc_mode.mode() == RnvpcMode::RnvpcExtend {
             usize::from(submission_queues)
         } else {
             1
         };
-        let nv_migration_triggers = (0..migration_worker_slots)
-            .map(|_| Arc::new(ostd::sync::WaitQueue::new()))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let nv_migration_worker_epochs = (0..migration_worker_slots)
-            .map(|_| AtomicUsize::new(0))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let nv_migration_wake_pending = (0..migration_worker_slots)
-            .map(|_| AtomicBool::new(false))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let rtio_worker_runtimes = nv_migration_triggers
-            .iter()
-            .enumerate()
-            .map(|(worker_id, trigger)| {
-                super::migration::RtioWorkerRuntime::new(worker_id, trigger.clone())
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let nv_reclaim_queue = super::migration::reclaim_queue(rtio_workers.max(1))?;
         if rnvpc_mode.mode() != RnvpcMode::Native && crate::fs::rnvpc::pool().is_none() {
             return_errno_with_message!(Errno::EINVAL, "rNVPC mount requires a configured pool");
         }
@@ -665,25 +631,8 @@ impl Ext4 {
             cache_pressure: super::writeback::CachePressure::new(
                 mount_options.pagecache_capacity_pages,
             ),
-            nv_migration_lock: Mutex::new(()),
-            nv_migration_gate: super::migration::MigrationGate::new(),
-            rtio_profile,
-            nv_migration_triggers,
-            nv_migration_worker_epochs,
-            nv_migration_wake_pending,
-            rtio_worker_runtimes,
-            rtio_durability: Arc::new(super::migration::DurabilityArbiter::new()),
-            nv_capacity_waiters: AtomicUsize::new(0),
-            nv_migration_progress_waiters: AtomicUsize::new(0),
-            nv_completion_lock: Mutex::new(()),
-            nv_completion_queue: Arc::new(SpinLock::new(VecDeque::new())),
-            nv_completion_trigger: Arc::new(ostd::sync::WaitQueue::new()),
-            nv_reclaim_queue,
-            nv_reclaim_pending: AtomicUsize::new(0),
-            nv_allocation_pager_trigger: Arc::new(ostd::sync::WaitQueue::new()),
-            nv_allocation_pager_epoch: AtomicUsize::new(0),
-            nv_in_flight: AtomicUsize::new(0),
-            nv_migration_failed: AtomicBool::new(false),
+            rtio: spin::Once::new(),
+            allocation_metadata_pager: super::migration::Ext4MetadataPager::new(),
             rnvpc_fs_id,
             block_capacity: Arc::new(Capacity::new(initial_free_blocks)),
             allocation_geometry,
@@ -697,6 +646,24 @@ impl Ext4 {
             inode_capture_dedup_hits: AtomicU64::new(0),
             self_ref: weak.clone(),
         });
+
+        if ext4.nv_migration_enabled() {
+            let pool = crate::fs::rnvpc::pool()
+                .ok_or_else(|| Error::new(Errno::EINVAL))?
+                .clone();
+            let config = crate::fs::rnvpc::rtio::RtioConfig {
+                worker_count: rtio_workers,
+                worker_slots: migration_worker_slots,
+                submission_queues,
+            };
+            let manager = super::migration::Ext4RtioManager::new(
+                pool,
+                rnvpc_fs_id,
+                config,
+                super::migration::Ext4RtioOps::new(Arc::downgrade(&ext4)),
+            )?;
+            ext4.rtio.call_once(|| Arc::new(manager));
+        }
 
         // Journal mount lifecycle (jbd2 `jbd2_journal_load` + recovery + start of
         // `kjournald`). Done here, after the `Ext4` `Arc` exists, because

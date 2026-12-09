@@ -40,6 +40,7 @@ pub(crate) mod persistent_btree;
 pub(crate) mod reclaim;
 pub(crate) mod recover;
 pub(crate) mod redirect_index;
+pub(crate) mod rtio;
 pub(crate) mod slot_allocator;
 pub(crate) mod wal;
 pub(crate) mod write_transaction;

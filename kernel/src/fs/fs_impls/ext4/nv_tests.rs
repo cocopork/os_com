@@ -265,7 +265,7 @@ fn rnvpce_foreground_publication_keeps_owner_and_wakes_only_its_worker() {
         .unwrap();
     fixture.write_raw_inode(11, &make_empty_file_inode());
     let inode = fixture.ext4.read_inode(11).unwrap();
-    let before = fixture.ext4.nv_migration_worker_epochs[0].load(Ordering::Acquire);
+    let before = fixture.ext4.rtio_ref().worker_epochs[0].load(Ordering::Acquire);
     inode
         .write_at(
             0,
@@ -277,7 +277,7 @@ fn rnvpce_foreground_publication_keeps_owner_and_wakes_only_its_worker() {
         .nv_entry_owner_worker(fixture.ext4.rnvpc_fs_id(), 11)
         .unwrap();
     assert_eq!(owner, 0);
-    assert!(fixture.ext4.nv_migration_worker_epochs[owner].load(Ordering::Acquire) > before);
+    assert!(fixture.ext4.rtio_ref().worker_epochs[owner].load(Ordering::Acquire) > before);
 
     inode
         .write_at(
@@ -295,14 +295,15 @@ fn rnvpce_foreground_publication_keeps_owner_and_wakes_only_its_worker() {
 fn rnvpce_migration_worker_notification_is_edge_triggered() {
     let (fs, _) = cross_queue_fixture(0xed);
     let before = fs
-        .nv_migration_worker_epochs
+        .rtio_ref()
+        .worker_epochs
         .iter()
         .map(|epoch| epoch.load(Ordering::Acquire))
         .collect::<Vec<_>>();
 
     fs.request_nv_migration_worker(2);
     fs.request_nv_migration_worker(2);
-    for (worker, epoch) in fs.nv_migration_worker_epochs.iter().enumerate() {
+    for (worker, epoch) in fs.rtio_ref().worker_epochs.iter().enumerate() {
         let expected = before[worker] + usize::from(worker == 2);
         assert_eq!(epoch.load(Ordering::Acquire), expected, "worker {worker}");
     }
@@ -310,7 +311,7 @@ fn rnvpce_migration_worker_notification_is_edge_triggered() {
     fs.begin_nv_migration_worker_round(2);
     fs.request_nv_migration_worker(2);
     assert_eq!(
-        fs.nv_migration_worker_epochs[2].load(Ordering::Acquire),
+        fs.rtio_ref().worker_epochs[2].load(Ordering::Acquire),
         before[2] + 2
     );
 }
@@ -420,8 +421,8 @@ fn rnvpce_cross_queue_epoch_issues_one_flush() {
             BioQueueAffinity::Queue(3)
         ]
     );
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 4);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 4);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
     assert_eq!(fs.help_nv_reclaim(0, 4).unwrap(), 0);
     let before = disk.disk.flush_count();
     let deadline = ostd::timer::Jiffies::elapsed().as_duration() + Duration::from_secs(2);
@@ -437,8 +438,8 @@ fn rnvpce_cross_queue_epoch_issues_one_flush() {
     // Common sync constructs Any; the concrete virtio queue-0 flush route is
     // covered by the driver test, below this filesystem recording boundary.
     assert!((1..=4).contains(&(disk.disk.flush_count() - before)));
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
     let reclaimed = (0..4)
         .map(|worker| fs.help_nv_reclaim(worker, 4).unwrap())
         .sum::<usize>();
@@ -454,8 +455,8 @@ fn rnvpce_cross_queue_epoch_issues_one_flush() {
     }
     assert_eq!(fs.process_nv_completions().unwrap(), 0);
     assert!((1..=4).contains(&(disk.disk.flush_count() - before)));
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
 }
 
 // Catches restoring the whole epoch when only one queue's data failed, or
@@ -485,14 +486,14 @@ fn rnvpce_cross_queue_mixed_data_error_preserves_failed_entry() {
         );
         disk.disk.set_fail_write_block(None);
     }
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 4);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 4);
     let before = disk.disk.flush_count();
     assert_eq!(fs.process_nv_completions().unwrap_err().error(), Errno::EIO);
     assert_eq!(disk.disk.flush_count() - before, 1);
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
-    assert_eq!(fs.rtio_durability.pending_data_page_count(), 0);
-    assert_eq!(fs.rtio_durability.ready_page_count(), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 0);
+    assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
     for ino in [11, 13, 14] {
         assert_cross_queue_ssd_page(&fs, &disk, ino);
     }
@@ -511,7 +512,7 @@ fn rnvpce_cross_queue_mixed_data_error_preserves_failed_entry() {
         bytes, [12; PAGE_SIZE],
         "failed data must remain readable from NV"
     );
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
     let retry_owner = pool.nv_entry_owner_worker(fs.rnvpc_fs_id(), 12).unwrap();
     assert_eq!(
         fs.migrate_nv_round_on_queue(
@@ -523,8 +524,8 @@ fn rnvpce_cross_queue_mixed_data_error_preserves_failed_entry() {
     );
     fs.drain_nv_in_flight().unwrap();
     assert_cross_queue_ssd_page(&fs, &disk, 12);
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
 }
 
 // Catches publishing any reclaim after an unsuccessful common durability barrier.
@@ -557,10 +558,10 @@ fn rnvpce_cross_queue_flush_error_preserves_all_entries() {
     assert_eq!(fs.process_nv_completions().unwrap_err().error(), Errno::EIO);
     disk.disk.set_fail_flushes(false);
     assert_eq!(disk.disk.flush_count() - before, 1);
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
-    assert_eq!(fs.rtio_durability.pending_data_page_count(), 0);
-    assert_eq!(fs.rtio_durability.ready_page_count(), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 0);
+    assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
     assert_eq!(fs.help_nv_reclaim(0, 4).unwrap(), 0);
     for (index, target) in targets.into_iter().enumerate() {
         let ino = 11 + index as u32;
@@ -593,8 +594,8 @@ fn rnvpce_cross_queue_flush_error_preserves_all_entries() {
     for ino in 11..15 {
         assert_cross_queue_ssd_page(&fs, &disk, ino);
     }
-    assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-    assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
 }
 
 fn nv_route_rnvpce_durability_epoch_coalesces_ready_batches() {
@@ -679,7 +680,7 @@ fn nv_route_rnvpce_durability_epoch_isolates_failed_batch() {
         fixture.ext4.process_nv_completions().unwrap_err().error(),
         Errno::EIO
     );
-    assert_eq!(fixture.ext4.nv_in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.ext4.rtio_ref().in_flight.load(Ordering::Acquire), 0);
     assert_eq!(
         pool.lookup_dirty_nv_entry(PageKey::new(fs_id, 11, 0))
             .unwrap()
@@ -821,7 +822,7 @@ fn nv_route_rnvpce_foreground_allocation_is_independent_of_completion() {
         )
         .unwrap();
     assert_eq!(fixture.ext4.migrate_nv_round(1).unwrap(), 1);
-    let completion = fixture.ext4.nv_completion_lock.lock();
+    let completion = fixture.ext4.rtio_ref().completion_lock.lock();
 
     let state = Arc::new(AtomicUsize::new(0));
     let worker_state = state.clone();
@@ -888,7 +889,7 @@ fn nv_route_rnvpce_completion_releases_uncached_write() {
 
     assert_eq!(fixture.ext4.migrate_nv_round(4).unwrap(), 4);
     assert_eq!(fixture.ext4.process_nv_completions().unwrap(), 4);
-    assert_eq!(fixture.ext4.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
     let pool = crate::fs::rnvpc::pool().unwrap();
     for page_index in 0..4 {
         assert!(
@@ -923,7 +924,7 @@ fn nv_route_rnvpce_completion_retains_cached_nv() {
 
     assert_eq!(fixture.ext4.migrate_nv_round(4).unwrap(), 4);
     assert_eq!(fixture.ext4.process_nv_completions().unwrap(), 4);
-    assert_eq!(fixture.ext4.nv_reclaim_pending.load(Ordering::Acquire), 4);
+    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 4);
     let pool = crate::fs::rnvpc::pool().unwrap();
     for page_index in 0..4 {
         assert!(
@@ -933,7 +934,7 @@ fn nv_route_rnvpce_completion_retains_cached_nv() {
     }
 
     assert_eq!(fixture.ext4.help_nv_reclaim(0, 4).unwrap(), 4);
-    assert_eq!(fixture.ext4.nv_reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
 }
 
 fn nv_route_rnvpce_same_group_entries_submit_independently() {
@@ -1182,12 +1183,14 @@ fn nv_route_rnvpce_round_budget_is_independent_of_global_in_flight() {
     let prior_in_flight = usize::MAX / 2;
     fixture
         .ext4
-        .nv_in_flight
+        .rtio_ref()
+        .in_flight
         .store(prior_in_flight, Ordering::Release);
     let submitted = fixture.ext4.migrate_nv_round(64).unwrap();
     fixture
         .ext4
-        .nv_in_flight
+        .rtio_ref()
+        .in_flight
         .fetch_sub(prior_in_flight, Ordering::AcqRel);
     assert!(
         submitted > 0,
@@ -1901,7 +1904,7 @@ fn nv_route_rnvpce_capacity_wait_releases_inode_lock() {
         .unwrap();
     fixture.write_raw_inode(11, &make_empty_file_inode());
     let inode = fixture.ext4.read_inode(11).unwrap();
-    let migration = fixture.ext4.nv_migration_gate.enter_exclusive();
+    let migration = fixture.ext4.rtio_ref().migration_gate.enter_exclusive();
     let payload = [0x61u8; PAGE_SIZE];
     inode
         .write_at(0, &mut VmReader::from(payload.as_slice()).to_fallible())
@@ -2196,7 +2199,7 @@ fn nv_route_rnvpce_reservation_abort_wakes_writer() {
         .unwrap();
     fixture.write_raw_inode(11, &make_empty_file_inode());
     let inode = fixture.ext4.read_inode(11).unwrap();
-    let migration = fixture.ext4.nv_migration_gate.enter_exclusive();
+    let migration = fixture.ext4.rtio_ref().migration_gate.enter_exclusive();
     let pool = crate::fs::rnvpc::pool().unwrap();
     let mut staged = Vec::new();
     while let Ok(page) = pool.alloc_data_page() {
@@ -2211,7 +2214,7 @@ fn nv_route_rnvpce_reservation_abort_wakes_writer() {
         worker_state.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
     })
     .spawn();
-    while fixture.ext4.nv_capacity_waiters.load(Ordering::Acquire) == 0 {
+    while fixture.ext4.rtio_ref().capacity_waiters.load(Ordering::Acquire) == 0 {
         crate::thread::Thread::yield_now();
     }
     for _ in 0..32 {

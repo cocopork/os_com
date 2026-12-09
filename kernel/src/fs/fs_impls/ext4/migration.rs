@@ -10,7 +10,7 @@ use aster_block::bio::{BioDirection, BioQueueAffinity};
 use ostd::{
     cpu::CpuId,
     mm::io::util::HasVmReaderWriter,
-    sync::{LocalIrqDisabled, RwMutexWriteGuard},
+    sync::LocalIrqDisabled,
     util::id_set::Id,
 };
 use spin::Once;
@@ -24,11 +24,14 @@ use crate::fs::rnvpc::{
     batch_metrics::{self, Event, Phase},
     frame::EvictingDataPage,
     redirect_index::{MAX_DIRTY_MIGRATION_EXTENT_PAGES, NvExtentEntryLease},
+    rtio::{MigrationGate, MigrationQuiesceGuard},
 };
 
 mod batch;
 mod durability;
+mod metadata_pager;
 mod reclaim;
+mod rtio_ops;
 pub(crate) mod worker;
 
 use batch::MigrationBatch;
@@ -36,6 +39,8 @@ pub(super) use durability::DurabilityArbiter;
 use reclaim::ReclaimQueueSet;
 use worker::DurableBatchResult;
 pub(super) use worker::RtioWorkerRuntime;
+pub(super) use rtio_ops::{Ext4RtioManager, Ext4RtioOps};
+pub(super) use metadata_pager::Ext4MetadataPager;
 
 const MIGRATION_BATCH_PAGES: usize = super::writeback::WRITEBACK_BATCH;
 const RECLAIM_BATCH_ENTRIES: usize = 128;
@@ -318,72 +323,6 @@ impl MigrationSubmitter {
     }
 }
 
-pub(super) struct MigrationGate {
-    access: RwMutex<()>,
-    exclusive_serial: Mutex<()>,
-    quiescing: AtomicBool,
-    shared_waiters: ostd::sync::WaitQueue,
-}
-
-impl MigrationGate {
-    pub(super) const fn new() -> Self {
-        Self {
-            access: RwMutex::new(()),
-            exclusive_serial: Mutex::new(()),
-            quiescing: AtomicBool::new(false),
-            shared_waiters: ostd::sync::WaitQueue::new(),
-        }
-    }
-
-    pub(super) fn enter_shared(&self) -> MigrationPermit<'_> {
-        self.shared_waiters.wait_until(|| {
-            if self.quiescing.load(Ordering::Acquire) {
-                return None;
-            }
-            let access = self.access.try_read()?;
-            if self.quiescing.load(Ordering::Acquire) {
-                drop(access);
-                return None;
-            }
-            Some(MigrationPermit { _access: access })
-        })
-    }
-
-    pub(super) fn enter_exclusive(&self) -> MigrationQuiesceGuard<'_> {
-        let serial = self.exclusive_serial.lock();
-        self.quiescing.store(true, Ordering::Release);
-        let access = self.access.write();
-        MigrationQuiesceGuard {
-            gate: self,
-            access: Some(access),
-            _serial: serial,
-        }
-    }
-
-    #[cfg(ktest)]
-    fn is_quiescing_for_test(&self) -> bool {
-        self.quiescing.load(Ordering::Acquire)
-    }
-}
-
-pub(super) struct MigrationPermit<'a> {
-    _access: RwMutexReadGuard<'a, ()>,
-}
-
-pub(super) struct MigrationQuiesceGuard<'a> {
-    gate: &'a MigrationGate,
-    access: Option<RwMutexWriteGuard<'a, ()>>,
-    _serial: MutexGuard<'a, ()>,
-}
-
-impl Drop for MigrationQuiesceGuard<'_> {
-    fn drop(&mut self) {
-        drop(self.access.take());
-        self.gate.quiescing.store(false, Ordering::Release);
-        self.gate.shared_waiters.wake_all();
-    }
-}
-
 pub(super) type CompletionQueue = Arc<SpinLock<VecDeque<Arc<MigrationBatch>>, LocalIrqDisabled>>;
 
 pub(super) struct CompletionJob {
@@ -492,14 +431,14 @@ impl Ext4 {
 
     pub(super) fn start_nv_migration(self: &Arc<Self>) -> Result<()> {
         let worker_count = if uses_shared_migration_rounds(self.rnvpc_mode()) {
-            self.rtio_profile.worker_count()
+            self.rtio_ref().profile().worker_count()
         } else {
             1
         };
         if uses_shared_migration_rounds(self.rnvpc_mode()) {
             pp::configure_rtio_workers(worker_count);
-            rnvpc::pool()
-                .ok_or_else(|| Error::new(Errno::EINVAL))?
+            self.rtio_ref()
+                .pool()
                 .configure_migration_workers(self.rnvpc_fs_id(), worker_count)?;
         }
         if !self.nv_migration_enabled() {
@@ -509,11 +448,11 @@ impl Ext4 {
             // Bind once before spawning; scheduler migration never changes the queue.
             let affinity = BioQueueAffinity::Queue(worker_id as u16);
             if uses_shared_migration_rounds(self.rnvpc_mode()) {
-                self.rtio_profile
+                self.rtio_ref().profile()
                     .record_worker_mapping(self.block_device().as_ref(), worker_id);
             }
             let weak = Arc::downgrade(self);
-            let trigger = self.nv_migration_triggers[worker_id].clone();
+            let trigger = self.rtio_ref().worker_triggers[worker_id].clone();
             crate::thread::kernel_thread::ThreadOptions::new(move || {
                 loop {
                     let observed;
@@ -524,14 +463,15 @@ impl Ext4 {
                         };
                         pp::record_rtio_worker_service(worker_id);
                         observed = fs.begin_nv_migration_worker_round(worker_id);
-                        durability_generation = fs.rtio_durability.generation();
+                        durability_generation = fs.rtio_ref().durability.generation();
                         if uses_shared_migration_rounds(fs.rnvpc_mode()) {
                             if let Err(error) = fs.process_rtio_worker_completions(worker_id) {
                                 error!("rTIO owner completion failed: {error:?}");
                                 fs.fail_nv_migration();
                             }
                             match fs
-                                .rtio_durability
+                                .rtio_ref()
+                                .durability
                                 .try_advance_background(&fs, Some(worker_id))
                             {
                                 Ok(_) => {}
@@ -545,14 +485,16 @@ impl Ext4 {
                                 fs.fail_nv_migration();
                             }
                         }
-                        if fs.is_shutdown() || fs.nv_migration_failed.load(Ordering::Acquire) {
+                        if fs.is_shutdown() || fs.rtio_ref().failed.load(Ordering::Acquire) {
                             break;
                         }
-                        let capacity_waiters = fs.nv_capacity_waiters.load(Ordering::Acquire);
+                        let capacity_waiters = fs.rtio_ref().capacity_waiters.load(Ordering::Acquire);
                         let progress_waiters =
-                            fs.nv_migration_progress_waiters.load(Ordering::Acquire);
-                        let queued_dirty_pages = rnvpc::pool()
-                            .and_then(|pool| pool.migration_queued_dirty_pages(fs.rnvpc_fs_id()))
+                            fs.rtio_ref().progress_waiters.load(Ordering::Acquire);
+                        let queued_dirty_pages = fs
+                            .rtio_ref()
+                            .pool()
+                            .migration_queued_dirty_pages(fs.rnvpc_fs_id())
                             .unwrap_or(0);
                         // Completed pages remain a clean NV cache until space
                         // or an explicit progress barrier requires reclamation.
@@ -568,8 +510,7 @@ impl Ext4 {
                             }
                         }
                         let run_migration = if uses_shared_migration_rounds(fs.rnvpc_mode()) {
-                            let pool = rnvpc::pool()
-                                .expect("rNVPCe migration worker requires an initialized pool");
+                            let pool = fs.rtio_ref().pool();
                             let mut worker_dirty_pages = pool
                                 .migration_worker_load_snapshot(fs.rnvpc_fs_id(), worker_id)
                                 .map_or(0, |load| load.queued_dirty_pages);
@@ -622,7 +563,7 @@ impl Ext4 {
                                 }
                             }
                         }
-                        match fs.rtio_durability.try_advance_idle(
+                        match fs.rtio_ref().durability.try_advance_idle(
                             &fs,
                             Some(worker_id),
                             queued_dirty_pages,
@@ -649,12 +590,13 @@ impl Ext4 {
                             weak.upgrade()
                                 .is_none_or(|fs| {
                                     fs.is_shutdown()
-                                        || fs.nv_migration_worker_epochs[worker_id]
+                                        || fs.rtio_ref().worker_epochs[worker_id]
                                             .load(Ordering::Acquire)
                                             != observed
                                         || (uses_shared_migration_rounds(fs.rnvpc_mode())
                                             && fs
-                                                .rtio_durability
+                                                .rtio_ref()
+                                                .durability
                                                 .completion_edge_since(durability_generation))
                                 })
                                 .then_some(())
@@ -667,8 +609,8 @@ impl Ext4 {
         }
         if !self.rnvpc_extend_enabled() {
             let weak = Arc::downgrade(self);
-            let trigger = self.nv_completion_trigger.clone();
-            let queue = self.nv_completion_queue.clone();
+            let trigger = self.rtio_ref().completion_trigger.clone();
+            let queue = self.rtio_ref().completion_queue.clone();
             crate::thread::kernel_thread::ThreadOptions::new(move || {
                 loop {
                     {
@@ -679,7 +621,7 @@ impl Ext4 {
                             error!("NV completion failed: {error:?}");
                             fs.fail_nv_migration();
                         }
-                        if fs.is_shutdown() && fs.nv_in_flight.load(Ordering::Acquire) == 0 {
+                        if fs.is_shutdown() && fs.rtio_ref().in_flight.load(Ordering::Acquire) == 0 {
                             break;
                         }
                     }
@@ -693,26 +635,24 @@ impl Ext4 {
         }
         if self.allocation_metadata_pager_enabled() {
             let weak = Arc::downgrade(self);
-            let trigger = self.nv_allocation_pager_trigger.clone();
+            let trigger = self.allocation_metadata_pager.trigger();
             crate::thread::kernel_thread::ThreadOptions::new(move || {
                 loop {
                     let Some(fs) = weak.upgrade() else {
                         break;
                     };
-                    if fs.is_shutdown() || fs.nv_migration_failed.load(Ordering::Acquire) {
+                    if fs.is_shutdown() || fs.rtio_ref().failed.load(Ordering::Acquire) {
                         break;
                     }
-                    let observed = fs.nv_allocation_pager_epoch.load(Ordering::Acquire);
+                    let observed = fs.allocation_metadata_pager.epoch();
                     match fs.writeback_one_allocation_group() {
                         Ok(true) => continue,
                         Ok(false) => {
-                            let pool = rnvpc::pool();
-                            let metadata_pressure = pool.as_ref().is_some_and(|pool| {
-                                should_writeback_native_metadata(
-                                    pool.stats().metadata_pages,
-                                    pool.metadata_reserve_pages(),
-                                )
-                            });
+                            let pool = fs.rtio_ref().pool();
+                            let metadata_pressure = should_writeback_native_metadata(
+                                pool.stats().metadata_pages,
+                                pool.metadata_reserve_pages(),
+                            );
                             if metadata_pressure {
                                 match fs.writeback_native_metadata_batch(32) {
                                     Ok(written) if written != 0 => continue,
@@ -737,8 +677,7 @@ impl Ext4 {
                             weak.upgrade()
                                 .is_none_or(|fs| {
                                     fs.is_shutdown()
-                                        || fs.nv_allocation_pager_epoch.load(Ordering::Acquire)
-                                            != observed
+                                        || fs.allocation_metadata_pager.epoch() != observed
                                 })
                                 .then_some(())
                         },
@@ -752,13 +691,11 @@ impl Ext4 {
     }
 
     pub(super) fn request_allocation_writeback(&self) {
-        self.nv_allocation_pager_epoch
-            .fetch_add(1, Ordering::Release);
-        self.nv_allocation_pager_trigger.wake_one();
+        self.allocation_metadata_pager.request();
     }
 
     fn writeback_one_allocation_group(&self) -> Result<bool> {
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let pool = self.rtio_ref().pool();
         let mut resident = self.resident_native_allocation_groups()?;
         if resident.len() < pool.allocation_group_cache_limit() {
             return Ok(false);
@@ -769,7 +706,7 @@ impl Ext4 {
         let victim = resident[0];
         // This lock coordinates only the pager with sync's final allocation
         // export. rNVPCe data migration does not acquire it.
-        let _allocation_export = self.nv_migration_lock.lock();
+        let _allocation_export = self.rtio_ref().migration_lock.lock();
         match self.writeback_rnvpce_allocation_group(victim.0, victim.1) {
             Ok(()) => {}
             Err(error) if is_stale_allocation_writeback_candidate(error.error()) => {}
@@ -785,12 +722,12 @@ impl Ext4 {
         // The generation check protects NVM reclamation, but cannot undo an old
         // SSD write that completes after a newer batch.  Keep at most one native
         // metadata export batch in flight across the pager and sync paths.
-        let _export = self.nv_migration_lock.lock();
+        let _export = self.rtio_ref().migration_lock.lock();
         self.writeback_native_metadata_batch_locked(limit)
     }
 
     fn writeback_native_metadata_batch_locked(&self, limit: usize) -> Result<usize> {
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let pool = self.rtio_ref().pool();
         let candidates = pool.native_metadata_writeback_candidates(self.rnvpc_fs_id(), limit)?;
         if candidates.is_empty() {
             return Ok(0);
@@ -843,60 +780,34 @@ impl Ext4 {
     }
 
     pub(super) fn wake_nv_capacity_waiters(&self) {
-        if let Some(pool) = rnvpc::pool() {
-            pool.wake_data_capacity_waiters();
-        }
-        self.nv_completion_trigger.wake_all();
+        self.rtio_ref().pool().wake_data_capacity_waiters();
+        self.rtio_ref().completion_trigger.wake_all();
     }
 
     fn fail_nv_migration(&self) {
-        self.nv_migration_failed.store(true, Ordering::Release);
-        self.wake_nv_capacity_waiters();
-        self.request_nv_migration();
+        self.rtio_ref().fail_stop();
     }
 
     pub(super) fn request_nv_migration(&self) {
-        for worker_id in 0..self.nv_migration_triggers.len() {
-            self.request_nv_migration_worker(worker_id);
-        }
+        self.rtio_ref().request_all_workers();
     }
 
     pub(super) fn request_nv_migration_worker(&self, worker_id: usize) {
-        let (Some(pending), Some(epoch), Some(trigger)) = (
-            self.nv_migration_wake_pending.get(worker_id),
-            self.nv_migration_worker_epochs.get(worker_id),
-            self.nv_migration_triggers.get(worker_id),
-        ) else {
-            return;
-        };
-        let signaled = pending
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
+        let signaled = self.rtio_ref().request_worker(worker_id);
         pp::record_rtio_worker_wake(worker_id, pp::RtioWakeSource::Directed, signaled);
-        if signaled {
-            epoch.fetch_add(1, Ordering::Release);
-            trigger.wake_one();
-        }
     }
 
     pub(super) fn begin_nv_migration_worker_round(&self, worker_id: usize) -> usize {
-        let Some(pending) = self.nv_migration_wake_pending.get(worker_id) else {
-            return 0;
-        };
-        let observed = self.nv_migration_worker_epochs[worker_id].load(Ordering::Acquire);
-        pending.store(false, Ordering::Release);
-        observed
+        self.rtio_ref().begin_worker_round(worker_id)
     }
 
     pub(super) fn request_nv_migration_for_inode(&self, inode: u64) {
-        let Some(pool) = rnvpc::pool() else {
-            return;
-        };
+        let pool = self.rtio_ref().pool();
         let Some(owner) = pool.nv_entry_owner_worker(self.rnvpc_fs_id(), inode) else {
             return;
         };
-        let capacity_waiters = self.nv_capacity_waiters.load(Ordering::Acquire);
-        let progress_waiters = self.nv_migration_progress_waiters.load(Ordering::Acquire);
+        let capacity_waiters = self.rtio_ref().capacity_waiters.load(Ordering::Acquire);
+        let progress_waiters = self.rtio_ref().progress_waiters.load(Ordering::Acquire);
         if capacity_waiters != 0 || progress_waiters != 0 {
             self.request_nv_migration();
             return;
@@ -915,10 +826,10 @@ impl Ext4 {
         if !self.nv_migration_enabled() {
             return_errno_with_message!(Errno::EAGAIN, "NV migration is disabled");
         }
-        self.nv_capacity_waiters.fetch_add(1, Ordering::AcqRel);
+        self.rtio_ref().capacity_waiters.fetch_add(1, Ordering::AcqRel);
         let wait_started = pp::now();
         let result: Result<()> = (|| {
-            let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+            let pool = self.rtio_ref().pool();
             loop {
                 if pool.can_reserve_data_pages(pages) {
                     break;
@@ -926,20 +837,20 @@ impl Ext4 {
                 self.request_nv_migration();
                 pool.wait_for_data_capacity_or(
                     pages,
-                    || self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire),
+                    || self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire),
                     || false,
                 )?;
-                if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
+                if self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire) {
                     break;
                 }
             }
             Ok(())
         })();
         pp::NV_CAPACITY_WAIT.record_since(wait_started, pages);
-        self.nv_capacity_waiters.fetch_sub(1, Ordering::AcqRel);
+        self.rtio_ref().capacity_waiters.fetch_sub(1, Ordering::AcqRel);
         self.request_nv_migration();
         result?;
-        if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
+        if self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "NV migration cannot reclaim capacity");
         }
         Ok(())
@@ -956,16 +867,16 @@ impl Ext4 {
         if !self.nv_migration_enabled() {
             return_errno_with_message!(Errno::EAGAIN, "NV migration is disabled");
         }
-        self.nv_migration_progress_waiters
+        self.rtio_ref().progress_waiters
             .fetch_add(1, Ordering::AcqRel);
         self.request_nv_migration();
         let result = pool.wait_for_data_page_lease_change_until(lease_epoch, || {
-            self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire)
+            self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire)
         });
-        self.nv_migration_progress_waiters
+        self.rtio_ref().progress_waiters
             .fetch_sub(1, Ordering::AcqRel);
         result?;
-        if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
+        if self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "NV migration cannot make progress");
         }
         Ok(())
@@ -979,14 +890,14 @@ impl Ext4 {
         if !self.nv_migration_enabled() {
             return_errno_with_message!(Errno::EAGAIN, "NV migration is disabled");
         }
-        self.nv_migration_progress_waiters
+        self.rtio_ref().progress_waiters
             .fetch_add(1, Ordering::AcqRel);
         self.request_nv_migration();
         let result = entry.wait_for_state_change(observed);
-        self.nv_migration_progress_waiters
+        self.rtio_ref().progress_waiters
             .fetch_sub(1, Ordering::AcqRel);
         result?;
-        if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
+        if self.is_shutdown() || self.rtio_ref().failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "NV migration cannot make progress");
         }
         Ok(())
@@ -997,7 +908,7 @@ impl Ext4 {
             // Direct process-context callers use a valid, explicit queue zero.
             return self.migrate_nv_round_on_queue(budget, BioQueueAffinity::Queue(0));
         }
-        let _serial = self.nv_migration_lock.lock();
+        let _serial = self.rtio_ref().migration_lock.lock();
         self.migrate_nv_round_inner(budget, MigrationSubmitter::Legacy)
     }
 
@@ -1017,7 +928,7 @@ impl Ext4 {
                 "rNVPCe migration requires a valid strict queue"
             );
         }
-        let _permit = self.nv_migration_gate.enter_shared();
+        let _permit = self.rtio_ref().migration_gate.enter_shared();
         let _active_worker = pp::enter_rtio_worker_round();
         self.migrate_nv_round_inner(budget, MigrationSubmitter::Worker(queue_id))
     }
@@ -1027,14 +938,16 @@ impl Ext4 {
         guard: &MigrationQuiesceGuard<'_>,
         budget: usize,
     ) -> Result<usize> {
-        if !core::ptr::eq(guard.gate, &self.nv_migration_gate) {
+        if !core::ptr::eq(guard.gate, &self.rtio_ref().migration_gate) {
             return_errno_with_message!(Errno::EINVAL, "migration guard belongs to another fs");
         }
         // Exclusive quiescence owns this round; no worker/shared permit is taken.
         // Preserve logical owner and hardware-queue affinity while the sync
         // context temporarily performs the owner's submission work.
-        let worker_count = rnvpc::pool()
-            .and_then(|pool| pool.migration_worker_count(self.rnvpc_fs_id()))
+        let worker_count = self
+            .rtio_ref()
+            .pool()
+            .migration_worker_count(self.rnvpc_fs_id())
             .ok_or_else(|| Error::new(Errno::EINVAL))?;
         for worker_id in 0..worker_count {
             let submitted = self.migrate_nv_round_inner(
@@ -1056,16 +969,14 @@ impl Ext4 {
         submitter: MigrationSubmitter,
     ) -> Result<usize> {
         let profile_started = pp::now();
-        if self.nv_migration_failed.load(Ordering::Acquire) {
+        if self.rtio_ref().failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "ambiguous migration target requires recovery");
         }
         let budget = budget.min(MIGRATION_BATCH_PAGES);
         if budget == 0 {
             return Ok(0);
         }
-        let Some(pool) = rnvpc::pool() else {
-            return Ok(0);
-        };
+        let pool = self.rtio_ref().pool();
         pool.ensure_publication_certain()?;
 
         // Step 1: Claim one bounded set of dirty NV entries or legacy pages.
@@ -1108,9 +1019,9 @@ impl Ext4 {
         );
         let submitted_bios = submissions.len();
         pp::NV_MIGRATION_BIOS.record_units(submitted_bios);
-        let in_flight = self.nv_in_flight.fetch_add(submitted, Ordering::AcqRel) + submitted;
+        let in_flight = self.rtio_ref().in_flight.fetch_add(submitted, Ordering::AcqRel) + submitted;
         if self.rnvpc_extend_enabled() {
-            self.rtio_durability.note_submitted_pages(submitted);
+            self.rtio_ref().durability.note_submitted_pages(submitted);
             pp::record_rtio_submission(submitted, submitted_bios, in_flight);
         }
         let mut submit_error = self
@@ -1177,9 +1088,9 @@ impl Ext4 {
                 load_before.queued_dirty_pages,
                 load_before.in_flight_pages,
                 load_before.completion_pending_pages,
-                self.nv_reclaim_pending.load(Ordering::Acquire),
-                self.nv_capacity_waiters.load(Ordering::Acquire) != 0
-                    || self.nv_migration_progress_waiters.load(Ordering::Acquire) != 0,
+                self.rtio_ref().reclaim_pending.load(Ordering::Acquire),
+                self.rtio_ref().capacity_waiters.load(Ordering::Acquire) != 0
+                    || self.rtio_ref().progress_waiters.load(Ordering::Acquire) != 0,
             );
         } else {
             for (inode, index, page, target, generation, seq) in
@@ -1323,11 +1234,11 @@ impl Ext4 {
         let affinity = submitter.affinity();
         let mut submit_error = None;
         for submission in submissions {
-            let completed = self.nv_completion_queue.clone();
-            let trigger = self.nv_completion_trigger.clone();
+            let completed = self.rtio_ref().completion_queue.clone();
+            let trigger = self.rtio_ref().completion_trigger.clone();
             let owner_runtime =
-                owner_worker_id.and_then(|owner| self.rtio_worker_runtimes.get(owner).cloned());
-            let durability = self.rtio_durability.clone();
+                owner_worker_id.and_then(|owner| self.rtio_ref().worker_runtimes.get(owner).cloned());
+            let durability = self.rtio_ref().durability.clone();
             let callback_batch = batch.clone();
             let callback_pages: Arc<SpinLock<Option<Vec<PendingPage>>, LocalIrqDisabled>> =
                 Arc::new(SpinLock::new(Some(submission.legacy_pages)));
@@ -1376,7 +1287,7 @@ impl Ext4 {
             if result.is_ok()
                 && let MigrationSubmitter::Worker(queue_id) = submitter
             {
-                self.rtio_profile.record_submission(queue_id, pages, 1);
+                self.rtio_ref().profile().record_submission(queue_id, pages, 1);
             }
             if let Err(error) = result {
                 if self.rnvpc_extend_enabled() {
@@ -1393,14 +1304,14 @@ impl Ext4 {
                     pages,
                 };
                 if let Some(runtime) =
-                    owner_worker_id.and_then(|owner| self.rtio_worker_runtimes.get(owner))
+                    owner_worker_id.and_then(|owner| self.rtio_ref().worker_runtimes.get(owner))
                 {
-                    batch.complete_data_for_owner(job, runtime, &self.rtio_durability);
+                    batch.complete_data_for_owner(job, runtime, &self.rtio_ref().durability);
                 } else {
                     batch.complete_data(
                         job,
-                        &self.nv_completion_queue,
-                        &self.nv_completion_trigger,
+                        &self.rtio_ref().completion_queue,
+                        &self.rtio_ref().completion_trigger,
                     );
                 }
                 submit_error = Some(error);
@@ -1454,9 +1365,9 @@ impl Ext4 {
             result
         });
         let runtime = owner_worker_id
-            .and_then(|owner| self.rtio_worker_runtimes.get(owner))
+            .and_then(|owner| self.rtio_ref().worker_runtimes.get(owner))
             .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
-        batch.complete_metadata_for_owner(result.is_ok(), runtime, &self.rtio_durability);
+        batch.complete_metadata_for_owner(result.is_ok(), runtime, &self.rtio_ref().durability);
         if result.is_err() {
             pp::NV_QUARANTINED_TARGETS.record_units(submitted_pages);
             self.fail_nv_migration();
@@ -1896,9 +1807,9 @@ impl Ext4 {
 
     pub(super) fn process_nv_completions(&self) -> Result<usize> {
         if self.rnvpc_extend_enabled() {
-            let mut failure = self.rtio_durability.try_advance(self, None).err();
+            let mut failure = self.rtio_ref().durability.try_advance(self, None).err();
             let mut count = 0usize;
-            for worker_id in 0..self.rtio_worker_runtimes.len() {
+            for worker_id in 0..self.rtio_ref().worker_runtimes.len() {
                 match self.process_rtio_worker_completions(worker_id) {
                     Ok(processed) => count = count.saturating_add(processed),
                     Err(error) => failure = Some(error),
@@ -1909,11 +1820,11 @@ impl Ext4 {
                 None => Ok(count),
             };
         }
-        let _serial = self.nv_completion_lock.lock();
+        let _serial = self.rtio_ref().completion_lock.lock();
         // Move the whole backing queue to process context without allocating
         // or releasing object leases while holding its IRQ-safe spinlock.
         let mut drained = VecDeque::new();
-        core::mem::swap(&mut *self.nv_completion_queue.lock(), &mut drained);
+        core::mem::swap(&mut *self.rtio_ref().completion_queue.lock(), &mut drained);
         if drained.is_empty() {
             return Ok(0);
         }
@@ -1928,7 +1839,7 @@ impl Ext4 {
             }
         }
         drop(drained);
-        self.nv_in_flight.fetch_sub(count, Ordering::AcqRel);
+        self.rtio_ref().in_flight.fetch_sub(count, Ordering::AcqRel);
         self.request_nv_migration();
         match failure {
             Some(error) => Err(error),
@@ -1938,7 +1849,8 @@ impl Ext4 {
 
     fn process_rtio_worker_completions(&self, worker_id: usize) -> Result<usize> {
         let runtime = self
-            .rtio_worker_runtimes
+            .rtio_ref()
+            .worker_runtimes
             .get(worker_id)
             .ok_or_else(|| Error::new(Errno::EINVAL))?;
         let data_complete_depth = runtime.data_complete_depth();
@@ -1954,10 +1866,10 @@ impl Ext4 {
             }
         }
         if count != 0 {
-            self.nv_in_flight.fetch_sub(count, Ordering::AcqRel);
+            self.rtio_ref().in_flight.fetch_sub(count, Ordering::AcqRel);
             self.request_nv_migration();
         }
-        self.rtio_profile.record_owner_completion(
+        self.rtio_ref().profile().record_owner_completion(
             worker_id,
             count,
             batches,
@@ -1978,7 +1890,7 @@ impl Ext4 {
         if result.batch.owner_worker_id() != Some(worker_id) {
             return_errno_with_message!(Errno::ESTALE, "rTIO completion reached non-owner");
         }
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let pool = self.rtio_ref().pool();
         let completion_started = result.batch.completion_started();
         if !result.durable {
             self.restore_failed_migration_jobs(&pool, result.jobs);
@@ -2039,9 +1951,9 @@ impl Ext4 {
         let reclaim_batch = ReclaimBatch::new(cached_entries.len());
         for entry in cached_entries {
             let entry_pages = usize::from(entry.entry().page_count());
-            self.nv_reclaim_pending
+            self.rtio_ref().reclaim_pending
                 .fetch_add(entry_pages, Ordering::AcqRel);
-            self.nv_reclaim_queue.publish(
+            self.rtio_ref().reclaim_queue.publish(
                 worker_id,
                 ReclaimWorkItem {
                     entry,
@@ -2059,7 +1971,7 @@ impl Ext4 {
     fn finish_nv_completion_batch(&self, batch: Arc<MigrationBatch>) -> Result<()> {
         let completion_started = batch.completion_started();
         let page_count = batch.page_count();
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let pool = self.rtio_ref().pool();
         let jobs = batch.take_jobs();
         if jobs.iter().any(|job| job.status != BioStatus::Complete) {
             self.restore_failed_migration_jobs(pool, jobs);
@@ -2123,7 +2035,7 @@ impl Ext4 {
         let mut completions = Vec::new();
         let mut page_total = 0usize;
         while page_total < budget && entries.len() < RECLAIM_BATCH_ENTRIES {
-            let Some((work_item, pages_count)) = self.nv_reclaim_queue.claim(worker_id)? else {
+            let Some((work_item, pages_count)) = self.rtio_ref().reclaim_queue.claim(worker_id)? else {
                 break;
             };
             let ReclaimWorkItem {
@@ -2140,7 +2052,7 @@ impl Ext4 {
             return Ok(0);
         }
         let publish_started = pp::now();
-        let pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let pool = self.rtio_ref().pool();
         // Detach only exact CleanNv slots before freeing their backing range.
         // Each inode owns its XArray lock; no global page-cache lock is taken.
         for lease in &entries {
@@ -2160,7 +2072,7 @@ impl Ext4 {
         pp::NV_RECLAIM_HELP.record_since(publish_started, page_total);
         let reclaimed_ranges = entries.len();
         for (batch, pages_count) in completions {
-            self.nv_reclaim_pending
+            self.rtio_ref().reclaim_pending
                 .fetch_sub(pages_count, Ordering::AcqRel);
             batch.complete_work_item(self);
         }
@@ -2199,13 +2111,13 @@ impl Ext4 {
 
     pub(super) fn drain_nv_in_flight(&self) -> Result<()> {
         let mut failure = None;
-        while self.nv_in_flight.load(Ordering::Acquire) != 0
-            || self.nv_reclaim_pending.load(Ordering::Acquire) != 0
+        while self.rtio_ref().in_flight.load(Ordering::Acquire) != 0
+            || self.rtio_ref().reclaim_pending.load(Ordering::Acquire) != 0
         {
             if let Err(error) = self.process_nv_completions() {
                 failure = Some(error);
             }
-            for worker_id in 0..self.nv_reclaim_queue.worker_count() {
+            for worker_id in 0..self.rtio_ref().reclaim_queue.worker_count() {
                 if let Err(error) = self.help_nv_reclaim(worker_id, MIGRATION_BATCH_PAGES) {
                     failure = Some(error);
                 }
@@ -2214,12 +2126,12 @@ impl Ext4 {
                 crate::thread::Thread::yield_now();
                 continue;
             }
-            let _ = self.nv_completion_trigger.wait_until_or_timeout(
+            let _ = self.rtio_ref().completion_trigger.wait_until_or_timeout(
                 || {
-                    ((self.nv_in_flight.load(Ordering::Acquire) == 0
-                        && self.nv_reclaim_pending.load(Ordering::Acquire) == 0)
-                        || !self.nv_completion_queue.lock().is_empty()
-                        || self.nv_reclaim_queue.total_ready_units() != 0)
+                    ((self.rtio_ref().in_flight.load(Ordering::Acquire) == 0
+                        && self.rtio_ref().reclaim_pending.load(Ordering::Acquire) == 0)
+                        || !self.rtio_ref().completion_queue.lock().is_empty()
+                        || self.rtio_ref().reclaim_queue.total_ready_units() != 0)
                         .then_some(())
                 },
                 &Duration::from_millis(10),
@@ -2235,7 +2147,7 @@ impl Ext4 {
         if !self.rnvpc_extend_enabled() {
             return Ok(());
         }
-        let migration = self.nv_migration_gate.enter_exclusive();
+        let migration = self.rtio_ref().migration_gate.enter_exclusive();
         // Shared workers can leave completed or in-flight batches behind after
         // they release the migration gate.  Drain those batches before the
         // quiesced sync path selects more entries: until completion drops their
@@ -2257,10 +2169,10 @@ impl Ext4 {
                 break;
             }
         }
-        let _pool = rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let _pool = self.rtio_ref().pool();
         // After the device flush, exact-generation transitions transfer
         // source of truth back to SSD and release the resident bitmap chunks.
-        let _allocation_export = self.nv_migration_lock.lock();
+        let _allocation_export = self.rtio_ref().migration_lock.lock();
         // Export may allocate native extent metadata after the last rTIO
         // target publication. Refresh every resident group so the generation
         // written back below names the exact post-export allocation image.
@@ -2541,7 +2453,7 @@ pub(super) mod tests {
         }
         drop(writes);
         for queue_id in 0..4 {
-            let stats = fs.rtio_profile.submission_snapshot(queue_id).unwrap();
+            let stats = fs.rtio_ref().profile().submission_snapshot(queue_id).unwrap();
             assert_eq!(stats.pages, 2);
             assert_eq!(stats.bios, 2);
         }
@@ -2558,12 +2470,12 @@ pub(super) mod tests {
             )
             .unwrap();
         disk.writes.lock().clear();
-        let guard = fs.nv_migration_gate.enter_exclusive();
+        let guard = fs.rtio_ref().migration_gate.enter_exclusive();
         assert_eq!(fs.migrate_rnvpce_round_quiesced(&guard, 1).unwrap(), 1);
         drop(guard);
         assert_eq!(*disk.writes.lock(), vec![BioQueueAffinity::Queue(0)]);
         assert_eq!(
-            fs.rtio_profile.submission_snapshot(0).unwrap().pages,
+            fs.rtio_ref().profile().submission_snapshot(0).unwrap().pages,
             2,
             "quiesced sync submissions are not worker activity"
         );
@@ -2596,46 +2508,46 @@ pub(super) mod tests {
         let (fs, disk) = cross_queue_fixture(0xed);
         let batch0 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(0), false);
         let batch1 = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(1), false);
-        fs.rtio_durability.note_submitted_pages(2);
+        fs.rtio_ref().durability.note_submitted_pages(2);
         batch0.complete_data_for_owner(
             CompletionJob {
                 status: BioStatus::Complete,
                 pages: Vec::new(),
             },
-            &fs.rtio_worker_runtimes[0],
-            &fs.rtio_durability,
+            &fs.rtio_ref().worker_runtimes[0],
+            &fs.rtio_ref().durability,
         );
         batch1.complete_data_for_owner(
             CompletionJob {
                 status: BioStatus::Complete,
                 pages: Vec::new(),
             },
-            &fs.rtio_worker_runtimes[1],
-            &fs.rtio_durability,
+            &fs.rtio_ref().worker_runtimes[1],
+            &fs.rtio_ref().durability,
         );
 
         let before = disk.disk.flush_count();
-        assert_eq!(fs.rtio_durability.try_advance(&fs, None).unwrap(), 2);
+        assert_eq!(fs.rtio_ref().durability.try_advance(&fs, None).unwrap(), 2);
         assert_eq!(disk.disk.flush_count() - before, 1);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 0);
-        assert_eq!(fs.rtio_worker_runtimes[0].durable_result_depth(), 1);
-        assert_eq!(fs.rtio_worker_runtimes[1].durable_result_depth(), 1);
-        assert_eq!(fs.rtio_worker_runtimes[2].durable_result_depth(), 0);
-        assert_eq!(fs.rtio_worker_runtimes[3].durable_result_depth(), 0);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
+        assert_eq!(fs.rtio_ref().worker_runtimes[0].durable_result_depth(), 1);
+        assert_eq!(fs.rtio_ref().worker_runtimes[1].durable_result_depth(), 1);
+        assert_eq!(fs.rtio_ref().worker_runtimes[2].durable_result_depth(), 0);
+        assert_eq!(fs.rtio_ref().worker_runtimes[3].durable_result_depth(), 0);
 
         let late = MigrationBatch::new(1, 1, Vec::new(), Vec::new(), Some(2), false);
-        fs.rtio_durability.note_submitted_pages(1);
+        fs.rtio_ref().durability.note_submitted_pages(1);
         late.complete_data_for_owner(
             CompletionJob {
                 status: BioStatus::Complete,
                 pages: Vec::new(),
             },
-            &fs.rtio_worker_runtimes[2],
-            &fs.rtio_durability,
+            &fs.rtio_ref().worker_runtimes[2],
+            &fs.rtio_ref().durability,
         );
-        assert_eq!(fs.rtio_durability.try_advance(&fs, None).unwrap(), 1);
+        assert_eq!(fs.rtio_ref().durability.try_advance(&fs, None).unwrap(), 1);
         assert_eq!(disk.disk.flush_count() - before, 2);
-        assert_eq!(fs.rtio_worker_runtimes[2].durable_result_depth(), 1);
+        assert_eq!(fs.rtio_ref().worker_runtimes[2].durable_result_depth(), 1);
     }
 
     fn publish_test_data_complete_batch(fs: &Ext4, owner: usize, pages: usize) {
@@ -2645,94 +2557,94 @@ pub(super) mod tests {
                 status: BioStatus::Complete,
                 pages: Vec::new(),
             },
-            &fs.rtio_worker_runtimes[owner],
-            &fs.rtio_durability,
+            &fs.rtio_ref().worker_runtimes[owner],
+            &fs.rtio_ref().durability,
         );
     }
 
     #[ktest]
     fn rnvpce_durability_coalescing_defers_small_epoch_with_pending_data() {
         let (fs, disk) = cross_queue_fixture(0xf1);
-        fs.rtio_durability.note_submitted_pages(2);
+        fs.rtio_ref().durability.note_submitted_pages(2);
         publish_test_data_complete_batch(&fs, 0, 1);
 
         let before = disk.disk.flush_count();
         assert_eq!(
-            fs.rtio_durability
+            fs.rtio_ref().durability
                 .try_advance_background(&fs, Some(0))
                 .unwrap(),
             0
         );
         assert_eq!(disk.disk.flush_count(), before);
-        assert_eq!(fs.rtio_durability.pending_data_page_count(), 1);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 1);
-        assert_eq!(fs.rtio_worker_runtimes[0].data_complete_depth(), 1);
+        assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 1);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 1);
+        assert_eq!(fs.rtio_ref().worker_runtimes[0].data_complete_depth(), 1);
     }
 
     #[ktest]
     fn rnvpce_durability_busy_worker_does_not_mistake_no_pending_bio_for_idle() {
         let (fs, disk) = cross_queue_fixture(0xf5);
-        fs.rtio_durability.note_submitted_pages(1);
+        fs.rtio_ref().durability.note_submitted_pages(1);
         publish_test_data_complete_batch(&fs, 0, 1);
 
         let before = disk.disk.flush_count();
         assert_eq!(
-            fs.rtio_durability
+            fs.rtio_ref().durability
                 .try_advance_background(&fs, Some(0))
                 .unwrap(),
             0
         );
         assert_eq!(disk.disk.flush_count(), before);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 1);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 1);
     }
 
     #[ktest]
     fn rnvpce_durability_coalescing_flushes_tail_without_pending_data() {
         let (fs, disk) = cross_queue_fixture(0xf2);
-        fs.rtio_durability.note_submitted_pages(1);
+        fs.rtio_ref().durability.note_submitted_pages(1);
         publish_test_data_complete_batch(&fs, 0, 1);
 
         let before = disk.disk.flush_count();
         assert_eq!(
-            fs.rtio_durability
+            fs.rtio_ref().durability
                 .try_advance_idle(&fs, Some(0), 0)
                 .unwrap(),
             1
         );
         assert_eq!(disk.disk.flush_count() - before, 1);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 0);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
     }
 
     #[ktest]
     fn rnvpce_durability_coalescing_flushes_full_epoch_with_pending_data() {
         let (fs, disk) = cross_queue_fixture(0xf3);
-        fs.rtio_durability
+        fs.rtio_ref().durability
             .note_submitted_pages(MIGRATION_BATCH_PAGES + 1);
         publish_test_data_complete_batch(&fs, 0, MIGRATION_BATCH_PAGES);
 
         let before = disk.disk.flush_count();
         assert_eq!(
-            fs.rtio_durability
+            fs.rtio_ref().durability
                 .try_advance_background(&fs, Some(0))
                 .unwrap(),
             MIGRATION_BATCH_PAGES
         );
         assert_eq!(disk.disk.flush_count() - before, 1);
-        assert_eq!(fs.rtio_durability.pending_data_page_count(), 1);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 0);
+        assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 1);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
     }
 
     #[ktest]
     fn rnvpce_durability_force_advance_ignores_coalescing_threshold() {
         let (fs, disk) = cross_queue_fixture(0xf4);
-        fs.rtio_durability.note_submitted_pages(2);
+        fs.rtio_ref().durability.note_submitted_pages(2);
         publish_test_data_complete_batch(&fs, 0, 1);
 
         let before = disk.disk.flush_count();
-        assert_eq!(fs.rtio_durability.try_advance(&fs, None).unwrap(), 1);
+        assert_eq!(fs.rtio_ref().durability.try_advance(&fs, None).unwrap(), 1);
         assert_eq!(disk.disk.flush_count() - before, 1);
-        assert_eq!(fs.rtio_durability.pending_data_page_count(), 1);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 0);
+        assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 1);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
     }
 
     // Catches sync passing active workers, admitting a late worker while
@@ -2756,8 +2668,8 @@ pub(super) mod tests {
         })
         .spawn();
         wait_for_queue_test(|| disk.entered_writes.load(Ordering::Acquire) == 0b01);
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 1);
-        assert!(fs.nv_completion_queue.lock().is_empty());
+        assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 1);
+        assert!(fs.rtio_ref().completion_queue.lock().is_empty());
         let sync_done = Arc::new(AtomicBool::new(false));
         disk.pause_flush.store(true, Ordering::Release);
         let sync_fs = fs.clone();
@@ -2767,7 +2679,7 @@ pub(super) mod tests {
             sync_done_for_thread.store(true, Ordering::Release);
         })
         .spawn();
-        wait_for_queue_test(|| fs.nv_migration_gate.is_quiescing_for_test());
+        wait_for_queue_test(|| fs.rtio_ref().migration_gate.is_quiescing_for_test());
 
         let late_state = Arc::new(AtomicUsize::new(0));
         let late_fs = fs.clone();
@@ -2793,12 +2705,12 @@ pub(super) mod tests {
         // quiesced the workers.  Their allocation-group leases may overlap the
         // remaining dirty page, so submitting that page before this durability
         // point can fail spuriously with EBUSY.
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 1);
-        assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
-        assert_eq!(fs.nv_reclaim_queue.total_ready_units(), 0);
+        assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 1);
+        assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+        assert_eq!(fs.rtio_ref().reclaim_queue.total_ready_units(), 0);
         assert!(!sync_done.load(Ordering::Acquire));
         assert_eq!(late_state.load(Ordering::Acquire), 1);
-        assert!(fs.nv_migration_gate.is_quiescing_for_test());
+        assert!(fs.rtio_ref().migration_gate.is_quiescing_for_test());
         let writes = disk.writes.lock();
         assert_eq!(writes.len(), 1);
         assert_eq!(
@@ -2823,20 +2735,20 @@ pub(super) mod tests {
         });
         sync.join();
         late_worker.join();
-        assert!(!fs.nv_migration_gate.is_quiescing_for_test());
-        assert_eq!(fs.nv_in_flight.load(Ordering::Acquire), 0);
-        assert_eq!(fs.nv_reclaim_pending.load(Ordering::Acquire), 0);
-        assert!(fs.nv_completion_queue.lock().is_empty());
-        assert_eq!(fs.rtio_durability.ready_batch_count(), 0);
-        assert_eq!(fs.rtio_durability.pending_data_page_count(), 0);
-        assert_eq!(fs.rtio_durability.ready_page_count(), 0);
-        for runtime in fs.rtio_worker_runtimes.iter() {
+        assert!(!fs.rtio_ref().migration_gate.is_quiescing_for_test());
+        assert_eq!(fs.rtio_ref().in_flight.load(Ordering::Acquire), 0);
+        assert_eq!(fs.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+        assert!(fs.rtio_ref().completion_queue.lock().is_empty());
+        assert_eq!(fs.rtio_ref().durability.ready_batch_count(), 0);
+        assert_eq!(fs.rtio_ref().durability.pending_data_page_count(), 0);
+        assert_eq!(fs.rtio_ref().durability.ready_page_count(), 0);
+        for runtime in fs.rtio_ref().worker_runtimes.iter() {
             assert_eq!(runtime.data_complete_depth(), 0);
             assert_eq!(runtime.durable_result_depth(), 0);
         }
-        assert_eq!(fs.nv_reclaim_queue.total_ready_units(), 0);
+        assert_eq!(fs.rtio_ref().reclaim_queue.total_ready_units(), 0);
         assert_eq!(fs.process_nv_completions().unwrap(), 0);
-        for worker_id in 0..fs.nv_reclaim_queue.worker_count() {
+        for worker_id in 0..fs.rtio_ref().reclaim_queue.worker_count() {
             assert_eq!(fs.help_nv_reclaim(worker_id, 3).unwrap(), 0);
         }
     }

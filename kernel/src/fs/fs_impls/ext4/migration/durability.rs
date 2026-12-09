@@ -11,6 +11,7 @@ use crate::{
     fs::{
         fs_impls::ext4::fs::Ext4,
         rnvpc::batch_metrics::{self, Phase},
+        rnvpc::rtio::RtioFilesystemOps,
     },
     prelude::*,
 };
@@ -111,7 +112,7 @@ impl DurabilityArbiter {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
         if let Some(worker_id) = contender {
-            fs.rtio_profile.record_leader_attempt(worker_id, won);
+            fs.rtio_ref().profile().record_leader_attempt(worker_id, won);
         }
         if !won {
             return Ok(0);
@@ -121,7 +122,7 @@ impl DurabilityArbiter {
         self.leader.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::AcqRel);
         if self.ready_batch_count() != 0 {
-            for worker in fs.rtio_worker_runtimes.iter() {
+            for worker in fs.rtio_ref().worker_runtimes.iter() {
                 if worker.data_complete_depth() != 0 {
                     worker.wake();
                     break;
@@ -133,7 +134,7 @@ impl DurabilityArbiter {
 
     fn advance_as_leader(&self, fs: &Ext4) -> Result<usize> {
         let mut batches = Vec::new();
-        for worker in fs.rtio_worker_runtimes.iter() {
+        for worker in fs.rtio_ref().worker_runtimes.iter() {
             batches.extend(worker.take_data_complete());
         }
         if batches.is_empty() {
@@ -166,7 +167,7 @@ impl DurabilityArbiter {
         if !successful.is_empty() {
             let started = batch_metrics::now();
             let device_flush_started = pp::now();
-            flush_failed = !matches!(fs.block_device().sync(), Ok(BioStatus::Complete));
+            flush_failed = fs.rtio_ref().ops().flush_device().is_err();
             pp::NV_DEVICE_FLUSH.record_since(device_flush_started, successful_pages);
             batch_metrics::elapsed(Phase::DataBarrier, started);
         }
@@ -199,7 +200,8 @@ impl DurabilityArbiter {
             .owner_worker_id()
             .ok_or_else(|| Error::with_message(Errno::EUCLEAN, "rTIO batch lost owner"))?;
         let runtime = fs
-            .rtio_worker_runtimes
+            .rtio_ref()
+            .worker_runtimes
             .get(owner)
             .ok_or_else(|| Error::with_message(Errno::EUCLEAN, "rTIO owner is out of range"))?;
         runtime.publish_durable_result(DurableBatchResult {

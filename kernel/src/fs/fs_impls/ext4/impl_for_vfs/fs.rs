@@ -70,9 +70,9 @@ impl FileSystem for Ext4 {
         dump_latency_stats_once();
         super::super::pipeline_profile::dump_snapshot(
             self.block_device().as_ref(),
-            &self.rtio_profile,
+            self.rtio_ref().profile(),
             self.rnvpc_fs_id(),
-            &self.rtio_worker_runtimes,
+            &self.rtio_ref().worker_runtimes,
         );
         super::super::fs::dump_nvpage_profile();
         Ok(())
