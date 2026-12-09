@@ -932,6 +932,12 @@ fn rnvpce_write_chunk_len(offset: usize, remaining: usize) -> Result<usize> {
         .ok_or_else(|| Error::new(Errno::EOVERFLOW))
 }
 
+/// Identifies the private restart marker used when rTIO claims an NV redirect
+/// entry after the foreground overlap check but before commit.
+fn is_rnvpce_commit_migration_conflict(error: &Error) -> bool {
+    error.error() == Errno::ERESTARTSYS
+}
+
 struct RnvpceWriteRange {
     write_len: usize,
     end: usize,
@@ -2566,11 +2572,32 @@ impl Inode {
                 span_preparation: spans,
                 reservation,
             };
+            // Sample before the non-blocking commit attempt.  If rTIO wins
+            // the redirect-entry race, this epoch lets the slow path wait
+            // without missing a migration transition that completed between
+            // the failed attempt and waiter installation.
+            let lease_epoch = control.pool.data_page_lease_epoch();
             let commit_started = pp::now();
             let committed = self.commit_rnvpce_native_write(&control, reader, &mut inner, prepared);
             pp::NV_FOREGROUND_WRITE_COMMIT.record_since(commit_started, control.range.write_len);
-            return committed
-                .inspect_err(|error| error!("rNVPCe native write commit failed: {error:?}"));
+            match committed {
+                Ok(copied) => return Ok(copied),
+                Err(error) if is_rnvpce_commit_migration_conflict(&error) => {
+                    // The conflict is detected before user bytes or persistent
+                    // state are consumed.  Drop the inode lock and the commit
+                    // attempt's rollback-safe reservations before waiting;
+                    // migration completion may need the same inode metadata.
+                    drop(inner);
+                    control
+                        .fs
+                        .wait_for_nv_migration_progress(&control.pool, lease_epoch)?;
+                    continue;
+                }
+                Err(error) => {
+                    error!("rNVPCe native write commit failed: {error:?}");
+                    return Err(error);
+                }
+            }
         }
     }
 
@@ -6316,6 +6343,19 @@ mod write_tests {
         }
         assert_eq!(chunks, vec![128 * PAGE_SIZE, 128 * PAGE_SIZE]);
         assert_eq!(offset, 1024 * 1024);
+    }
+
+    /// A redirect-entry migration race is an internal restart condition.  A
+    /// generic `EAGAIN` may arise after other commit work and must not be
+    /// mistaken for the pre-copy race.
+    #[ktest]
+    fn rnvpce_commit_migration_conflict_is_an_internal_retry() {
+        assert!(is_rnvpce_commit_migration_conflict(&Error::new(
+            Errno::ERESTARTSYS
+        )));
+        assert!(!is_rnvpce_commit_migration_conflict(&Error::new(
+            Errno::EAGAIN
+        )));
     }
 
     /// A fixture with a realistic bitmap and an empty regular file at `FILE_INO`.

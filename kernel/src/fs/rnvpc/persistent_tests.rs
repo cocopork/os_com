@@ -133,15 +133,15 @@ fn rnvpce_final_format_rejects_legacy_records() {
     // destructive header mutation above, then verify the final redirect wire
     // format has only the three states required by delayed allocation.
     rnvpce_old_image_version_is_rejected();
-    use super::descriptor::{NvRedirectExtentRecord, NvRedirectLatestCopy};
+    use super::descriptor::{NvRedirectExtentRecord, NvRedirectLatestState};
     assert_eq!(core::mem::size_of::<NvRedirectExtentRecord>(), 64);
     for state in [
-        NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
-        NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
-        NvRedirectLatestCopy::LatestOnSsdPendingFree,
+        NvRedirectLatestState::NvLatestSsdUnallocated,
+        NvRedirectLatestState::NvLatestSsdMapped,
+        NvRedirectLatestState::SsdLatestMapped,
     ] {
         let record = NvRedirectExtentRecord::new(1, 2, 3, 4, 5, state).unwrap();
-        assert_eq!(record.latest_copy().unwrap(), state);
+        assert_eq!(record.latest_state().unwrap(), state);
     }
 }
 
@@ -801,6 +801,21 @@ fn rnvpce_local_metadata_wal_crash() {
         let mut bytes = [0u8; PAGE_SIZE];
         recovered.read_native_metadata(key, &mut bytes).unwrap();
         assert_eq!([bytes[offset], bytes[offset + 128]], expected);
+        let mut expected_slot = [0u8; 256];
+        expected_slot[0] = expected[0];
+        expected_slot[128] = expected[1];
+        assert_eq!(&bytes[offset..offset + length], &expected_slot);
+        assert_eq!(recovered.metadata_wal_active_records_for_test(), 0);
+
+        // Recovery must retire the WAL record durably. Replaying recovery a
+        // second time must neither roll back a committed update nor alter an
+        // already restored pre-commit image.
+        drop(recovered);
+        image.simulate_crash();
+        let recovered = Arc::new(Rnvpc::recover(Arc::new(image.attach()), config, None).unwrap());
+        bytes.fill(0);
+        recovered.read_native_metadata(key, &mut bytes).unwrap();
+        assert_eq!(&bytes[offset..offset + length], &expected_slot);
         assert_eq!(recovered.metadata_wal_active_records_for_test(), 0);
     }
 }

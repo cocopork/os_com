@@ -248,7 +248,7 @@ Plan 018's reclaim ordering remains unchanged:
 
 ```text
 SSD device flush
-  -> entry latest-copy location = LatestOnSsdPendingFree; persist
+  -> entry latest-copy location = SsdLatestMapped; persist
   -> exclude/wait readers
   -> clear the entry head selector; persist and fence
   -> return the complete NV slot range

@@ -12,6 +12,7 @@ use ostd::{cpu::CpuId, util::id_set::Id};
 use crate::prelude::*;
 
 pub(crate) const ENABLED: bool = false;
+const RTIO_DIAGNOSTICS_ENABLED: bool = false;
 const HISTOGRAM_BINS: usize = 48;
 const METRIC_SHARDS: usize = 64;
 
@@ -112,7 +113,7 @@ impl MetricShard {
 
 #[inline]
 pub(crate) fn now() -> u64 {
-    if ENABLED {
+    if rtio_metrics_enabled() {
         aster_time::read_monotonic_time().as_nanos() as u64
     } else {
         0
@@ -248,6 +249,186 @@ pub(crate) static NV_READ_WINDOW_IO: Metric = Metric::new();
 pub(crate) static NV_READ_WINDOW_PUBLISH: Metric = Metric::new();
 pub(crate) static NV_READ_DEVICE_IO: Metric = Metric::new();
 
+const MAX_PROFILED_RTIO_WORKERS: usize = 16;
+const MAX_PROFILED_CPUS: usize = 128;
+
+#[derive(Clone, Copy)]
+pub(crate) enum RtioWakeSource {
+    Directed,
+    DataComplete,
+    DurableResult,
+    Durability,
+}
+
+struct RtioWorkerScheduleMetrics {
+    wake_requests: AtomicU64,
+    wake_signals: AtomicU64,
+    wake_coalesced: AtomicU64,
+    directed_requests: AtomicU64,
+    data_complete_requests: AtomicU64,
+    durable_result_requests: AtomicU64,
+    durability_requests: AtomicU64,
+    service_rounds: AtomicU64,
+    serviced_wakes: AtomicU64,
+    wake_to_service_total_ns: AtomicU64,
+    wake_to_service_max_ns: AtomicU64,
+    pending_since_ns: AtomicU64,
+    cpu_rounds: [AtomicU64; MAX_PROFILED_CPUS],
+}
+
+impl RtioWorkerScheduleMetrics {
+    const fn new() -> Self {
+        Self {
+            wake_requests: AtomicU64::new(0),
+            wake_signals: AtomicU64::new(0),
+            wake_coalesced: AtomicU64::new(0),
+            directed_requests: AtomicU64::new(0),
+            data_complete_requests: AtomicU64::new(0),
+            durable_result_requests: AtomicU64::new(0),
+            durability_requests: AtomicU64::new(0),
+            service_rounds: AtomicU64::new(0),
+            serviced_wakes: AtomicU64::new(0),
+            wake_to_service_total_ns: AtomicU64::new(0),
+            wake_to_service_max_ns: AtomicU64::new(0),
+            pending_since_ns: AtomicU64::new(0),
+            cpu_rounds: [const { AtomicU64::new(0) }; MAX_PROFILED_CPUS],
+        }
+    }
+}
+
+static RTIO_WORKER_SCHEDULE: [RtioWorkerScheduleMetrics; MAX_PROFILED_RTIO_WORKERS] =
+    [const { RtioWorkerScheduleMetrics::new() }; MAX_PROFILED_RTIO_WORKERS];
+
+pub(crate) struct RtioWorkerScheduleSnapshot<'a> {
+    pub(crate) wake_requests: u64,
+    pub(crate) wake_signals: u64,
+    pub(crate) wake_coalesced: u64,
+    pub(crate) directed_requests: u64,
+    pub(crate) data_complete_requests: u64,
+    pub(crate) durable_result_requests: u64,
+    pub(crate) durability_requests: u64,
+    pub(crate) service_rounds: u64,
+    pub(crate) serviced_wakes: u64,
+    pub(crate) wake_to_service_total_ns: u64,
+    pub(crate) wake_to_service_max_ns: u64,
+    metrics: &'a RtioWorkerScheduleMetrics,
+}
+
+impl RtioWorkerScheduleSnapshot<'_> {
+    pub(crate) fn cpu_rounds(&self, cpu: usize) -> u64 {
+        self.metrics
+            .cpu_rounds
+            .get(cpu)
+            .map_or(0, |rounds| rounds.load(Ordering::Relaxed))
+    }
+}
+
+fn record_rtio_worker_wake_at(
+    worker_id: usize,
+    source: RtioWakeSource,
+    signaled: bool,
+    at_ns: u64,
+) {
+    let Some(worker) = RTIO_WORKER_SCHEDULE.get(worker_id) else {
+        return;
+    };
+    worker.wake_requests.fetch_add(1, Ordering::Relaxed);
+    match source {
+        RtioWakeSource::Directed => &worker.directed_requests,
+        RtioWakeSource::DataComplete => &worker.data_complete_requests,
+        RtioWakeSource::DurableResult => &worker.durable_result_requests,
+        RtioWakeSource::Durability => &worker.durability_requests,
+    }
+    .fetch_add(1, Ordering::Relaxed);
+    if signaled {
+        worker.wake_signals.fetch_add(1, Ordering::Relaxed);
+        let _ = worker.pending_since_ns.compare_exchange(
+            0,
+            at_ns,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    } else {
+        worker.wake_coalesced.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn record_rtio_worker_wake(worker_id: usize, source: RtioWakeSource, signaled: bool) {
+    if rtio_metrics_enabled() {
+        record_rtio_worker_wake_at(worker_id, source, signaled, now());
+    }
+}
+
+fn record_rtio_worker_service_at(worker_id: usize, cpu: usize, at_ns: u64) {
+    let Some(worker) = RTIO_WORKER_SCHEDULE.get(worker_id) else {
+        return;
+    };
+    worker.service_rounds.fetch_add(1, Ordering::Relaxed);
+    if let Some(rounds) = worker.cpu_rounds.get(cpu) {
+        rounds.fetch_add(1, Ordering::Relaxed);
+    }
+    let pending_since = worker.pending_since_ns.swap(0, Ordering::Relaxed);
+    if pending_since != 0 {
+        let elapsed = at_ns.saturating_sub(pending_since);
+        worker.serviced_wakes.fetch_add(1, Ordering::Relaxed);
+        worker
+            .wake_to_service_total_ns
+            .fetch_add(elapsed, Ordering::Relaxed);
+        worker
+            .wake_to_service_max_ns
+            .fetch_max(elapsed, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn record_rtio_worker_service(worker_id: usize) {
+    if rtio_metrics_enabled() {
+        record_rtio_worker_service_at(worker_id, CpuId::current_racy().as_usize(), now());
+    }
+}
+
+fn rtio_worker_schedule_snapshot(worker_id: usize) -> Option<RtioWorkerScheduleSnapshot<'static>> {
+    let worker = RTIO_WORKER_SCHEDULE.get(worker_id)?;
+    Some(RtioWorkerScheduleSnapshot {
+        wake_requests: worker.wake_requests.load(Ordering::Relaxed),
+        wake_signals: worker.wake_signals.load(Ordering::Relaxed),
+        wake_coalesced: worker.wake_coalesced.load(Ordering::Relaxed),
+        directed_requests: worker.directed_requests.load(Ordering::Relaxed),
+        data_complete_requests: worker.data_complete_requests.load(Ordering::Relaxed),
+        durable_result_requests: worker.durable_result_requests.load(Ordering::Relaxed),
+        durability_requests: worker.durability_requests.load(Ordering::Relaxed),
+        service_rounds: worker.service_rounds.load(Ordering::Relaxed),
+        serviced_wakes: worker.serviced_wakes.load(Ordering::Relaxed),
+        wake_to_service_total_ns: worker.wake_to_service_total_ns.load(Ordering::Relaxed),
+        wake_to_service_max_ns: worker.wake_to_service_max_ns.load(Ordering::Relaxed),
+        metrics: worker,
+    })
+}
+
+#[cfg(ktest)]
+fn reset_rtio_worker_schedule_for_test() {
+    for worker in &RTIO_WORKER_SCHEDULE {
+        for counter in [
+            &worker.wake_requests,
+            &worker.wake_signals,
+            &worker.wake_coalesced,
+            &worker.directed_requests,
+            &worker.data_complete_requests,
+            &worker.durable_result_requests,
+            &worker.durability_requests,
+            &worker.service_rounds,
+            &worker.serviced_wakes,
+            &worker.wake_to_service_total_ns,
+            &worker.wake_to_service_max_ns,
+            &worker.pending_since_ns,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+        for rounds in &worker.cpu_rounds {
+            rounds.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 struct RtioMultiWorkerMetrics {
     configured_workers: AtomicU64,
     active_workers: AtomicU64,
@@ -340,7 +521,7 @@ pub(crate) struct RtioMultiWorkerSnapshot {
 }
 
 const fn rtio_metrics_enabled() -> bool {
-    ENABLED || cfg!(ktest)
+    ENABLED || RTIO_DIAGNOSTICS_ENABLED || cfg!(ktest)
 }
 
 pub(crate) fn configure_rtio_workers(workers: usize) {
@@ -755,8 +936,19 @@ impl RtioQueueProfile {
                     )
                 })
                 .unwrap_or_default();
+            let schedule = rtio_worker_schedule_snapshot(worker_id).unwrap();
+            let mut cpu_rounds = String::new();
+            for cpu in 0..MAX_PROFILED_CPUS {
+                let rounds = schedule.cpu_rounds(cpu);
+                if rounds != 0 {
+                    if !cpu_rounds.is_empty() {
+                        cpu_rounds.push(',');
+                    }
+                    let _ = write!(cpu_rounds, "{}:{}", cpu, rounds);
+                }
+            }
             ostd::error!(
-                "[PIPELINE] name=rtio_worker device={} worker={} queue={} submitted_pages={} submitted_bios={} leader_attempts={} leader_wins={} completion_batches={} completion_pages={} max_data_complete_depth={} max_durable_result_depth={} data_complete_depth={} durable_result_depth={} owned_inodes={} queued_dirty_pages={} in_flight_pages={} completion_pending_pages={} ready_inode_dequeues={} ready_inode_empty={} ready_inode_invalid={} entry_state_conflicts={}",
+                "[PIPELINE] name=rtio_worker device={} worker={} queue={} submitted_pages={} submitted_bios={} leader_attempts={} leader_wins={} completion_batches={} completion_pages={} max_data_complete_depth={} max_durable_result_depth={} data_complete_depth={} durable_result_depth={} owned_inodes={} queued_dirty_pages={} in_flight_pages={} completion_pending_pages={} ready_inode_dequeues={} ready_inode_empty={} ready_inode_invalid={} entry_state_conflicts={} wake_requests={} wake_signals={} wake_coalesced={} directed_wakes={} data_complete_wakes={} durable_result_wakes={} durability_wakes={} service_rounds={} serviced_wakes={} wake_to_service_total_ns={} wake_to_service_max_ns={} cpu_rounds={}",
                 device.name(),
                 worker_id,
                 worker_id,
@@ -778,6 +970,18 @@ impl RtioQueueProfile {
                 load.ready_inode_empty,
                 load.ready_inode_invalid,
                 load.entry_state_conflicts,
+                schedule.wake_requests,
+                schedule.wake_signals,
+                schedule.wake_coalesced,
+                schedule.directed_requests,
+                schedule.data_complete_requests,
+                schedule.durable_result_requests,
+                schedule.durability_requests,
+                schedule.service_rounds,
+                schedule.serviced_wakes,
+                schedule.wake_to_service_total_ns,
+                schedule.wake_to_service_max_ns,
+                cpu_rounds,
             );
         }
         // Queue snapshots are taken only at the existing report boundary.
@@ -818,11 +1022,12 @@ pub(super) fn dump_snapshot(
     fs_id: u64,
     runtimes: &[Arc<super::migration::worker::RtioWorkerRuntime>],
 ) {
-    if !ENABLED {
+    if !rtio_metrics_enabled() {
         return;
     }
     queues.dump_snapshot(device, fs_id, runtimes);
-    if NATIVE_FOREGROUND_TOTAL.count() == 0
+    if ENABLED
+        && NATIVE_FOREGROUND_TOTAL.count() == 0
         && NV_FOREGROUND_TOTAL.count() == 0
         && NATIVE_READ_TOTAL.count() == 0
         && NATIVE_DIRECT_READ_PLAN.count() == 0
@@ -1140,5 +1345,27 @@ mod tests {
         assert_eq!(second.leader_attempts, 1);
         assert_eq!(second.leader_wins, 0);
         assert_eq!(second.completion_pages, 0);
+    }
+
+    #[ktest]
+    fn rtio_worker_wake_diagnostics_account_for_coalescing_delay_and_cpu() {
+        reset_rtio_worker_schedule_for_test();
+        record_rtio_worker_wake_at(2, RtioWakeSource::Directed, true, 100);
+        record_rtio_worker_wake_at(2, RtioWakeSource::Directed, false, 110);
+        record_rtio_worker_wake_at(2, RtioWakeSource::DataComplete, true, 120);
+        record_rtio_worker_service_at(2, 7, 180);
+
+        let snapshot = rtio_worker_schedule_snapshot(2).unwrap();
+        assert_eq!(snapshot.wake_requests, 3);
+        assert_eq!(snapshot.wake_signals, 2);
+        assert_eq!(snapshot.wake_coalesced, 1);
+        assert_eq!(snapshot.directed_requests, 2);
+        assert_eq!(snapshot.data_complete_requests, 1);
+        assert_eq!(snapshot.service_rounds, 1);
+        assert_eq!(snapshot.serviced_wakes, 1);
+        assert_eq!(snapshot.wake_to_service_total_ns, 80);
+        assert_eq!(snapshot.wake_to_service_max_ns, 80);
+        assert_eq!(snapshot.cpu_rounds(7), 1);
+        assert_eq!(snapshot.cpu_rounds(6), 0);
     }
 }

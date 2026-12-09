@@ -2538,7 +2538,7 @@ fn begin_plan_nv_mutations(
                     .map_err(|error| {
                         if error.error() == Errno::EBUSY {
                             Error::with_message(
-                                Errno::EAGAIN,
+                                Errno::ERESTARTSYS,
                                 "NV extent entry migration won the foreground write race",
                             )
                         } else {

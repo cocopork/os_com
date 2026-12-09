@@ -15,7 +15,7 @@ use super::{
     backend::NvMemoryBackend,
     config::{NvSimMode, RnvpcConfig},
     data_page::DataPageState,
-    descriptor::{NvDescriptor, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
+    descriptor::{NvDescriptor, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestState},
     dram::{DramNvBackend, DramNvImage},
     extent_mutation::ExtentMutation,
     fault::{FaultPoint, FaultSpec},
@@ -55,7 +55,7 @@ fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
             0,
             2,
             1,
-            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+            NvRedirectLatestState::NvLatestSsdUnallocated,
         )
         .unwrap(),
         NvRedirectExtentRecord::new(
@@ -64,27 +64,20 @@ fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
             2,
             3,
             3,
-            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+            NvRedirectLatestState::NvLatestSsdUnallocated,
         )
         .unwrap(),
         // An existing SSD mapping and another filesystem consume no delayed
         // allocation credit for this mount.
-        NvRedirectExtentRecord::new(
-            FS_ID,
-            11,
-            5,
-            7,
-            6,
-            NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
-        )
-        .unwrap(),
+        NvRedirectExtentRecord::new(FS_ID, 11, 5, 7, 6, NvRedirectLatestState::NvLatestSsdMapped)
+            .unwrap(),
         NvRedirectExtentRecord::new(
             FS_ID + 1,
             12,
             0,
             9,
             20,
-            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+            NvRedirectLatestState::NvLatestSsdUnallocated,
         )
         .unwrap(),
     ];
@@ -96,22 +89,28 @@ fn rnvpce_ssd_admission_credits_rebuild_from_redirect_lengths() {
 
 #[ktest]
 fn rnvpce_redirect_mapping_state() {
-    let record =
-        NvRedirectExtentRecord::new(1, 2, 3, 4, 10, NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
-            .unwrap();
+    let record = NvRedirectExtentRecord::new(
+        1,
+        2,
+        3,
+        4,
+        10,
+        NvRedirectLatestState::NvLatestSsdUnallocated,
+    )
+    .unwrap();
     assert_eq!(record.nv_slot_range().unwrap(), 10..14);
     assert_eq!(size_of::<NvRedirectExtentRecord>(), 64);
     assert_eq!(
-        record.latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+        record.latest_state().unwrap(),
+        NvRedirectLatestState::NvLatestSsdUnallocated
     );
     assert_eq!(
         record
-            .with_latest_copy(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)
+            .with_latest_state(NvRedirectLatestState::NvLatestSsdMapped)
             .unwrap()
-            .latest_copy()
+            .latest_state()
             .unwrap(),
-        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+        NvRedirectLatestState::NvLatestSsdMapped
     );
 }
 
@@ -132,7 +131,7 @@ fn rnvpce_foreground_delayed_allocation() {
         0,
         32,
         1,
-        NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+        NvRedirectLatestState::NvLatestSsdUnallocated,
     )
     .unwrap()];
     assert_eq!(
@@ -144,9 +143,15 @@ fn rnvpce_foreground_delayed_allocation() {
 
 #[ktest]
 fn rnvpce_migration_target_reservation() {
-    let record =
-        NvRedirectExtentRecord::new(1, 2, 0, 4, 10, NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
-            .unwrap();
+    let record = NvRedirectExtentRecord::new(
+        1,
+        2,
+        0,
+        4,
+        10,
+        NvRedirectLatestState::NvLatestSsdUnallocated,
+    )
+    .unwrap();
     let entry = DirtyNvExtentEntry::new(record).unwrap();
     entry
         .publish_ssd_mapping_runs(&[100..102, 200..202])
@@ -2339,8 +2344,8 @@ fn rnvpce_delayed_allocation_recovery() {
         .unwrap()
         .remove(0);
     assert_eq!(
-        entry.record_snapshot().unwrap().latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+        entry.record_snapshot().unwrap().latest_state().unwrap(),
+        NvRedirectLatestState::NvLatestSsdUnallocated
     );
     pool.retain_nv_entry_prefix(&entry, 2).unwrap();
     assert_eq!(entry.logical_range(), 0..2);
@@ -2400,8 +2405,8 @@ fn dirty_nv_entry_foreground_publishes_one_triple_contiguous_entry() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        persisted.latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+        persisted.latest_state().unwrap(),
+        NvRedirectLatestState::NvLatestSsdMapped
     );
     assert_eq!(persisted.logical_range().unwrap(), 0..32);
 }
@@ -3451,7 +3456,7 @@ fn rnvpce_recovery_rejects_equal_data_versions() {
 }
 
 #[ktest]
-fn rnvpce_recovery_keeps_all_redirect_latest_copy_states() {
+fn rnvpce_recovery_keeps_all_redirect_latest_states() {
     let (image, config, pool) = restartable_pool(8);
     drop(pool);
     for (slot, state) in [

@@ -18,19 +18,22 @@ const NV_DESCRIPTOR_MIGRATION_CREDIT_RELEASED: u16 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub(crate) enum NvRedirectLatestCopy {
-    LatestOnNvNoSsdMapping = 1,
-    LatestOnNvWithSsdMapping = 2,
-    LatestOnSsdPendingFree = 3,
+pub(crate) enum NvRedirectLatestState {
+    /// NVM contains the latest data and no SSD mapping has been published.
+    NvLatestSsdUnallocated = 1,
+    /// NVM contains the latest data and a complete SSD mapping is available.
+    NvLatestSsdMapped = 2,
+    /// SSD contains the latest data; the NV range may remain as a clean cache.
+    SsdLatestMapped = 3,
 }
 
-impl NvRedirectLatestCopy {
+impl NvRedirectLatestState {
     fn from_u8(value: u8) -> Result<Self> {
         match value {
-            1 => Ok(Self::LatestOnNvNoSsdMapping),
-            2 => Ok(Self::LatestOnNvWithSsdMapping),
-            3 => Ok(Self::LatestOnSsdPendingFree),
-            _ => return_errno_with_message!(Errno::EINVAL, "invalid NV redirect latest_copy"),
+            1 => Ok(Self::NvLatestSsdUnallocated),
+            2 => Ok(Self::NvLatestSsdMapped),
+            3 => Ok(Self::SsdLatestMapped),
+            _ => return_errno_with_message!(Errno::EINVAL, "invalid NV redirect latest state"),
         }
     }
 }
@@ -46,7 +49,7 @@ pub(crate) struct NvRedirectExtentRecord {
     magic: u64,
     version: u32,
     page_count: u16,
-    latest_copy: u8,
+    latest_state: u8,
     selector: u8,
     fs_id: u64,
     inode: u64,
@@ -67,7 +70,7 @@ impl NvRedirectExtentRecord {
         logical_start: u64,
         page_count: u16,
         nv_slot_start: u64,
-        latest_copy: NvRedirectLatestCopy,
+        latest_state: NvRedirectLatestState,
     ) -> Result<Self> {
         if page_count == 0 {
             return_errno_with_message!(Errno::EINVAL, "empty NV redirect extent");
@@ -85,7 +88,7 @@ impl NvRedirectExtentRecord {
             magic: NV_REDIRECT_EXTENT_MAGIC,
             version: NV_REDIRECT_EXTENT_VERSION,
             page_count,
-            latest_copy: latest_copy as u8,
+            latest_state: latest_state as u8,
             selector: 1,
             fs_id,
             inode,
@@ -118,7 +121,7 @@ impl NvRedirectExtentRecord {
             self.logical_start,
             page_count,
             self.nv_slot_start,
-            self.latest_copy()?,
+            self.latest_state()?,
         )
     }
 
@@ -135,8 +138,8 @@ impl NvRedirectExtentRecord {
         self.nv_slot_start
     }
 
-    pub(crate) fn latest_copy(&self) -> Result<NvRedirectLatestCopy> {
-        NvRedirectLatestCopy::from_u8(self.latest_copy)
+    pub(crate) fn latest_state(&self) -> Result<NvRedirectLatestState> {
+        NvRedirectLatestState::from_u8(self.latest_state)
     }
 
     pub(crate) const fn selector_is_valid(&self) -> bool {
@@ -147,14 +150,14 @@ impl NvRedirectExtentRecord {
         self.magic == 0 && self.selector == 0
     }
 
-    pub(crate) fn with_latest_copy(&self, latest_copy: NvRedirectLatestCopy) -> Result<Self> {
+    pub(crate) fn with_latest_state(&self, latest_state: NvRedirectLatestState) -> Result<Self> {
         Self::new(
             self.fs_id,
             self.inode,
             self.logical_start,
             self.page_count,
             self.nv_slot_start,
-            latest_copy,
+            latest_state,
         )
     }
 
@@ -181,7 +184,7 @@ impl NvRedirectExtentRecord {
             self.logical_start,
             self.page_count,
             self.nv_slot_start,
-            self.latest_copy()?,
+            self.latest_state()?,
         )?;
         if self.magic != NV_REDIRECT_EXTENT_MAGIC
             || self.version != NV_REDIRECT_EXTENT_VERSION
@@ -388,7 +391,7 @@ impl NvDescriptor {
         self.ssd_backing_block = target;
         self.flags |= NV_DESCRIPTOR_MIGRATION_TARGET;
         match self.state()? {
-            // Migration ownership is a DRAM range lease. Persistent latest_copy
+            // Migration ownership is a DRAM range lease. Persistent latest state
             // stays NvDirty until exact SSD publication retires the redirect.
             NvObjectState::NvDirty | NvObjectState::NvWriteback => Ok(()),
             _ => return_errno_with_message!(Errno::EINVAL, "invalid migration target state"),

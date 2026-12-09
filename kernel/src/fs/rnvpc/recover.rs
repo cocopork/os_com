@@ -21,7 +21,7 @@ use super::{
 };
 use super::{
     capacity::PoolClass,
-    descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
+    descriptor::{NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestState},
     frame::{FIXED_INODE_LOGICAL_INDEX, Rnvpc},
     index::PageKey,
     native_metadata::{is_native_image_object_key, is_native_residency_object_key},
@@ -159,7 +159,7 @@ pub(super) fn scan(engine: &PersistEngine, capacity_pages: usize) -> Result<Reco
             if !redirect_slots.insert(slot) {
                 return_errno_with_message!(Errno::EUCLEAN, "redirect extents overlap NV slots");
             }
-            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnSsdPendingFree {
+            if record.latest_state()? == NvRedirectLatestState::SsdLatestMapped {
                 pending_free_slots.insert(slot);
             }
         }
@@ -259,7 +259,7 @@ pub(crate) fn mapping_free_ssd_admission_credits(
 ) -> Result<u64> {
     redirects.iter().try_fold(0u64, |total, record| {
         if record.fs_id() != fs_id
-            || record.latest_copy()? != NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+            || record.latest_state()? != NvRedirectLatestState::NvLatestSsdUnallocated
         {
             return Ok(total);
         }

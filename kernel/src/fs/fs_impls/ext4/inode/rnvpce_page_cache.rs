@@ -511,7 +511,7 @@ mod tests {
     use super::{RnvpceNvPage, RnvpcePageBacking, RnvpcePageCache, RnvpcePageSlot};
     use crate::{
         fs::rnvpc::{
-            descriptor::{NvRedirectExtentRecord, NvRedirectLatestCopy},
+            descriptor::{NvRedirectExtentRecord, NvRedirectLatestState},
             redirect_index::DirtyNvExtentEntry,
         },
         prelude::*,
@@ -683,15 +683,9 @@ mod tests {
     #[ktest]
     fn rnvpce_clean_nv_recency_starts_at_publication() {
         let cache = RnvpcePageCache::new();
-        let record = NvRedirectExtentRecord::new(
-            1,
-            2,
-            7,
-            1,
-            11,
-            NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
-        )
-        .unwrap();
+        let record =
+            NvRedirectExtentRecord::new(1, 2, 7, 1, 11, NvRedirectLatestState::NvLatestSsdMapped)
+                .unwrap();
         let entry = Arc::new(DirtyNvExtentEntry::new(record).unwrap());
         entry.publish_ssd_mapping_start(13).unwrap();
         let loading = cache.get_or_reserve_loading(7).unwrap();

@@ -10,7 +10,7 @@ use core::{
 use ostd::sync::WaitQueue;
 
 use super::{
-    descriptor::{NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy},
+    descriptor::{NvObjectState, NvRedirectExtentRecord, NvRedirectLatestState},
     index::PageKey,
     metadata::PersistentObjectRef,
 };
@@ -66,6 +66,9 @@ impl NvExtentEntryState {
 pub(crate) struct DirtyNvExtentEntry {
     record: NvRedirectExtentRecord,
     committed_pages: AtomicU16,
+    /// Mirrors the durable record after migration installs an SSD mapping.
+    /// A redirtied entry must not reserve or consume SSD admission twice.
+    latest_state: AtomicU8,
     /// Volatile migration target cache. Persistent SSD identity lives only in
     /// the native EXT4 extent tree.
     ssd_mapping_start: AtomicU64,
@@ -91,15 +94,17 @@ impl DirtyNvExtentEntry {
 
     fn new_with_state(record: NvRedirectExtentRecord, state: NvExtentEntryState) -> Result<Self> {
         record.validate()?;
+        let latest_state = record.latest_state()?;
         if !matches!(
-            record.latest_copy()?,
-            NvRedirectLatestCopy::LatestOnNvNoSsdMapping
-                | NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            latest_state,
+            NvRedirectLatestState::NvLatestSsdUnallocated
+                | NvRedirectLatestState::NvLatestSsdMapped
         ) {
             return_errno_with_message!(Errno::EINVAL, "dirty entry is not NV current");
         }
         Ok(Self {
             committed_pages: AtomicU16::new(record.page_count()),
+            latest_state: AtomicU8::new(latest_state as u8),
             ssd_mapping_start: AtomicU64::new(0),
             ssd_mapping_runs: SpinLock::new(Vec::new()),
             record,
@@ -115,7 +120,36 @@ impl DirtyNvExtentEntry {
     }
 
     pub(crate) fn record_snapshot(&self) -> Result<NvRedirectExtentRecord> {
-        self.record.with_page_count(self.page_count())
+        self.record
+            .with_page_count(self.page_count())?
+            .with_latest_state(self.latest_state())
+    }
+
+    fn latest_state(&self) -> NvRedirectLatestState {
+        match self.latest_state.load(Ordering::Acquire) {
+            1 => NvRedirectLatestState::NvLatestSsdUnallocated,
+            2 => NvRedirectLatestState::NvLatestSsdMapped,
+            3 => NvRedirectLatestState::SsdLatestMapped,
+            _ => unreachable!("validated redirect entry has a known latest state"),
+        }
+    }
+
+    /// Advances the runtime view after the matching persistent record is durable.
+    pub(crate) fn publish_latest_state(&self, latest_state: NvRedirectLatestState) -> Result<()> {
+        let expected = NvRedirectLatestState::NvLatestSsdUnallocated as u8;
+        match self.latest_state.compare_exchange(
+            expected,
+            latest_state as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => Ok(()),
+            Err(current) if current == latest_state as u8 => Ok(()),
+            Err(_) => return_errno_with_message!(
+                Errno::ESTALE,
+                "redirect latest state changed before publication"
+            ),
+        }
     }
 
     pub(crate) fn state(&self) -> NvExtentEntryState {
@@ -358,13 +392,12 @@ impl DirtyNvExtentEntry {
         return_errno_with_message!(Errno::EBUSY, "NV extent entry is migrating")
     }
 
-    pub(crate) fn wait_for_state_change(&self, observed: NvExtentEntryState) {
+    pub(crate) fn wait_for_state_change(&self, observed: NvExtentEntryState) -> Result<()> {
         if observed == NvExtentEntryState::Reclaimed {
-            return;
+            return Ok(());
         }
-        let _ = self
-            .waiters
-            .wait_until(|| (self.state() != observed).then_some(()));
+        self.waiters
+            .pause_until(|| (self.state() != observed).then_some(()))
     }
 
     pub(crate) fn begin_extension(
@@ -2275,7 +2308,7 @@ mod tests {
                     logical_start,
                     page_count,
                     nv_slot_start,
-                    NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
+                    NvRedirectLatestState::NvLatestSsdMapped,
                 )
                 .unwrap(),
             )
@@ -2301,7 +2334,7 @@ mod tests {
                     logical_start,
                     page_count,
                     nv_slot_start,
-                    NvRedirectLatestCopy::LatestOnNvWithSsdMapping,
+                    NvRedirectLatestState::NvLatestSsdMapped,
                 )
                 .unwrap(),
             )
@@ -2336,7 +2369,9 @@ mod tests {
             )
             .unwrap();
 
-        entry.wait_for_state_change(NvExtentEntryState::Reclaimed);
+        entry
+            .wait_for_state_change(NvExtentEntryState::Reclaimed)
+            .unwrap();
     }
 
     fn dirty_nv_entry_preserves_persistent_entry_boundaries() {
@@ -2472,7 +2507,7 @@ mod tests {
                 0,
                 129,
                 100,
-                NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+                NvRedirectLatestState::NvLatestSsdUnallocated,
             )
             .unwrap_err()
             .error(),
@@ -2488,7 +2523,7 @@ mod tests {
             3,
             2,
             10,
-            NvRedirectLatestCopy::LatestOnNvNoSsdMapping,
+            NvRedirectLatestState::NvLatestSsdUnallocated,
         )
         .unwrap();
         assert_eq!(record.logical_range().unwrap(), 3..5);
@@ -2577,6 +2612,54 @@ mod tests {
         assert_eq!(load.queued_dirty_pages, 0);
         assert_eq!(load.in_flight_pages, 4);
         assert_eq!(load.ready_inode_dequeues, 1);
+    }
+
+    #[ktest]
+    fn rnvpce_advisory_dirty_page_drift_does_not_abort_claim() {
+        let fs_id = 0xb9;
+        let inode = 83;
+        let directory = RedirectDirectory::new().unwrap();
+        directory.configure_migration_workers(fs_id, 1).unwrap();
+
+        directory
+            .publish_dirty_entry(dirty_entry(fs_id, inode, 0, 4, 2100, 21000))
+            .unwrap();
+        let inode_map = directory.inode_map(fs_id, inode, false).unwrap().unwrap();
+
+        // queued_dirty_pages is a scheduling hint.  The entry state transition,
+        // not this aggregate counter, serializes migration ownership.  A stale
+        // hint must therefore not turn a uniquely claimed entry into a fatal
+        // migration error.
+        inode_map.queued_dirty_pages.store(0, Ordering::Release);
+
+        let claims = directory
+            .claim_ready_entries_for_worker(fs_id, 0, 4)
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].entry().page_count(), 4);
+    }
+
+    #[ktest]
+    fn rnvpce_entry_snapshot_tracks_published_ssd_mapping() {
+        let record = NvRedirectExtentRecord::new(
+            0xba,
+            91,
+            12,
+            2,
+            2200,
+            NvRedirectLatestState::NvLatestSsdUnallocated,
+        )
+        .unwrap();
+        let entry = DirtyNvExtentEntry::new(record).unwrap();
+
+        entry
+            .publish_latest_state(NvRedirectLatestState::NvLatestSsdMapped)
+            .unwrap();
+
+        assert_eq!(
+            entry.record_snapshot().unwrap().latest_state().unwrap(),
+            NvRedirectLatestState::NvLatestSsdMapped
+        );
     }
 
     #[ktest]
@@ -2774,6 +2857,29 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[ktest]
+    fn rnvpce_rebalance_requires_one_batch_of_pressure_reduction() {
+        let fs_id = 0xb2;
+        let directory = RedirectDirectory::new().unwrap();
+        directory.configure_migration_workers(fs_id, 2).unwrap();
+
+        directory
+            .publish_dirty_entry(dirty_entry(fs_id, 70, 0, 8, 1600, 16000))
+            .unwrap();
+        let helper = directory.owner_worker(fs_id, 70).unwrap();
+        directory
+            .publish_dirty_entry(dirty_entry(fs_id, 71, 0, 1, 1700, 17000))
+            .unwrap();
+        let victim_owner = directory.owner_worker(fs_id, 71).unwrap();
+        assert_ne!(helper, victim_owner);
+
+        assert!(
+            !directory.rebalance_migration_inode(fs_id, helper).unwrap(),
+            "moving one page to a worker that already owns the heavier inode increases pressure"
+        );
+        assert_eq!(directory.owner_worker(fs_id, 71), Some(victim_owner));
     }
 
     #[ktest]

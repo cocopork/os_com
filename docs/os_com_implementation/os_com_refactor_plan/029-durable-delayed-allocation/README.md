@@ -67,16 +67,16 @@ rTIO migration
 数据redirect按`(fs_id, inode, logical range)`记录NVM最新数据的位置，不复制SSD物理块号。最终状态为：
 
 ```rust
-enum NvRedirectState {
-    LatestOnNvNoSsdMapping,
-    LatestOnNvWithSsdMapping,
-    LatestOnSsdPendingFree,
+enum NvRedirectLatestState {
+    NvLatestSsdUnallocated,
+    NvLatestSsdMapped,
+    SsdLatestMapped,
 }
 ```
 
-- `LatestOnNvNoSsdMapping`：NVM保存最新副本，原生extent tree可无该范围映射；
-- `LatestOnNvWithSsdMapping`：NVM仍保存最新副本，完整SSD分配和mapping已在原生元数据镜像中持久化；
-- `LatestOnSsdPendingFree`：SSD保存最新副本，redirect及NVPage尚未解除和回收。
+- `NvLatestSsdUnallocated`：NVM保存最新副本，原生extent tree可无该范围映射；
+- `NvLatestSsdMapped`：NVM仍保存最新副本，完整SSD分配和mapping已在原生元数据镜像中持久化；
+- `SsdLatestMapped`：SSD保存最新副本且原生extent mapping已经发布；NVPage可以继续作为clean cache保留，也可以在容量压力下回收。
 
 最终SSD物理映射只存在于原生EXT4 extent tree。redirect不再使用`visibility_generation`；record
 generation只识别redirect自身的后续迁移状态更新。`in_flight`、BIO完成和`redirtied`属于DRAM状态。
@@ -130,7 +130,7 @@ DRAM索引缺失不能改变恢复结果。
 2. 取得SSD admission credit
 3. 分配并写入NVPage range
 4. 持久化NVPage数据
-5. 持久化LatestOnNvNoSsdMapping redirect
+5. 持久化NvLatestSsdUnallocated redirect
 6. 若写入越过旧EOF，用局部inode undo record保护`i_size`、`i_blocks`和checksum的原地更新
 7. 激活DRAM dirty redirect index
 8. write()返回
@@ -206,12 +206,12 @@ target reservation
 两个分支之间没有持久化顺序边。metadata branch内部仍遵守EXT4 soft-update依赖：bitmap allocation先于
 extent引用；新extent node初始化先于父指针；共享bitmap/GDT/extent block通过per-block gate发布。
 
-metadata branch完整发布后，redirect可转为`LatestOnNvWithSsdMapping`。发布前崩溃继续从NVM读取数据，
+metadata branch完整发布后，redirect可转为`NvLatestSsdMapped`。发布前崩溃继续从NVM读取数据，
 已发往SSD但未被完整mapping引用的目标视为孤儿。
 
 ### 9.3 Join和回收
 
-只有以下条件全部满足，才可进入`LatestOnSsdPendingFree`：
+只有以下条件全部满足，才可进入`SsdLatestMapped`：
 
 ```text
 data BIO completed successfully
@@ -220,8 +220,9 @@ AND attempt mapping equals current native extent mapping
 AND redirtied == false
 ```
 
-随后先解除redirect对NVPage的持久引用，再释放NVPage。若发生redirty，保留
-`LatestOnNvWithSsdMapping`并在下一轮复用SSD mapping。
+该状态只切换最新副本位置，不要求立即释放NVPage。实现先解除redirect的持久引用，再把NVPage转为
+clean cache；容量充足时可以继续保留，容量紧张时再回收。若发生redirty，保留
+`NvLatestSsdMapped`并在下一轮复用SSD mapping。
 
 元数据image写回SSD时，块独占准入只覆盖稳定快照形成和generation记录；BIO/flush期间前台可以继续执行
 新的slot原地事务。completion再次取得独占准入，只有block generation和镜像身份均未变化时才持久化解除
@@ -234,7 +235,7 @@ AND redirtied == false
 1. 扫描全部worker metadata WAL lane，回滚`Prepared`对象并清理`Committed`记录；
 2. 扫描并校验data redirect和metadata residency record，标记其引用的NV对象；
 3. 重建resident index，读取最新原生inode `i_size`，据此重建可见redirect index和SSD admission ledger；
-4. 挂载EXT4解析器后，用原生extent tree协调`WithSsdMapping`和`LatestOnSsdPendingFree`记录。
+4. 挂载EXT4解析器后，用原生extent tree协调`NvLatestSsdMapped`和`SsdLatestMapped`记录。
 
 未被任何已发布记录引用的NV对象是孤儿。持久记录引用损坏或缺失的image返回`EUCLEAN`，不能静默退回旧
 SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态重新选择候选范围。
@@ -261,7 +262,7 @@ SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态�
 - 019的范围写事务继续负责NVPage、redirect和inode的批量发布；
 - 022的inode-owner worker和多队列提交继续使用；
 - 023的durability epoch仅在设备不满足PLP completion契约时启用；
-- 024/017的并行回收在`LatestOnSsdPendingFree`之后执行；
+- 024/017的并行回收在`SsdLatestMapped`之后执行；
 - 027的元数据驱逐改为按原生metadata image和residency record工作；
 - 028只保留已完成的原生镜像基础，不再具有独立的后续实施阶段。
 

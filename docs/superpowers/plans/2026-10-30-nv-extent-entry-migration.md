@@ -218,7 +218,7 @@
 
 - [ ] **Step 5: Implement range reclaim with soft-update ordering**
 
-  Transition `IoComplete -> Reclaiming`, stop new NV readers, persistently change the one `NvRedirectExtentRecord` from `LatestOnNv` to `LatestOnSsdPendingFree`, wait for existing NV readers, clear that record's selector with one fence, update the range-owned DRAM allocation state, publish one free range, account capacity once, wake waiters once, then set `Reclaimed`. No per-page expected-handle validation, per-page selector clear, or extent-tree publication is allowed. There is no separate persistent NVPage allocation bitmap.
+  Transition `IoComplete -> Reclaiming`, stop new NV readers, persistently change the one `NvRedirectExtentRecord` from `LatestOnNv` to `SsdLatestMapped`, wait for existing NV readers, clear that record's selector with one fence, update the range-owned DRAM allocation state, publish one free range, account capacity once, wake waiters once, then set `Reclaimed`. No per-page expected-handle validation, per-page selector clear, or extent-tree publication is allowed. There is no separate persistent NVPage allocation bitmap.
 
 - [ ] **Step 6: Run pipeline, crash-cut, sync, and unmount tests**
 
@@ -270,7 +270,7 @@
 
 - [ ] **Step 4: Simplify rNVPCe data recovery**
 
-  Scan `NvRedirectExtentRecord` selectors and validate each triple-contiguous range once. Reconstruct one `DirtyNvExtentEntry` for `LatestOnNv`; complete range release for `LatestOnSsdPendingFree`. Treat overlapping logical ranges, overlapping NV slots, SSD baseline mismatch, or out-of-range lengths as corruption; do not choose a winner by generation. Unreferenced initialized data slots are reclaimed as leaks.
+  Scan `NvRedirectExtentRecord` selectors and validate each triple-contiguous range once. Reconstruct one `DirtyNvExtentEntry` for `LatestOnNv`; complete range release for `SsdLatestMapped`. Treat overlapping logical ranges, overlapping NV slots, SSD baseline mismatch, or out-of-range lengths as corruption; do not choose a winner by generation. Unreferenced initialized data slots are reclaimed as leaks.
 
 - [ ] **Step 5: Remove data migration flags and sequence-dependent APIs**
 
@@ -322,7 +322,7 @@
 
 - [ ] **Step 3: Run the crash-cut matrix**
 
-  Inject crashes after the `LatestOnSsdPendingFree` transition, range-record selector clear, DRAM free-range publication, new-slot initialization, and new-entry publication. After each image, remount and verify file bytes, unique slot ownership, absence of dangling NV references, and recoverability of leaked slots.
+  Inject crashes after the `SsdLatestMapped` transition, range-record selector clear, DRAM free-range publication, new-slot initialization, and new-entry publication. After each image, remount and verify file bytes, unique slot ownership, absence of dangling NV references, and recoverability of leaked slots.
 
 - [ ] **Step 4: Run the diagnostic call-count experiment**
 

@@ -344,6 +344,10 @@ impl Ext4 {
             .consume_ssd_admission(reserved, observed)
     }
 
+    pub(super) fn delayed_ssd_space_reserved(&self) -> u64 {
+        self.block_capacity.rnvpce_reserved()
+    }
+
     /// Reserves the worst-case data and extent-metadata footprint without
     /// selecting an SSD block. Task 4 transfers this guard to the redirect
     /// publication that creates the durable obligation.
@@ -371,8 +375,8 @@ impl Ext4 {
             pool.nv_entries_for_fs(self.rnvpc_fs_id)
                 .iter()
                 .try_fold(0u64, |total, entry| {
-                    if entry.record_snapshot()?.latest_copy()?
-                    != crate::fs::rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+                    if entry.record_snapshot()?.latest_state()?
+                    != crate::fs::rnvpc::descriptor::NvRedirectLatestState::NvLatestSsdUnallocated
                 {
                     return Ok(total);
                 }
@@ -392,8 +396,8 @@ impl Ext4 {
     fn reconcile_rnvpce_migration_targets(&self) -> Result<()> {
         let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
         for entry in pool.nv_entries_for_fs(self.rnvpc_fs_id) {
-            if entry.record_snapshot()?.latest_copy()?
-                != crate::fs::rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            if entry.record_snapshot()?.latest_state()?
+                != crate::fs::rnvpc::descriptor::NvRedirectLatestState::NvLatestSsdMapped
             {
                 continue;
             }

@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use ostd::sync::LocalIrqDisabled;
 
 use super::{CompletionJob, batch::MigrationBatch, durability::DurabilityArbiter};
-use crate::prelude::*;
+use crate::{fs::fs_impls::ext4::pipeline_profile as pp, prelude::*};
 
 pub(super) struct DurableBatchResult {
     pub(super) batch: Arc<MigrationBatch>,
@@ -53,6 +53,7 @@ impl RtioWorkerRuntime {
             self.data_complete_batches.fetch_add(1, Ordering::Release);
             arbiter.note_ready_batch(pages);
         }
+        pp::record_rtio_worker_wake(self.worker_id, pp::RtioWakeSource::DataComplete, true);
         self.trigger.wake_one();
     }
 
@@ -71,6 +72,7 @@ impl RtioWorkerRuntime {
             queue.push_back(result);
             self.durable_result_batches.fetch_add(1, Ordering::Release);
         }
+        pp::record_rtio_worker_wake(self.worker_id, pp::RtioWakeSource::DurableResult, true);
         self.trigger.wake_one();
     }
 
@@ -91,6 +93,7 @@ impl RtioWorkerRuntime {
     }
 
     pub(super) fn wake(&self) {
+        pp::record_rtio_worker_wake(self.worker_id, pp::RtioWakeSource::Durability, true);
         self.trigger.wake_one();
     }
 }

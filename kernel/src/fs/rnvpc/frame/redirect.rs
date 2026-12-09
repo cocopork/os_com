@@ -264,7 +264,7 @@ impl Rnvpc {
     ) -> Result<()> {
         let pending = entry
             .record_snapshot()?
-            .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
+            .with_latest_state(NvRedirectLatestState::SsdLatestMapped)?;
         self.persist.publish_redirect_extent(&pending, None)
     }
 
@@ -517,7 +517,7 @@ impl Rnvpc {
             }
             let record = entry
                 .record_snapshot()?
-                .with_latest_copy(NvRedirectLatestCopy::LatestOnSsdPendingFree)?;
+                .with_latest_state(NvRedirectLatestState::SsdLatestMapped)?;
             heads.push(
                 usize::try_from(entry.nv_slot_range().start)
                     .map_err(|_| Error::new(Errno::EOVERFLOW))?,
@@ -545,9 +545,10 @@ impl Rnvpc {
         let entry = lease.entry();
         let record = entry
             .record_snapshot()?
-            .with_latest_copy(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)?;
+            .with_latest_state(NvRedirectLatestState::NvLatestSsdMapped)?;
         self.persist.publish_redirect_extents(&[record], None)?;
-        entry.publish_ssd_mapping_runs(runs)
+        entry.publish_ssd_mapping_runs(runs)?;
+        entry.publish_latest_state(NvRedirectLatestState::NvLatestSsdMapped)
     }
 
     /// Releases clean NV cache ranges after PageCache has stopped naming them.
@@ -848,10 +849,10 @@ impl Rnvpc {
                 range_end += 1;
             }
             let (head_page, head_key, head_ssd, _) = prepared[range_start];
-            let latest_copy = if head_ssd == 0 {
-                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+            let latest_state = if head_ssd == 0 {
+                NvRedirectLatestState::NvLatestSsdUnallocated
             } else {
-                NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+                NvRedirectLatestState::NvLatestSsdMapped
             };
             records.push(NvRedirectExtentRecord::new(
                 head_key.fs_id,
@@ -859,7 +860,7 @@ impl Rnvpc {
                 head_key.page_index,
                 u16::try_from(range_end - range_start).map_err(|_| Error::new(Errno::EOVERFLOW))?,
                 head_page.index() as u64,
-                latest_copy,
+                latest_state,
             )?);
             range_start = range_end;
         }
@@ -880,7 +881,7 @@ impl Rnvpc {
             .map(|entry| entry.map(Arc::new))
             .collect::<Result<Vec<_>>>()?;
         for (entry, record) in new_entries.iter().zip(&records) {
-            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnNvWithSsdMapping {
+            if record.latest_state()? == NvRedirectLatestState::NvLatestSsdMapped {
                 let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
                     .map_err(|_| Error::new(Errno::EOVERFLOW))?;
                 entry.publish_ssd_mapping_start(prepared[offset].2)?;
@@ -1081,10 +1082,10 @@ impl Rnvpc {
                 range_end += 1;
             }
             let (head_page, head_key, head_ssd) = prepared[range_start];
-            let latest_copy = if head_ssd == 0 {
-                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
+            let latest_state = if head_ssd == 0 {
+                NvRedirectLatestState::NvLatestSsdUnallocated
             } else {
-                NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+                NvRedirectLatestState::NvLatestSsdMapped
             };
             let record = NvRedirectExtentRecord::new(
                 head_key.fs_id,
@@ -1098,7 +1099,7 @@ impl Rnvpc {
                     }
                 },
                 head_page.index() as u64,
-                latest_copy,
+                latest_state,
             );
             match record {
                 Ok(record) => records.push(record),
@@ -1123,7 +1124,7 @@ impl Rnvpc {
             }
         };
         for (entry, record) in entries.iter().zip(&records) {
-            if record.latest_copy()? == NvRedirectLatestCopy::LatestOnNvWithSsdMapping {
+            if record.latest_state()? == NvRedirectLatestState::NvLatestSsdMapped {
                 let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
                     .map_err(|_| Error::new(Errno::EOVERFLOW))?;
                 entry.publish_ssd_mapping_start(prepared[offset].2)?;

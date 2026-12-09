@@ -71,7 +71,7 @@ reclaim-pending 计数以及 export owner。优先选择占用 slot 多且长期
 LatestOnNv
     -> Exporting                 (DRAM-only owner and snapshot)
     -> DurableSsdImage           (all writes + allocation metadata + flush complete)
-    -> LatestOnSsdPendingFree
+    -> SsdLatestMapped
     -> SsdCurrent
 
 Exporting/DurableSsdImage --validation failure--> LatestOnNv
@@ -81,12 +81,12 @@ SsdCurrent --foreground metadata mutation--> importing -> LatestOnNv
 - `LatestOnNv`：fixed inode root 及其可达 NVM extent graph 是恢复所依据的最新副本。
 - `Exporting`：后台正在构造 SSD 副本；NVM 仍是唯一最新副本。
 - `DurableSsdImage`：SSD 副本已经满足发布条件，但尚未切换最新副本位置。
-- `LatestOnSsdPendingFree`：持久化发布点已经越过，恢复必须选择 SSD；旧 NVM 图尚未完全释放。
+- `SsdLatestMapped`：持久化发布点已经越过，恢复必须选择 SSD；旧 NVM 图尚未完全释放。
 - `SsdCurrent`：旧图已释放，不再占用 NVM inode/extent slot。
 
 `Exporting` 和 `DurableSsdImage` 不要求持久化。第一版用 fixed-inode frame 的 commit selector 表达
 最终最新副本：有效 fixed inode 存在表示 NVM 保存最新副本；故障原子地清除其 commit selector 表示 SSD 保存最新副本。
-`LatestOnSsdPendingFree` 由“fixed inode 已失效，但其旧 child frames 尚未全部清除”表达，不额外
+`SsdLatestMapped` 由“fixed inode 已失效，但其旧 child frames 尚未全部清除”表达，不额外
 保留永久 tombstone 占用 NVM slot。清除 fixed inode commit selector 是整个事务唯一的最新副本位置切换点。
 
 ## 6. 导出流程

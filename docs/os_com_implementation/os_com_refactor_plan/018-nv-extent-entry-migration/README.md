@@ -10,9 +10,9 @@
 - 候选索引直接保存 entry，不再从逐页 redirect 动态拼接迁移范围；
 - entry 使用 `Dirty -> Migrating -> IoComplete -> Reclaiming -> Reclaimed` 状态机，读者和写者在 entry 粒度协调；
 - rTIO 从不可变 entry 范围直接构造 BIO，completion 不遍历 extent tree、不做 baseline token 或逐页身份比较；
-- 回收先发布 `LatestOnSsdPendingFree`，等待读者退出，只清除 head selector，然后释放完整 NVPage 范围；
+- 回收先发布 `SsdLatestMapped`，等待读者退出，只清除 head selector，然后释放完整 NVPage 范围；
 - 镜像格式升级为 v8。一个 rNVPCe entry 只有 head slot 带持久化 selector/range record，tail NVPage 不再发布逐页 descriptor；
-- 恢复扫描从 range record 一次重建完整 entry，`PendingFree` 记录只清除 head selector并回收完整范围；
+- 恢复扫描从range record一次重建完整entry；`SsdLatestMapped`记录恢复SSD最新状态，并完成尚未结束的selector清理；
 - rNVPC WAL 和持久化元数据对象继续使用原有 descriptor 与 generation，不受本次格式语义调整影响。
 
 运行期兼容索引目前仍为部分旧 API 提供 `PersistentObjectRef`，但 Native 迁移、completion、回收和恢复正确性不再读取数据页 `allocation_seq` 或逐页持久化 descriptor。后续若删除这些仅供旧测试/接口使用的 API，应作为独立清理提交，不能重新引入正常路径依赖。
@@ -117,7 +117,7 @@ struct DirtyNvExtentEntry {
 slot 和 SSD block。该对象由持久化 redirect extent record 恢复，不保存 extent leaf locator。
 
 持久化 `NvRedirectExtentRecord` 只需要两个可恢复阶段：`LatestOnNv` 和
-`LatestOnSsdPendingFree`。前者表示 redirect 生效；后者表示 SSD baseline 已恢复所依据的最新副本，但
+`SsdLatestMapped`。前者表示 redirect 生效；后者表示 SSD baseline 已恢复所依据的最新副本，但
 NV slots 仍保留给尚未退出的读者。selector 清零表示整个范围已经持久化释放。迁移的
 `Migrating/IoComplete/Reclaiming` 仍只存在于 DRAM。
 
@@ -215,14 +215,14 @@ inode root、extent leaf 和 SSD allocation metadata。
 | 阶段 | 操作 | 崩溃后的有效状态 |
 | --- | --- | --- |
 | R0 | entry 为 `IoComplete`，SSD 已完成设备 flush | NV redirect 仍保存最新副本 |
-| R1 | 将 record 持久化为 `LatestOnSsdPendingFree`，使对应 SSD baseline 重新可见 | SSD 映射指向最新副本；NVPage 仍已分配 |
+| R1 | 将 record 持久化为 `SsdLatestMapped`，使对应 SSD baseline 重新可见 | SSD 映射指向最新副本；NVPage 仍已分配 |
 | R2 | 已有 NV readers 退出后，清除该 entry 的一个 record selector 并执行 fence | SSD 映射指向最新副本；完整 NVPage 范围已持久化释放 |
 | R3 | 在 entry lease 下批量更新 DRAM data-slot records 和 free-range index | SSD 映射指向最新副本；连续范围可被 allocator 使用 |
 | R4 | 发布容量、唤醒等待者，状态改为 `Reclaimed` | 可安全重新分配 |
 
 R1 必须先于 R2 持久化。任何 reader 仍持有 entry 读引用时不得进入 R2。R2 完成前不得把 slot
 暴露给 allocator。当前实现没有独立的持久化 NVPage 分配位图；range record selector 是否有效
-就是整个范围的持久分配状态。恢复遇到 `LatestOnSsdPendingFree` 时直接完成 selector 清除和
+就是整个范围的持久分配状态。恢复遇到 `SsdLatestMapped` 时直接完成 selector 清除和
 范围回收，不重新迁移。新分配先初始化页面和恢复记录，最后才发布新的 redirect entry。
 
 回收使用 entry 级 API：
@@ -278,7 +278,7 @@ descriptor 的拆分和精简属于后续需求。
 3. 一个 entry 同时最多有一个 migration/reclaim owner。
 4. `Migrating` 之后不能发生重叠写入；`Reclaiming` 之后不能产生新的 NV reader。
 5. SSD 未完成设备 flush 时，NV redirect 始终是最新副本。
-6. record 未持久化转换为 `LatestOnSsdPendingFree` 时，其 selector 不能被清除。
+6. record 未持久化转换为 `SsdLatestMapped` 时，其 selector 不能被清除。
 7. range record selector 未持久化清除时，slot 不能进入 free pool。
 8. allocator 未完成新页面初始化时，新的 redirect entry 不能引用该 slot。
 9. 非重叠 entry 不共享 inode 级迁移锁。

@@ -156,10 +156,15 @@ impl Capacity {
 
     pub(super) fn release_rnvpce(&self, count: u64) -> Result<()> {
         let mut state = self.state.lock();
-        state.rnvpce = state
-            .rnvpce
-            .checked_sub(count)
-            .ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+        let Some(remaining) = state.rnvpce.checked_sub(count) else {
+            error!(
+                "rNVPCe delayed SSD admission underflow: reserved={}, release={count}, \
+                 physical_free={}, inflight={}, delayed={}",
+                state.rnvpce, state.physical_free, state.inflight, state.delayed
+            );
+            return Err(Error::new(Errno::EUCLEAN));
+        };
+        state.rnvpce = remaining;
         Ok(())
     }
 
@@ -186,6 +191,10 @@ impl Capacity {
 
     pub(super) fn physical_free(&self) -> u64 {
         self.state.lock().physical_free
+    }
+
+    pub(super) fn rnvpce_reserved(&self) -> u64 {
+        self.state.lock().rnvpce
     }
 
     /// Mount/recovery reconstruction before foreground allocation resumes.

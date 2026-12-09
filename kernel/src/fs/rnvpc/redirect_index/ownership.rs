@@ -12,6 +12,11 @@ const INODE_WORK_QUEUED: u8 = 1;
 const INODE_WORK_RUNNING: u8 = 2;
 const INODE_WORK_RERUN: u8 = 3;
 
+// Treat ownership of an inode as one full migration batch when assigning and
+// rebalancing work.  This keeps many independently dirty inodes from
+// concentrating on a worker before their page counters have grown.
+const OWNED_INODE_PRESSURE_PAGES: usize = 1024;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct MigrationWorkerLoadSnapshot {
     pub(crate) queued_dirty_pages: usize,
@@ -61,10 +66,16 @@ impl MigrationWorkerState {
         }
     }
 
-    fn load(&self) -> usize {
-        self.queued_dirty_pages.load(Ordering::Acquire)
-            + self.in_flight_pages.load(Ordering::Acquire)
-            + self.completion_pending_pages.load(Ordering::Acquire)
+    fn pressure(&self) -> usize {
+        self.queued_dirty_pages
+            .load(Ordering::Acquire)
+            .saturating_add(self.in_flight_pages.load(Ordering::Acquire))
+            .saturating_add(self.completion_pending_pages.load(Ordering::Acquire))
+            .saturating_add(
+                self.owned_inodes
+                    .load(Ordering::Acquire)
+                    .saturating_mul(OWNED_INODE_PRESSURE_PAGES),
+            )
     }
 
     fn snapshot(&self) -> MigrationWorkerLoadSnapshot {
@@ -95,6 +106,18 @@ impl MigrationWorkerSet {
         inode_map
             .migration_lock_acquisitions
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Removes pages from an aggregate scheduling hint without making the
+    /// hint part of migration correctness.  Entry state transitions serialize
+    /// claims; these counters only guide worker selection and wakeups and may
+    /// briefly lag concurrent publication, extension, or requeue operations.
+    fn subtract_queued_hint(counter: &AtomicUsize, pages: usize) {
+        counter
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
+                Some(queued.saturating_sub(pages))
+            })
+            .expect("queued-page hint update always succeeds");
     }
 
     pub(super) fn new(worker_count: usize) -> Result<Self> {
@@ -138,10 +161,10 @@ impl MigrationWorkerSet {
     fn choose_worker(&self) -> usize {
         let start = self.tie_break.fetch_add(1, Ordering::Relaxed) % self.workers.len();
         let mut selected = start;
-        let mut selected_load = self.workers[start].load();
+        let mut selected_load = self.workers[start].pressure();
         for offset in 1..self.workers.len() {
             let worker = (start + offset) % self.workers.len();
-            let load = self.workers[worker].load();
+            let load = self.workers[worker].pressure();
             if load < selected_load {
                 selected = worker;
                 selected_load = load;
@@ -249,11 +272,16 @@ impl MigrationWorkerSet {
             .iter()
             .enumerate()
             .filter(|(worker_id, _)| *worker_id != helper_id)
-            .max_by_key(|(_, worker)| worker.queued_dirty_pages.load(Ordering::Acquire))
+            .filter(|(_, worker)| worker.queued_dirty_pages.load(Ordering::Acquire) != 0)
+            .max_by_key(|(_, worker)| worker.pressure())
         else {
             return Ok(false);
         };
-        if victim.queued_dirty_pages.load(Ordering::Acquire) == 0 {
+        if victim
+            .pressure()
+            .saturating_sub(self.workers[helper_id].pressure())
+            < OWNED_INODE_PRESSURE_PAGES
+        {
             return Ok(false);
         }
         let Some(inode_map) = victim.ready_inodes.lock().pop_front() else {
@@ -278,14 +306,22 @@ impl MigrationWorkerSet {
             return Ok(false);
         }
 
+        // Recheck the aggregate pressure after taking this inode's migration
+        // lock.  A one-batch gap prevents ownership from bouncing between
+        // workers in response to small, transient page-count differences.
+        let victim_pressure = victim.pressure();
+        let helper_pressure = self.workers[helper_id].pressure();
+        if victim_pressure.saturating_sub(helper_pressure) < OWNED_INODE_PRESSURE_PAGES {
+            victim.ready_inodes.lock().push_back(inode_map.clone());
+            return Ok(false);
+        }
+
         migration.owner = Some(helper_id);
         migration.generation = migration.generation.wrapping_add(1);
         inode_map
             .migration_owner
             .store(helper_id, Ordering::Release);
-        victim
-            .queued_dirty_pages
-            .fetch_sub(queued_pages, Ordering::AcqRel);
+        Self::subtract_queued_hint(&victim.queued_dirty_pages, queued_pages);
         self.workers[helper_id]
             .queued_dirty_pages
             .fetch_add(queued_pages, Ordering::AcqRel);
@@ -405,19 +441,13 @@ impl MigrationWorkerSet {
         if migration.owner != Some(worker_id) {
             return Ok(false);
         }
-        if inode_map
-            .queued_dirty_pages
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
-                queued.checked_sub(pages)
-            })
-            .is_err()
-        {
-            return_errno_with_message!(Errno::ESTALE, "migration dirty page accounting changed");
-        }
+        // begin_migration() has already changed this entry from Dirty to
+        // Migrating, which is the exclusive ownership operation.  Do not turn
+        // transient drift in the aggregate load hint into a filesystem-wide
+        // recovery failure.
+        Self::subtract_queued_hint(&inode_map.queued_dirty_pages, pages);
         migration.in_flight_pages = migration.in_flight_pages.saturating_add(pages);
-        self.workers[worker_id]
-            .queued_dirty_pages
-            .fetch_sub(pages, Ordering::AcqRel);
+        Self::subtract_queued_hint(&self.workers[worker_id].queued_dirty_pages, pages);
         self.workers[worker_id]
             .in_flight_pages
             .fetch_add(pages, Ordering::AcqRel);
@@ -526,5 +556,28 @@ impl MigrationWorkerSet {
         self.workers
             .get(worker_id)
             .map(MigrationWorkerState::snapshot)
+    }
+}
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn rnvpce_worker_selection_accounts_for_owned_inode_pressure() {
+        let workers = MigrationWorkerSet::new(2).unwrap();
+        workers.workers[0].owned_inodes.store(2, Ordering::Release);
+        workers.workers[1].owned_inodes.store(1, Ordering::Release);
+        workers.workers[1]
+            .queued_dirty_pages
+            .store(1023, Ordering::Release);
+
+        assert_eq!(
+            workers.choose_worker(),
+            1,
+            "one additional owned inode must outweigh less than one migration batch of page load"
+        );
     }
 }

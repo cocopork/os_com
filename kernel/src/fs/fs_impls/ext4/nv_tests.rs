@@ -362,7 +362,7 @@ fn assert_cross_queue_entry(
     ino: u32,
     state: crate::fs::rnvpc::redirect_index::NvExtentEntryState,
 ) {
-    use crate::fs::rnvpc::{descriptor::NvRedirectLatestCopy, index::PageKey};
+    use crate::fs::rnvpc::{descriptor::NvRedirectLatestState, index::PageKey};
 
     let entry = crate::fs::rnvpc::pool()
         .unwrap()
@@ -370,8 +370,8 @@ fn assert_cross_queue_entry(
         .expect("NV source of truth must survive until reclaim");
     assert_eq!(entry.state(), state, "inode {ino}");
     assert_eq!(
-        entry.record_snapshot().unwrap().latest_copy().unwrap(),
-        NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+        entry.record_snapshot().unwrap().latest_state().unwrap(),
+        NvRedirectLatestState::NvLatestSsdMapped
     );
 }
 

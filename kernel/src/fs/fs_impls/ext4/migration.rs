@@ -235,6 +235,13 @@ fn should_run_background_migration(
             || progress_waiters != 0)
 }
 
+fn should_attempt_migration_rebalance(
+    worker_dirty_pages: usize,
+    queued_dirty_pages: usize,
+) -> bool {
+    worker_dirty_pages == 0 && queued_dirty_pages != 0
+}
+
 fn is_retryable_migration_round_error(errno: Errno) -> bool {
     matches!(errno, Errno::EAGAIN | Errno::EBUSY)
 }
@@ -515,6 +522,7 @@ impl Ext4 {
                         let Some(fs) = weak.upgrade() else {
                             break;
                         };
+                        pp::record_rtio_worker_service(worker_id);
                         observed = fs.begin_nv_migration_worker_round(worker_id);
                         durability_generation = fs.rtio_durability.generation();
                         if uses_shared_migration_rounds(fs.rnvpc_mode()) {
@@ -543,6 +551,9 @@ impl Ext4 {
                         let capacity_waiters = fs.nv_capacity_waiters.load(Ordering::Acquire);
                         let progress_waiters =
                             fs.nv_migration_progress_waiters.load(Ordering::Acquire);
+                        let queued_dirty_pages = rnvpc::pool()
+                            .and_then(|pool| pool.migration_queued_dirty_pages(fs.rnvpc_fs_id()))
+                            .unwrap_or(0);
                         // Completed pages remain a clean NV cache until space
                         // or an explicit progress barrier requires reclamation.
                         if capacity_waiters != 0 || progress_waiters != 0 {
@@ -562,9 +573,10 @@ impl Ext4 {
                             let mut worker_dirty_pages = pool
                                 .migration_worker_load_snapshot(fs.rnvpc_fs_id(), worker_id)
                                 .map_or(0, |load| load.queued_dirty_pages);
-                            if worker_dirty_pages == 0
-                                && (capacity_waiters != 0 || progress_waiters != 0)
-                            {
+                            if should_attempt_migration_rebalance(
+                                worker_dirty_pages,
+                                queued_dirty_pages,
+                            ) {
                                 match pool.rebalance_migration_inode(fs.rnvpc_fs_id(), worker_id) {
                                     Ok(true) => {
                                         worker_dirty_pages = pool
@@ -610,9 +622,6 @@ impl Ext4 {
                                 }
                             }
                         }
-                        let queued_dirty_pages = rnvpc::pool()
-                            .and_then(|pool| pool.migration_queued_dirty_pages(fs.rnvpc_fs_id()))
-                            .unwrap_or(0);
                         match fs.rtio_durability.try_advance_idle(
                             &fs,
                             Some(worker_id),
@@ -860,10 +869,11 @@ impl Ext4 {
         ) else {
             return;
         };
-        if pending
+        let signaled = pending
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
+            .is_ok();
+        pp::record_rtio_worker_wake(worker_id, pp::RtioWakeSource::Directed, signaled);
+        if signaled {
             epoch.fetch_add(1, Ordering::Release);
             trigger.wake_one();
         }
@@ -918,7 +928,7 @@ impl Ext4 {
                     pages,
                     || self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire),
                     || false,
-                );
+                )?;
                 if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
                     break;
                 }
@@ -949,11 +959,12 @@ impl Ext4 {
         self.nv_migration_progress_waiters
             .fetch_add(1, Ordering::AcqRel);
         self.request_nv_migration();
-        pool.wait_for_data_page_lease_change_until(lease_epoch, || {
+        let result = pool.wait_for_data_page_lease_change_until(lease_epoch, || {
             self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire)
         });
         self.nv_migration_progress_waiters
             .fetch_sub(1, Ordering::AcqRel);
+        result?;
         if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "NV migration cannot make progress");
         }
@@ -971,9 +982,10 @@ impl Ext4 {
         self.nv_migration_progress_waiters
             .fetch_add(1, Ordering::AcqRel);
         self.request_nv_migration();
-        entry.wait_for_state_change(observed);
+        let result = entry.wait_for_state_change(observed);
         self.nv_migration_progress_waiters
             .fetch_sub(1, Ordering::AcqRel);
+        result?;
         if self.is_shutdown() || self.nv_migration_failed.load(Ordering::Acquire) {
             return_errno_with_message!(Errno::EIO, "NV migration cannot make progress");
         }
@@ -1410,11 +1422,33 @@ impl Ext4 {
     ) -> Result<()> {
         let result = batch.with_nv_entry_leases(|entries| {
             let build_started = pp::now();
-            let mapping_batch = self.build_ssd_mapping_batch(entries)?;
+            let mapping_batch = self.build_ssd_mapping_batch(entries).inspect_err(|error| {
+                error!(
+                    "rNVPCe migration metadata build failed: worker={owner_worker_id:?}, \
+                     pages={submitted_pages}, entries={}, error={error:?}",
+                    entries.len()
+                );
+            })?;
             pp::NV_METADATA_BATCH_BUILD.record_since(build_started, entries.len());
-            self.install_ssd_mapping_batch(&mapping_batch)?;
+            self.install_ssd_mapping_batch(&mapping_batch)
+                .inspect_err(|error| {
+                    error!(
+                        "rNVPCe migration metadata install failed: worker={owner_worker_id:?}, \
+                         pages={submitted_pages}, updates={}, groups={}, error={error:?}",
+                        mapping_batch.updates.len(),
+                        mapping_batch.allocation_groups.len()
+                    );
+                })?;
             let commit_started = pp::now();
-            let result = self.commit_ssd_mapping_batch(pool, entries, &mapping_batch);
+            let result = self
+                .commit_ssd_mapping_batch(pool, entries, &mapping_batch)
+                .inspect_err(|error| {
+                    error!(
+                        "rNVPCe migration metadata commit failed: worker={owner_worker_id:?}, \
+                         pages={submitted_pages}, updates={}, error={error:?}",
+                        mapping_batch.updates.len()
+                    );
+                });
             pp::NV_METADATA_REDIRECT_COMMIT
                 .record_since(commit_started, mapping_batch.updates.len());
             result
@@ -1707,8 +1741,8 @@ impl Ext4 {
         let mut allocation_groups = BTreeMap::new();
         for (lease_index, lease) in entries.iter().enumerate() {
             let entry = lease.entry();
-            if entry.record_snapshot()?.latest_copy()?
-                == rnvpc::descriptor::NvRedirectLatestCopy::LatestOnNvWithSsdMapping
+            if entry.record_snapshot()?.latest_state()?
+                == rnvpc::descriptor::NvRedirectLatestState::NvLatestSsdMapped
             {
                 continue;
             }
@@ -1832,7 +1866,30 @@ impl Ext4 {
                 })?;
             let pages = u64::from(update.page_count);
             let credits = Ext4::delayed_ssd_credits(pages)?;
-            let _unused = self.consume_delayed_ssd_space(credits, pages)?;
+            let _unused = self
+                .consume_delayed_ssd_space(credits, pages)
+                .inspect_err(|error| {
+                    let persistent_credits = pool
+                        .nv_entries_for_fs(self.rnvpc_fs_id())
+                        .iter()
+                        .filter_map(|entry| {
+                            (entry.record_snapshot().ok()?.latest_state().ok()?
+                                == rnvpc::descriptor::NvRedirectLatestState::NvLatestSsdUnallocated)
+                                .then(|| {
+                                    Ext4::delayed_ssd_credits(u64::from(entry.page_count())).ok()
+                                })
+                                .flatten()
+                        })
+                        .fold(0u64, u64::saturating_add);
+                    error!(
+                        "rNVPCe delayed SSD admission consumption failed: inode={}, \
+                         logical_start={}, pages={pages}, credits={credits}, ledger={}, \
+                         persistent_credits={persistent_credits}, error={error:?}",
+                        update.inode,
+                        update.logical_start,
+                        self.delayed_ssd_space_reserved()
+                    );
+                })?;
         }
         Ok(())
     }
@@ -2295,6 +2352,13 @@ pub(super) mod tests {
         assert!(!should_run_background_migration(0, 1, 1));
         assert!(should_run_background_migration(1, 1, 0));
         assert!(should_run_background_migration(1, 0, 1));
+    }
+
+    #[ktest]
+    fn rnvpce_idle_worker_rebalances_when_another_worker_has_queued_work() {
+        assert!(should_attempt_migration_rebalance(0, 1));
+        assert!(!should_attempt_migration_rebalance(1, 1));
+        assert!(!should_attempt_migration_rebalance(0, 0));
     }
 
     // Catches mapping-free redirects remaining one migration allocation and

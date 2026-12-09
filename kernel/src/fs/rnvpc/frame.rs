@@ -21,7 +21,7 @@ use super::{
     config::RnvpcConfig,
     data_page::DataPageState,
     descriptor::{
-        NvDescriptor, NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestCopy,
+        NvDescriptor, NvObjectKind, NvObjectState, NvRedirectExtentRecord, NvRedirectLatestState,
     },
     extent_target::ExtentTarget,
     fault::{FaultPoint, inject},
@@ -711,22 +711,21 @@ impl Rnvpc {
         &self,
         observed: u64,
         cancelled: impl Fn() -> bool,
-    ) {
+    ) -> Result<()> {
         // Periodically recheck the condition so a notification racing with
         // waiter installation cannot strand a foreground writer indefinitely.
         // The timer exists only on the already-blocked slow path.
         loop {
-            if DATA_PAGE_LEASE_WAITERS
-                .wait_until_or_timeout(
-                    || {
-                        (cancelled() || DATA_PAGE_LEASE_EPOCH.load(Ordering::Acquire) != observed)
-                            .then_some(())
-                    },
-                    &Duration::from_secs(1),
-                )
-                .is_ok()
-            {
-                break;
+            match DATA_PAGE_LEASE_WAITERS.pause_until_or_timeout(
+                || {
+                    (cancelled() || DATA_PAGE_LEASE_EPOCH.load(Ordering::Acquire) != observed)
+                        .then_some(())
+                },
+                &Duration::from_secs(1),
+            ) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.error() == Errno::ETIME => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -743,21 +742,20 @@ impl Rnvpc {
         pages: usize,
         cancelled: impl Fn() -> bool,
         alternative: impl Fn() -> bool,
-    ) {
+    ) -> Result<()> {
         // Batch reclaim wakes all current waiters, while this bounded recheck
         // closes the remaining wake-before-sleep race on the pressure path.
         loop {
-            if DATA_CAPACITY_WAITERS
-                .wait_until_or_timeout(
-                    || {
-                        (cancelled() || alternative() || self.can_reserve_data_pages(pages))
-                            .then_some(())
-                    },
-                    &Duration::from_secs(1),
-                )
-                .is_ok()
-            {
-                break;
+            match DATA_CAPACITY_WAITERS.pause_until_or_timeout(
+                || {
+                    (cancelled() || alternative() || self.can_reserve_data_pages(pages))
+                        .then_some(())
+                },
+                &Duration::from_secs(1),
+            ) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.error() == Errno::ETIME => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -928,10 +926,10 @@ impl Rnvpc {
             redirect_extents,
         } = recovered;
         for record in &redirect_extents {
-            match record.latest_copy()? {
-                NvRedirectLatestCopy::LatestOnNvNoSsdMapping
-                | NvRedirectLatestCopy::LatestOnNvWithSsdMapping => {}
-                NvRedirectLatestCopy::LatestOnSsdPendingFree => {
+            match record.latest_state()? {
+                NvRedirectLatestState::NvLatestSsdUnallocated
+                | NvRedirectLatestState::NvLatestSsdMapped => {}
+                NvRedirectLatestState::SsdLatestMapped => {
                     if record.logical_range()?.any(|logical| {
                         data.selected.contains_key(&PageKey::new(
                             record.fs_id(),
@@ -987,9 +985,9 @@ impl Rnvpc {
         )?;
         for record in redirect_extents.iter().filter(|record| {
             matches!(
-                record.latest_copy(),
-                Ok(NvRedirectLatestCopy::LatestOnNvNoSsdMapping)
-                    | Ok(NvRedirectLatestCopy::LatestOnNvWithSsdMapping)
+                record.latest_state(),
+                Ok(NvRedirectLatestState::NvLatestSsdUnallocated)
+                    | Ok(NvRedirectLatestState::NvLatestSsdMapped)
             )
         }) {
             let entry = Arc::new(DirtyNvExtentEntry::new(*record)?);
@@ -1078,7 +1076,7 @@ impl Rnvpc {
             persist.clear_frames(&slots, None)?;
         }
         for record in redirect_extents.iter().filter(|record| {
-            record.latest_copy().ok() == Some(NvRedirectLatestCopy::LatestOnSsdPendingFree)
+            record.latest_state().ok() == Some(NvRedirectLatestState::SsdLatestMapped)
         }) {
             let head = usize::try_from(record.nv_slot_start())
                 .map_err(|_| Error::new(Errno::EOVERFLOW))?;

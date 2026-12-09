@@ -344,7 +344,7 @@ cargo osdk test rnvpce_foreground_delayed_allocation --qemu-args="-enable-kvm -c
 
 - [ ] **Step 5: Implement the final redirect format and foreground publication**
 
-Remove redirect SSD block identity and `visibility_generation`. Persist NVPage data and publish `LatestOnNvNoSsdMapping`; for an EOF extension, use Task 2A to update the resident native inode's `i_size`, `i_blocks` and checksum in place. Overwrite commits at redirect publication; newly extended bytes commit when the inode WAL record reaches `Committed`. Switch the production inode caller to Task 2 `commit_native_range_write(...)`. Stop foreground SSD target selection and `SpaceReservationRecord` production. Do not commit until the new rTIO backend in the following steps drains these records.
+Remove redirect SSD block identity and `visibility_generation`. Persist NVPage data and publish `NvLatestSsdUnallocated`; for an EOF extension, use Task 2A to update the resident native inode's `i_size`, `i_blocks` and checksum in place. Overwrite commits at redirect publication; newly extended bytes commit when the inode WAL record reaches `Committed`. Switch the production inode caller to Task 2 `commit_native_range_write(...)`. Stop foreground SSD target selection and `SpaceReservationRecord` production. Do not commit until the new rTIO backend in the following steps drains these records.
 
 - [ ] **Step 6: Implement candidate coalescing and volatile target reservation**
 
@@ -352,11 +352,11 @@ Coalesce by inode, logical adjacency and compatible redirect state. Publish sele
 
 - [ ] **Step 7: Implement both branches**
 
-Submit scatter-gather BIOs after volatile target reservation. In parallel, update native bitmap/GDT/extent/inode images using Task 2. Publish `LatestOnNvWithSsdMapping` only after the complete native mapping is recoverable.
+Submit scatter-gather BIOs after volatile target reservation. In parallel, update native bitmap/GDT/extent/inode images using Task 2. Publish `NvLatestSsdMapped` only after the complete native mapping is recoverable.
 
 - [ ] **Step 8: Implement exact-range pin, redirty and join**
 
-Hold `MigrationIoPin` until BIO completion only. Publish `LatestOnSsdPendingFree` when both branches succeed, the current native mapping equals the attempt mapping and `redirtied` is false; otherwise retain NVM-latest state.
+Hold `MigrationIoPin` until BIO completion only. Publish `SsdLatestMapped` when both branches succeed, the current native mapping equals the attempt mapping and `redirtied` is false; otherwise retain NVM-latest state.
 
 - [ ] **Step 9: Run all four aggregates and commit the cutover as one change**
 
