@@ -68,12 +68,14 @@ impl FileSystem for Ext4 {
             return_errno_with_message!(Errno::EIO, "failed to flush block device");
         }
         dump_latency_stats_once();
-        super::super::pipeline_profile::dump_snapshot(
-            self.block_device().as_ref(),
-            self.rtio_ref().profile(),
-            self.rnvpc_fs_id(),
-            &self.rtio_ref().worker_runtimes,
-        );
+        if self.nv_migration_enabled() {
+            super::super::pipeline_profile::dump_snapshot(
+                self.block_device().as_ref(),
+                self.rtio_ref().profile(),
+                self.rnvpc_fs_id(),
+                &self.rtio_ref().worker_runtimes,
+            );
+        }
         super::super::fs::dump_nvpage_profile();
         Ok(())
     }

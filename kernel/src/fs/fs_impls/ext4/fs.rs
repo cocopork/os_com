@@ -1460,11 +1460,13 @@ impl Ext4 {
             return Ok(());
         }
 
-        self.wake_nv_capacity_waiters();
-        self.request_nv_migration();
-        self.drain_nv_in_flight().inspect_err(|error| {
-            error!("clean unmount could not drain NV I/O: {error:?}");
-        })?;
+        if self.nv_migration_enabled() {
+            self.wake_nv_capacity_waiters();
+            self.request_nv_migration();
+            self.drain_nv_in_flight().inspect_err(|error| {
+                error!("clean unmount could not drain NV I/O: {error:?}");
+            })?;
+        }
 
         if let Some(journal) = self.journal.write().take() {
             journal.stop_commit_thread();
@@ -1551,8 +1553,10 @@ impl Ext4 {
                 }
             }
         }
-        self.wake_nv_capacity_waiters();
-        self.request_nv_migration();
+        if self.nv_migration_enabled() {
+            self.wake_nv_capacity_waiters();
+            self.request_nv_migration();
+        }
         Ok(())
     }
 
@@ -3601,7 +3605,9 @@ impl Drop for Ext4 {
         allocation_metrics::dump();
         // Callback queue ownership must outlive every submitted BIO. Drain in
         // process context before field destruction, even after shutdown.
-        if let Err(error) = self.drain_nv_in_flight() {
+        if self.nv_migration_enabled()
+            && let Err(error) = self.drain_nv_in_flight()
+        {
             warn!("NV completion drain failed: {error:?}");
         }
         // Native export ran through Path::unmount -> FileSystem::sync while

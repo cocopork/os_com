@@ -1,5 +1,9 @@
 # rTIO Manager Separation Implementation Plan
 
+**实施状态（2026-12-09）：已完成。** 本文件保留最初的逐步实施清单；实际提交把可独立验证的步骤
+合并为三次结构提交，并避免为满足预设文件名而重复搬运原有状态机。任务对应关系和最终验证证据见
+[VERIFICATION-2026-12-09.md](./VERIFICATION-2026-12-09.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Move rTIO runtime ownership out of `Ext4` while preserving the existing migration protocol and exposing EXT4-specific allocation, mapping, I/O and cache operations through `Ext4RtioOps`.

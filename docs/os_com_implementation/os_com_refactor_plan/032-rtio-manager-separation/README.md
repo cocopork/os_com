@@ -1,6 +1,10 @@
 # 032：rTIO运行时与EXT4迁移策略分离
 
-日期：2026-12-08。状态：**设计完成，待实现。**
+日期：2026-12-08。状态：**主要实现完成并通过回归验证。**
+
+实现与验证记录见[验证报告](./VERIFICATION-2026-12-09.md)。最终实现保留了原有
+`migration.rs`中的迁移策略编排，只把运行时状态所有权和文件系统操作边界迁出；这样避免在结构整理中
+重写已经验证过的候选选择、批次提交、durability epoch和回收状态机。
 
 ## 1. 问题
 
@@ -27,22 +31,19 @@ kernel/src/fs/rnvpc/rtio/
 ├── mod.rs
 ├── filesystem_ops.rs
 ├── manager.rs
-├── wal_pipeline.rs
-├── redirect_pipeline.rs
-├── worker.rs
-├── batch.rs
-├── durability.rs
-├── completion.rs
-├── reclaim.rs
-└── profile.rs
+└── reclaim.rs
 
 kernel/src/fs/fs_impls/ext4/migration/
-├── mod.rs
 ├── rtio_ops.rs
-├── allocation.rs
-├── mapping.rs
-└── metadata_pager.rs
+├── metadata_pager.rs
+├── worker.rs
+├── batch.rs
+└── durability.rs
 ```
+
+`RtioManager`通过associated types拥有worker runtime、completion queue、durability、reclaim queue
+和profile。上述对象的EXT4具体类型继续定义在适配器一侧，通用层不依赖EXT4。WAL与redirect-entry
+两条流水线仍沿用原有独立对象和编排代码，没有为了目录形式增加统一枚举或重复状态机。
 
 `fs/rnvpc/rtio`不得引用`fs_impls::ext4`中的类型。`Ext4RtioOps`可以使用rTIO公开的批次描述、
 redirect entry lease和通用块地址，但所有EXT4 allocation-group lease、extent mutation和缓存对象
