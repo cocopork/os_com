@@ -1,0 +1,54 @@
+diff --git a/kernfs/migrate.c b/kernfs/migrate.c
+index 18c6d4927..81b950b6f 100644
+--- a/kernfs/migrate.c
++++ b/kernfs/migrate.c
+@@ -4,6 +4,7 @@
+ #include "migrate.h"
+ #include "extents.h"
+ #include "slru.h"
++#include "storage/storage.h"
+ 
+ lru_node_t *g_lru_hash[g_n_devices + 1];
+ lru_node_t *g_lru_logical_hash[g_n_devices + 1];
+@@ -347,5 +348,6 @@ int migrate_blocks(uint8_t from_dev, uint8_t to_dev, isolated_list_t *migrate_l
+ {
+ 	int ret;
++	struct storage_operations *storage_engine;
+ 	lru_node_t *l, *tmp;
+ 	mlfs_fsblk_t blknr;
+ 	struct inode *file_inode;
+@@ -434,6 +435,19 @@ again:
+ 	if (to_dev == g_ssd_dev)
+ 		mlfs_io_wait(g_ssd_dev, 1);
+ 
++	/*
++	 * Buffered writes to the SSD/HDD backend only reach the host page cache
++	 * when mlfs_write() returns.  Make the whole migration batch durable before
++	 * removing its authoritative mapping from the source NVM device.
++	 */
++	if (migrated_success) {
++		storage_engine = g_bdev[to_dev]->storage_engine;
++		mlfs_assert(storage_engine->commit);
++		ret = storage_engine->commit(to_dev);
++		if (ret)
++			panic("fail to commit migrated blocks\n");
++	}
++
+ 	list_for_each_entry_safe(l, tmp, &migrate_success_list, list) {
+ 		handle_t handle;
+ 		mlfs_lblk_t start, end;
+diff --git a/libfs/src/storage/storage_hdd.c b/libfs/src/storage/storage_hdd.c
+index d69eb4438..b44c399f5 100644
+--- a/libfs/src/storage/storage_hdd.c
++++ b/libfs/src/storage/storage_hdd.c
+@@ -61,9 +61,7 @@ int hdd_erase(uint8_t dev, addr_t blockno, uint32_t io_size)
+ 
+ int hdd_commit(uint8_t dev)
+ {
+-	fdatasync(fd);
+-	
+-	return 0;
++	return fdatasync(fd);
+ }
+ 
+ void hdd_exit(uint8_t dev)

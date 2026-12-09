@@ -1,0 +1,52 @@
+diff --git a/kernfs/io/block_io.h b/kernfs/io/block_io.h
+--- a/kernfs/io/block_io.h
++++ b/kernfs/io/block_io.h
+@@ -95,4 +95,6 @@ void sync_all_buffers(struct block_device *bdev);
+ void sync_writeback_buffers(struct block_device *bdev);
+ void remove_buffer_from_writeback(struct buffer_head *bh);
++void remove_block_from_writeback(struct block_device *bdev, addr_t block,
++		uint32_t count);
+ 
+ extern pthread_rwlock_t *bcache_rwlock;
+diff --git a/kernfs/io/block_io.c b/kernfs/io/block_io.c
+--- a/kernfs/io/block_io.c
++++ b/kernfs/io/block_io.c
+@@ -750,4 +750,23 @@ void remove_buffer_from_writeback(struct buffer_head *bh)
+ 	pthread_mutex_unlock(&bdev->bd_bh_dirty_lock);
+ }
+ 
++void remove_block_from_writeback(struct block_device *bdev, addr_t block,
++		uint32_t count)
++{
++	struct buffer_head *bh, *tmp;
++	addr_t end = block + count;
++
++	pthread_mutex_lock(&bdev->bd_bh_dirty_lock);
++	list_for_each_entry_safe(bh, tmp, &bdev->bd_bh_dirty, b_dirty_list) {
++		if (bh->b_blocknr < block || bh->b_blocknr >= end)
++			continue;
++		list_del_init(&bh->b_dirty_list);
++		buffer_dirty_count--;
++		clear_buffer_dirty(bh);
++		clear_buffer_uptodate(bh);
++		clear_buffer_verified(bh);
++	}
++	pthread_mutex_unlock(&bdev->bd_bh_dirty_lock);
++}
++
+ static void add_buffer_to_ioqueue(struct buffer_head *bh)
+diff --git a/kernfs/extents.c b/kernfs/extents.c
+--- a/kernfs/extents.c
++++ b/kernfs/extents.c
+@@ -247,4 +247,11 @@ static void mlfs_free_blocks(handle_t *handle, struct inode *inode,
+ 	struct super_block *sb = get_inode_sb(handle->dev, inode);
+ 	UNUSED(flags);
+ 
++	/*
++	 * A metadata buffer can remain queued after its physical block is freed.
++	 * Remove every freed block from writeback before bitmap reuse; otherwise
++	 * the stale metadata write can overwrite newly allocated file data.
++	 */
++	remove_block_from_writeback(sb->s_bdev, block, count);
++
+ #ifdef BALLOC

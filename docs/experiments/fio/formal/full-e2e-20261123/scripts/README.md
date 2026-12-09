@@ -5,9 +5,10 @@ thread sweep 和 block-size sweep。每点总数据约 2 GiB，重复三轮，�
 
 比较模式为 EXT4 和 rNVPCe-SU。负载为已有低碎片文件上的 4 KiB
 随机覆盖写、新文件顺序 append write，以及重新挂载后的 cold buffered randread。
-QEMU 为 64 vCPU/8 GiB。正式复测中 NVMe 使用 8 个 virtqueue/8 个 IOThread，
-SATA 使用 1 个 virtqueue/1 个 IOThread；rNVPCe 在 NVMe 使用 4 个 rTIO worker，
-在 SATA 使用 1 个 rTIO worker。
+QEMU 为 64 vCPU/8 GiB。runner 默认使用 `device-aligned` 队列配置：NVMe 使用
+8 个 virtqueue/8 个 IOThread，SATA 使用 1 个 virtqueue/1 个 IOThread。
+后续构建的 Achilles 镜像在 NVMe 使用 8 个 rTIO worker，在 SATA 使用 1 个；
+2026-11-23 已归档结果仍保留其当时的 4-worker 配置。
 
 当前写入复测中，rNVPCe-SU 和 NVLog 的 append/overwrite 使用 `fsync=1`，EXT4
 保留已有 `fsync=0` 数据作为异步对照；所有 cold-randread 均为 `fsync=0`。

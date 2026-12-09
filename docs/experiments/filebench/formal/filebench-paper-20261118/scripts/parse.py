@@ -17,15 +17,22 @@ def parse_log(path: Path):
     text = path.read_text(errors="replace").replace("\r", "")
     match = list(SUMMARY.finditer(text))
     complete = re.search(r"FILEBENCH_COMPLETE .*?status=(\d+)", text)
-    cleanup = re.search(r"FILEBENCH_CLEANUP .*?sync_status=(\d+) umount_status=(\d+)", text)
+    cleanup = re.search(
+        r"FILEBENCH_CLEANUP .*?sync_status=(\d+) "
+        r"(?:close_status=(\d+) )?umount_status=(\d+)",
+        text,
+    )
     if not match or not complete or not cleanup:
         raise ValueError(f"missing Filebench result markers in {path}")
     result = match[-1]
     status = int(complete.group(1))
-    sync_status, umount_status = map(int, cleanup.groups())
-    if status or sync_status or umount_status:
+    sync_status = int(cleanup.group(1))
+    close_status = int(cleanup.group(2) or 0)
+    umount_status = int(cleanup.group(3))
+    if status or sync_status or close_status or umount_status:
         raise ValueError(
-            f"failed guest run in {path}: filebench={status} sync={sync_status} umount={umount_status}"
+            f"failed guest run in {path}: filebench={status} sync={sync_status} "
+            f"close={close_status} umount={umount_status}"
         )
     return {
         "operations": int(result.group("ops")),
@@ -52,7 +59,9 @@ def main():
     if not args.case:
         columns = [
             "case", "device", "mode", "workload", "repeat", "threads", "nfiles",
-            "filesize_kib", "dataset_mib", "dram_cache_mib", "nv_data_cache_mib",
+            "filesize_kib", "filesize_distribution", "dataset_mib",
+            "dram_cache_mib", "nv_data_cache_mib",
+            "virtqueues", "iothreads", "rtio_workers",
             "operations", "ops_s", "mb_s", "latency_ms",
         ]
         with (args.root / "raw-results.csv").open("w", newline="") as output:

@@ -10,7 +10,7 @@ SOURCE_ART=${SOURCE_ART:-}
 SOURCE_ART_NVME=${SOURCE_ART_NVME:-$SOURCE_ART}
 SOURCE_ART_SATA=${SOURCE_ART_SATA:-$SOURCE_ART}
 TOOLS_IMAGE=${TOOLS_IMAGE:-os-com-recovery-tools:workspace-20261018}
-QUEUE_PROFILE=${QUEUE_PROFILE:-four}
+QUEUE_PROFILE=${QUEUE_PROFILE:-device-aligned}
 PAGECACHE_CAPACITY_MB=${PAGECACHE_CAPACITY_MB:-128}
 DIRECT_IO=${DIRECT_IO:-0}
 ISOLATE_IOTHREAD_CPUS=${ISOLATE_IOTHREAD_CPUS:-0}
@@ -239,10 +239,17 @@ PY
 list_points() {
     if [[ -n ${CASES:-} ]]; then
         for case_name in $CASES; do python3 "$SCRIPT_DIR/sweep.py" config "$case_name"; done
-    elif [[ ${MATRIX:-full} == reconfigured-thread ]]; then
-        python3 "$SCRIPT_DIR/sweep.py" reconfigured-thread-list
     else
-        python3 "$SCRIPT_DIR/sweep.py" list
+        case ${MATRIX:-formal} in
+            bs) python3 "$SCRIPT_DIR/sweep.py" bs-list ;;
+            reconfigured-thread) python3 "$SCRIPT_DIR/sweep.py" reconfigured-thread-list ;;
+            formal)
+                python3 "$SCRIPT_DIR/sweep.py" bs-list
+                python3 "$SCRIPT_DIR/sweep.py" reconfigured-thread-list
+                ;;
+            legacy) python3 "$SCRIPT_DIR/sweep.py" list ;;
+            *) echo "unknown MATRIX: ${MATRIX}" >&2; return 2 ;;
+        esac
     fi
 }
 

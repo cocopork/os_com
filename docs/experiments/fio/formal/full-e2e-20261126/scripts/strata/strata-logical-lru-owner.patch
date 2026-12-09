@@ -1,0 +1,157 @@
+diff --git a/kernfs/fs.c b/kernfs/fs.c
+index d2c7068a5..596fc3a88 100644
+--- a/kernfs/fs.c
++++ b/kernfs/fs.c
+@@ -1959,6 +1959,7 @@ void init_device_lru_list(void)
+ 		memset(&g_lru[i], 0, sizeof(struct lru));
+ 		INIT_LIST_HEAD(&g_lru[i].lru_head);
+ 		g_lru_hash[i] = NULL;
++		g_lru_logical_hash[i] = NULL;
+ 	}
+ 
+ 	return;
+diff --git a/kernfs/migrate.c b/kernfs/migrate.c
+index 18c6d4927..8cda53d4f 100644
+--- a/kernfs/migrate.c
++++ b/kernfs/migrate.c
+@@ -6,8 +6,17 @@
+ #include "slru.h"
+ 
+ lru_node_t *g_lru_hash[g_n_devices + 1];
++lru_node_t *g_lru_logical_hash[g_n_devices + 1];
+ struct lru g_lru[g_n_devices + 1];
+ 
++static void remove_lru_node(uint8_t dev, lru_node_t *node)
++{
++	list_del_init(&node->list);
++	HASH_DEL(g_lru_hash[dev], node);
++	HASH_DELETE(logical_hh, g_lru_logical_hash[dev], node);
++	g_lru[dev].n--;
++}
++
+ // 0: not used
+ // 1: g_root_dev
+ // 2: g_ssd_dev
+@@ -64,10 +73,29 @@ static void evict_slru_lists(void)
+ // TODO: Protect by lock
+ int update_slru_list_from_digest(uint8_t dev, lru_key_t k, lru_val_t v)
+ {
+-	struct inode *inode;
+-	lru_node_t *node;
++	lru_logical_key_t logical_key = lru_logical_key(v);
++	lru_node_t *logical_node, *node;
+ 
+ 	HASH_FIND(hh, g_lru_hash[dev], &k, sizeof(lru_key_t), node);
++	HASH_FIND(logical_hh, g_lru_logical_hash[dev], &logical_key,
++			sizeof(logical_key), logical_node);
++
++	/*
++	 * A physical NVM block can be reused, and one logical page can be
++	 * overwritten many times before migration.  Keep only the latest
++	 * physical owner for each logical page so migration never copies or
++	 * truncates the same logical range more than once in a batch.
++	 */
++	if (node && node != logical_node) {
++		remove_lru_node(dev, node);
++		mlfs_free(node);
++		node = NULL;
++	}
++	if (logical_node && logical_node != node) {
++		remove_lru_node(dev, logical_node);
++		mlfs_free(logical_node);
++		logical_node = NULL;
++	}
+ 
+ 	if (node) {
+ 		list_del_init(&node->list);
+@@ -78,10 +106,13 @@ int update_slru_list_from_digest(uint8_t dev, lru_key_t k, lru_val_t v)
+ 
+ 		node->key = k;
+ 		node->val = v;
++		node->logical_key = logical_key;
+ 		//memset(&node->access_freq, 0, LRU_ENTRY_SIZE >> g_block_size_shift);
+ 		INIT_LIST_HEAD(&node->list);
+ 
+ 		HASH_ADD(hh, g_lru_hash[dev], key, sizeof(lru_key_t), node);
++		HASH_ADD(logical_hh, g_lru_logical_hash[dev], logical_key,
++			sizeof(logical_key), node);
+ 		node->sync = 0;
+ 		list_add(&node->list, &g_lru[dev].lru_head);
+ 		g_lru[dev].n++;
+@@ -455,13 +486,31 @@ again:
+ #endif
+ 
+ 		list_del_init(&l->list);
+ 		HASH_DEL(g_lru_hash[from_dev], l);
++		HASH_DELETE(logical_hh, g_lru_logical_hash[from_dev], l);
+ 
+ 		if (to_dev == g_hdd_dev) {
+ 			mlfs_free(l);
+ 		} else {
++			lru_node_t *old_logical, *old_physical;
++
++			HASH_FIND(hh, g_lru_hash[to_dev], &l->key,
++					sizeof(l->key), old_physical);
++			HASH_FIND(logical_hh, g_lru_logical_hash[to_dev],
++					&l->logical_key, sizeof(l->logical_key), old_logical);
++			if (old_physical) {
++				remove_lru_node(to_dev, old_physical);
++				mlfs_free(old_physical);
++			}
++			if (old_logical && old_logical != old_physical) {
++				remove_lru_node(to_dev, old_logical);
++				mlfs_free(old_logical);
++			}
++
+ 			// put successful entries to lru list of to_dev
+ 			HASH_ADD(hh, g_lru_hash[to_dev], key, sizeof(lru_key_t), l);
++			HASH_ADD(logical_hh, g_lru_logical_hash[to_dev], logical_key,
++					sizeof(l->logical_key), l);
+ 			l->sync = 0;
+ 			list_add(&l->list, &g_lru[to_dev].lru_head);
+ 			g_lru[to_dev].n++;
+diff --git a/kernfs/migrate.h b/kernfs/migrate.h
+index 4234f03ab..fcbca8fa5 100644
+--- a/kernfs/migrate.h
++++ b/kernfs/migrate.h
+@@ -26,6 +26,7 @@ int update_slru_list(void);
+ int update_slru_list_from_digest(uint8_t dev, lru_key_t k, lru_val_t v);
+ 
+ extern lru_node_t *g_lru_hash[g_n_devices + 1];
++extern lru_node_t *g_lru_logical_hash[g_n_devices + 1];
+ extern struct lru g_lru[g_n_devices + 1];
+ 
+ #ifdef __cplusplus
+diff --git a/kernfs/slru.h b/kernfs/slru.h
+index 5f9932d47..34811db13 100644
+--- a/kernfs/slru.h
++++ b/kernfs/slru.h
+@@ -22,11 +22,28 @@ extern "C" {
+  */
+ #define LRU_ENTRY_SIZE 4096
+ 
++typedef struct lru_logical_key {
++	uint32_t inum;
++	uint32_t reserved;
++	uint64_t lblock;
++} lru_logical_key_t;
++
++static inline lru_logical_key_t lru_logical_key(lru_val_t val)
++{
++	lru_logical_key_t key = {0};
++
++	key.inum = val.inum;
++	key.lblock = val.lblock;
++	return key;
++}
++
+ typedef struct lru_node {
+ 	lru_key_t key;
+ 	lru_val_t val;
++	lru_logical_key_t logical_key;
+ 
+ 	mlfs_hash_t hh;
++	mlfs_hash_t logical_hh;
+ 	// list for global LRU list
+ 	struct list_head list;
+ 	// list for per-inode list

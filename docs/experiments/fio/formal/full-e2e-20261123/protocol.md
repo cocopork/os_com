@@ -30,7 +30,7 @@ e2fsck 和临时 NVDIMM 日志。
 | 重复 | 每个坐标 3 轮 |
 | VM | 64 vCPU、8 GiB，fio CPU 为 0--31 |
 | 块设备 | NVMe 8 virtqueue/8 IOThread；SATA 1 virtqueue/1 IOThread |
-| rTIO | 4 worker，CPU isolation 开启 |
+| rTIO | 历史归档为4 worker；后续Achilles测试中NVMe为8、SATA为1，CPU isolation开启 |
 | NVM | 128 MiB pool、64 MiB metadata reserve、64 MiB data limit、fast 模拟 |
 
 EXT4/rNVPCe 矩阵为 2 设备 x 2 模式 x 3 负载 x 2 sweep x 9 坐标 x 3 轮，共
@@ -140,6 +140,10 @@ I/O、`iodepth=1`、`fsync=1`。fio 每完成一个 block 写便调用一次 `fs
 `fsync=0`。因此 EXT4 曲线是异步上限对照，不代表三者在相同 durability 语义下的
 直接性能排名。
 
+后续Achilles镜像不在通用内核命令行中写死`rtio_workers`，而由当前代码按
+`min(8, submission_queue_count)`选择：NVMe的8队列配置得到8 worker，SATA的
+单队列配置得到1 worker。只有将worker数量作为实验自变量时才显式传入该参数。
+
 ## 3. 代码与工具
 
 仓库根目录：
@@ -188,7 +192,7 @@ e458f983d1565ab08710ee3030c0d3d50fcd379f4157faaf2b78cd7d6c8dcef8  ext2.img
 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=16 SMP=64 MEM=8G CONSOLE=ttyS0 \
 cargo osdk build --release \
   --init-args="/ext2/rebuild-fio.sh" \
-  --kcmd-args="console=ttyS0 ostd.log_level=error rnvpc=off rnvpc_extend=off rtio=off rnvpc_size=128M rnvpc_meta_reserve=64M rnvpc_data_limit=64M rnvpc_sim_mode=fast rtio_workers=4 rtio_cpu_isolation=on rtio_cpu_trace=off"
+  --kcmd-args="console=ttyS0 ostd.log_level=error rnvpc=off rnvpc_extend=off rtio=off rnvpc_size=128M rnvpc_meta_reserve=64M rnvpc_data_limit=64M rnvpc_sim_mode=fast rtio_cpu_isolation=on rtio_cpu_trace=off"
 ```
 
 将 `target/osdk/aster-kernel-osdk-bin.iso` 复制为新 `SOURCE_ART/selected.iso`；
@@ -214,6 +218,7 @@ mkdir -p "$RUN_ROOT/results"
 
 ROOT_ART="$RUN_ROOT/results" \
 SOURCE_ART=/home/zn/asterinas-build-env/full-e2e-20261117/source \
+QUEUE_PROFILE=device-aligned \
 bash docs/experiments/fio/formal/full-e2e-20261123/scripts/run-sweep.sh
 ```
 

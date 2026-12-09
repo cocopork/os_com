@@ -3,11 +3,11 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-MQ_HELPER=$(realpath "$SCRIPT_DIR/../rtio-virtio-multiqueue-20261102/summarize.py")
+MQ_HELPER=$(realpath "$SCRIPT_DIR/../../../../validation/temporary/rtio-virtio-multiqueue-20261102/scripts/summarize.py")
 ROOT_ART=${ROOT_ART:?set ROOT_ART to an existing writable result directory}
-SOURCE_NVME=${SOURCE_NVME:?set SOURCE_NVME to the four-worker selected.iso directory}
+SOURCE_NVME=${SOURCE_NVME:?set SOURCE_NVME to the current selected.iso directory}
 SOURCE_SATA=${SOURCE_SATA:?set SOURCE_SATA to the one-worker selected.iso directory}
-FILEBENCH=${FILEBENCH:-$SCRIPT_DIR/../../../os_com_implementation/test/filebench-test/bin/filebench}
+FILEBENCH=${FILEBENCH:-$SCRIPT_DIR/../../../../../os_com_implementation/test/filebench-test/bin/filebench}
 TOOLS_IMAGE=${TOOLS_IMAGE:-os-com-recovery-tools:workspace-20261018}
 
 [[ -d $ROOT_ART && -O $ROOT_ART && -w $ROOT_ART ]] || { echo "invalid ROOT_ART" >&2; exit 2; }
@@ -18,8 +18,24 @@ flock -n 9 || { echo "Filebench matrix is already running" >&2; exit 2; }
 target_for() { [[ $1 == nvme ]] && echo /dev/nvme1n1p2 || echo /dev/sda4; }
 parent_for() { [[ $1 == nvme ]] && echo /dev/nvme1n1 || echo /dev/sda; }
 size_for() { [[ $1 == nvme ]] && echo 274877906944 || echo 274877890560; }
-queues_for() { [[ $1 == nvme ]] && echo 4 || echo 1; }
+queues_for() { [[ $1 == nvme ]] && echo 8 || echo 1; }
 source_for() { [[ $1 == nvme ]] && echo "$SOURCE_NVME" || echo "$SOURCE_SATA"; }
+workload_nfiles() {
+    case "$1" in
+        fileserver) echo 20000 ;;
+        varmail) echo 160000 ;;
+        webserver-10r1w|webserver-1r1w) echo 40000 ;;
+        *) return 2 ;;
+    esac
+}
+workload_filesize_kib() {
+    case "$1" in
+        fileserver) echo 128 ;;
+        varmail) echo 16 ;;
+        webserver-10r1w|webserver-1r1w) echo 64 ;;
+        *) return 2 ;;
+    esac
+}
 
 preflight() {
     local device=$1 target parent expected fuser_status=0
@@ -63,7 +79,7 @@ run_guest() {
     docker run -d --name "$qemu_name" --pid=host --network none \
         --device /dev/kvm --device "$target:/dev/benchmark-target:rwm" \
         -v "$point:/benchmark" -w /benchmark "$TOOLS_IMAGE" \
-        timeout --signal=TERM --kill-after=30 7200 qemu-system-x86_64 \
+        timeout --signal=TERM --kill-after=30 "${GUEST_TIMEOUT:-7200}" qemu-system-x86_64 \
         -enable-kvm -cpu host -machine q35 -smp 64 -m 8G -S \
         -qmp unix:/benchmark/qmp.sock,server=on,wait=off \
         -bios /root/ovmf/release/OVMF.fd -no-reboot -display none -serial stdio \
@@ -85,7 +101,12 @@ run_guest() {
 import json, subprocess, sys
 threads = {row["id"]: row["thread-id"] for row in json.load(open(sys.argv[1]))}
 queues = int(sys.argv[3])
-cpus = (60, 61, 62, 63) if queues == 4 else (63,)
+if queues == 8:
+    cpus = tuple(range(56, 64))
+elif queues == 1:
+    cpus = (63,)
+else:
+    raise SystemExit(f"unsupported queue count: {queues}")
 for queue, cpu in enumerate(cpus):
     command = ["docker", "run", "--rm", "--privileged", "--pid=host", "--network", "none",
                sys.argv[2], "taskset", "-pc", str(cpu), str(threads[f"iothread{queue}"])]
@@ -105,7 +126,7 @@ PY
 run_point() {
     local device=$1 mode=$2 workload=$3 repeat=$4
     local case_name="${device}-${mode}-${workload}-r${repeat}"
-    local point="$ROOT_ART/$case_name" target source cfg check=0
+    local point="$ROOT_ART/$case_name" target source cfg check=0 nfiles filesize_kib dataset_mib
     point="$ROOT_ART/$case_name"; target=$(target_for "$device"); source=$(source_for "$device")
     if [[ -f $point/result.json ]]; then echo "SKIP $case_name"; return; fi
     [[ ! -e $point ]] || { echo "incomplete point exists: $point" >&2; return 2; }
@@ -114,16 +135,24 @@ run_point() {
     cp --reflink=auto "$source/selected.iso" "$point/selected.iso"
     cp --reflink=auto "$source/ext2.img" "$point/ext2.img"
     cp --reflink=auto "$source/exfat.img" "$point/exfat.img"
+    nfiles=${TEST_NFILES:-$(workload_nfiles "$workload")}
+    filesize_kib=$(workload_filesize_kib "$workload")
+    dataset_mib=$((nfiles * filesize_kib / 1024))
     cfg="$point/filebench.cfg"
-    printf 'CASE=%q\nDEVICE=%q\nMODE=%q\nWORKLOAD=%q\nRUNTIME=%q\nNFILES=%q\n' \
-        "$case_name" "$device" "$mode" "$workload" "${TEST_RUNTIME:-60}" "${TEST_NFILES:-10000}" >"$cfg"
-    python3 - "$point/case.json" "$case_name" "$device" "$mode" "$workload" "$repeat" <<'PY'
+    printf 'CASE=%q\nDEVICE=%q\nMODE=%q\nWORKLOAD=%q\nRUNTIME=%q\nNFILES=%q\nFILESIZE_KIB=%q\n' \
+        "$case_name" "$device" "$mode" "$workload" "${TEST_RUNTIME:-60}" "$nfiles" "$filesize_kib" >"$cfg"
+    python3 - "$point/case.json" "$case_name" "$device" "$mode" "$workload" "$repeat" \
+        "$nfiles" "$filesize_kib" "$dataset_mib" <<'PY'
 import json, sys
-path, case, device, mode, workload, repeat = sys.argv[1:]
+path, case, device, mode, workload, repeat, nfiles, filesize_kib, dataset_mib = sys.argv[1:]
 row = dict(case=case, device=device, mode=mode, workload=workload, repeat=int(repeat),
-           threads=16, nfiles=10000, filesize_kib=128, dataset_mib=1250,
+           threads=16, nfiles=int(nfiles), filesize_kib=int(filesize_kib),
+           dataset_mib=int(dataset_mib), filesize_distribution="fixed",
            dram_cache_mib=128 if mode == "ext4" else 64,
-           nv_data_cache_mib=0 if mode == "ext4" else 64)
+           nv_data_cache_mib=0 if mode == "ext4" else 64,
+           virtqueues=8 if device == "nvme" else 1,
+           iothreads=8 if device == "nvme" else 1,
+           rtio_workers=(8 if device == "nvme" else 1) if mode == "rnvpce" else 0)
 open(path, "w").write(json.dumps(row, indent=2) + "\n")
 PY
     inject_guest "$point/ext2.img" "$cfg"

@@ -1,0 +1,73 @@
+diff --git a/kernfs/extents.c b/kernfs/extents.c
+index d0a877f25..8ca97e156 100644
+--- a/kernfs/extents.c
++++ b/kernfs/extents.c
+@@ -242,7 +242,6 @@ static void mlfs_free_blocks(handle_t *handle, struct inode *inode,
+ {
+ #ifdef KERNFS
+ 	int ret;
+-	struct buffer_head *bh, *tmp;
+ 	struct super_block *sb = get_inode_sb(handle->dev, inode);
+ 	UNUSED(flags);
+ 
+@@ -264,29 +263,6 @@ static void mlfs_free_blocks(handle_t *handle, struct inode *inode,
+ 
+ 	sb->used_blocks -= count;
+ 
+-	// FIXME: This code has a problem that makes unlink digest very slow
+-	// especially in Varmail workload. 
+-#if 0
+-	/* remove previously issued block io from writeback list.
+-	 * Tree internal nodes (meta blocks) are registered to a dirty writeback list,
+-	 * and persisted at the end of digest, sync_all_buffers().
+-	 * Problem is data blocks are written synchronously. So, block write ordering
+-	 * is not guaranteed; Meta blocks previously allocated and freed might overwrite
+-	 * reused data blocks. e.g, happens in mlfs_ext_try_to_merge_up().
+-	 * To avoid this side effect, the block free function eliminates
+-	 * previous buffer head from the dirty writeback list.
+-	 */
+-	//pthread_mutex_lock(&sb->s_bdev->bd_bh_dirty_lock);
+-	list_for_each_entry_safe(bh, tmp, &sb->s_bdev->bd_bh_dirty, b_dirty_list)
+-	{
+-		if (bh->b_blocknr == block) {
+-			remove_buffer_from_writeback(bh);
+-			break;
+-		}
+-	}
+-	//pthread_mutex_unlock(&sb->s_bdev->bd_bh_dirty_lock);
+-#endif
+-
+ 	return;
+ #else //LIBFS
+ 	return;
+@@ -2107,8 +2083,10 @@ int mlfs_ext_rm_idx(handle_t *handle, struct inode *inode,
+ {
+ 	int err;
+ 	mlfs_fsblk_t leaf;
++	struct buffer_head *leaf_bh;
+ 
+-	path--;
++	leaf_bh = path[depth].p_bh;
++	depth--;
+ 	path = path + depth;
+ 	leaf = mlfs_idx_pblock(path->p_idx);
+ 
+@@ -2126,6 +2104,18 @@ int mlfs_ext_rm_idx(handle_t *handle, struct inode *inode,
+ 	if ((err = mlfs_ext_dirty(handle, inode, path))) 
+ 		return err;
+ 
++	/*
++	 * An empty extent node can still be queued for metadata writeback.
++	 * Forget it before releasing its physical block; otherwise a later
++	 * sync can overwrite data that has reused the block.
++	 */
++	if (leaf_bh) {
++		remove_buffer_from_writeback(leaf_bh);
++		clear_buffer_dirty(leaf_bh);
++		clear_buffer_uptodate(leaf_bh);
++		clear_buffer_verified(leaf_bh);
++	}
++
+ 	mlfs_free_blocks(handle, inode, NULL, leaf, 1, 0);
+ 
+ 	while (--depth >= 0) {

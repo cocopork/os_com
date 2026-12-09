@@ -95,6 +95,10 @@ def matrix() -> list[Point]:
     return points
 
 
+def bs_matrix() -> list[Point]:
+    return [point for point in matrix() if point.axis == "bs"]
+
+
 def reconfigured_thread_matrix() -> list[Point]:
     points = []
     for repeat in REPEATS:
@@ -230,6 +234,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
+    commands.add_parser("bs-list")
     commands.add_parser("reconfigured-thread-list")
     config = commands.add_parser("config")
     config.add_argument("case")
@@ -237,8 +242,12 @@ def main() -> None:
     parse.add_argument("point_dir", type=Path)
     parse.add_argument("case")
     args = parser.parse_args()
-    if args.command in ("list", "reconfigured-thread-list"):
-        points = matrix() if args.command == "list" else reconfigured_thread_matrix()
+    if args.command in ("list", "bs-list", "reconfigured-thread-list"):
+        points = {
+            "list": matrix,
+            "bs-list": bs_matrix,
+            "reconfigured-thread-list": reconfigured_thread_matrix,
+        }[args.command]()
         for point in points:
             print_point(point)
     elif args.command == "config":

@@ -56,6 +56,10 @@ class Point(NamedTuple):
     def value(self) -> str:
         if self.axis.startswith("threads"):
             return str(self.jobs)
+        if self.axis == "inode-placement":
+            return str(self.jobs)
+        if self.axis == "capacity-isolated":
+            return f"{self.bs}-j{self.jobs}"
         if self.axis in ("pagecache-regression", "write-regression"):
             return f"{self.bs}-j{self.jobs}"
         return self.bs
@@ -81,6 +85,8 @@ class Point(NamedTuple):
 
     @property
     def fsync_blocks(self) -> int:
+        if self.axis == "inode-placement":
+            return 0
         return int(self.mode == "rnvpce" and self.workload != "cold-randread")
 
     @property
@@ -104,6 +110,10 @@ def matrix() -> list[Point]:
                         for mode in MODES
                     )
     return points
+
+
+def bs_matrix() -> list[Point]:
+    return [point for point in matrix() if point.axis == "bs"]
 
 
 def reconfigured_thread_matrix() -> list[Point]:
@@ -163,6 +173,42 @@ def write_regression_matrix() -> list[Point]:
     ]
 
 
+def capacity_isolated_matrix() -> list[Point]:
+    """Overwrite scaling without exhausting the configured NV data pool."""
+    return [
+        Point(
+            "nvme",
+            "rnvpce",
+            "overwrite-randwrite",
+            "capacity-isolated",
+            jobs,
+            4,
+            1,
+            total_mib=256,
+        )
+        for jobs in (4, 16, 32)
+    ]
+
+
+def inode_placement_matrix() -> list[Point]:
+    """Short append screen for inode-table placement and write-path profiling."""
+    return [
+        Point(
+            "nvme",
+            "rnvpce",
+            "append-write",
+            "inode-placement",
+            jobs,
+            4,
+            repeat,
+            total_mib=0,
+            file_mib=1,
+        )
+        for repeat in REPEATS
+        for jobs in (1, 16, 32)
+    ]
+
+
 def point_by_case(case: str) -> Point:
     try:
         return next(
@@ -172,6 +218,8 @@ def point_by_case(case: str) -> Point:
                 *pagecache_regression_matrix(),
                 *write_regression_matrix(),
                 *reconfigured_thread_matrix(),
+                *capacity_isolated_matrix(),
+                *inode_placement_matrix(),
             )
             if point.case == case
         )
@@ -263,19 +311,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
+    commands.add_parser("bs-list")
     commands.add_parser("pagecache-regression-list")
     commands.add_parser("reconfigured-thread-list")
+    commands.add_parser("capacity-isolated-list")
+    commands.add_parser("inode-placement-list")
     config = commands.add_parser("config")
     config.add_argument("case")
     parse = commands.add_parser("parse")
     parse.add_argument("point_dir", type=Path)
     parse.add_argument("case")
     args = parser.parse_args()
-    if args.command in ("list", "pagecache-regression-list", "reconfigured-thread-list"):
+    if args.command in (
+        "list",
+        "bs-list",
+        "pagecache-regression-list",
+        "reconfigured-thread-list",
+        "capacity-isolated-list",
+        "inode-placement-list",
+    ):
         points = {
             "list": matrix,
+            "bs-list": bs_matrix,
             "pagecache-regression-list": pagecache_regression_matrix,
             "reconfigured-thread-list": reconfigured_thread_matrix,
+            "capacity-isolated-list": capacity_isolated_matrix,
+            "inode-placement-list": inode_placement_matrix,
         }[args.command]()
         for point in points:
             print_point(point)

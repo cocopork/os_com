@@ -5,7 +5,8 @@ set -eu
 . /ext2/filebench.cfg
 
 RUNTIME=${RUNTIME:-60}
-NFILES=${NFILES:-10000}
+: "${NFILES:?missing workload-specific NFILES}"
+: "${FILESIZE_KIB:?missing workload-specific FILESIZE_KIB}"
 
 FILEBENCH=/ext2/filebench
 MNT=/filebench-ext4
@@ -32,7 +33,7 @@ mkdir -p "$MNT/data"
 cat >"$WL" <<EOF
 set \$dir=$MNT/data
 set \$nfiles=$NFILES
-set \$filesize=128k
+set \$filesize=${FILESIZE_KIB}k
 set \$nthreads=16
 set \$runtime=$RUNTIME
 set \$readiosize=1m
@@ -119,7 +120,7 @@ echo "filebench workload loaded"
 run $runtime
 EOF
 
-echo "FILEBENCH_CONFIG case=$CASE device=$DEVICE mode=$MODE workload=$WORKLOAD threads=16 nfiles=$NFILES filesize=128k runtime_s=$RUNTIME total_data_cache_mib=128 mount_options=$OPTIONS"
+echo "FILEBENCH_CONFIG case=$CASE device=$DEVICE mode=$MODE workload=$WORKLOAD threads=16 nfiles=$NFILES filesize_kib=$FILESIZE_KIB filesize_distribution=fixed runtime_s=$RUNTIME total_data_cache_mib=128 mount_options=$OPTIONS"
 cat /proc/cmdline
 T0=$(now_s)
 status=0

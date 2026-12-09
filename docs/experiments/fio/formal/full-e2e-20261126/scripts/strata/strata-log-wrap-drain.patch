@@ -1,0 +1,35 @@
+diff --git a/libfs/src/log/log.c b/libfs/src/log/log.c
+index 963ae559d..23e99e05a 100644
+--- a/libfs/src/log/log.c
++++ b/libfs/src/log/log.c
+@@ -191,6 +191,22 @@ static loghdr_t *read_log_header(uint16_t dev, addr_t blkno)
+ 	return hdr_data;
+ }
+ 
++static void drain_log_before_wrap(void)
++{
++	while (atomic_load(&g_log_sb->n_digest) > 0) {
++		if (!g_fs_log->digesting) {
++			int ret = make_digest_request_async(100);
++			mlfs_assert(ret == 0 || ret == -EBUSY);
++		}
++
++		m_barrier();
++		wait_on_digesting();
++	}
++
++	mlfs_assert(!g_fs_log->digesting);
++	mlfs_assert(g_fs_log->start_version == g_fs_log->avail_version);
++}
++
+ inline addr_t log_alloc(uint32_t nr_blocks)
+ {
+ 	int ret;
+@@ -234,6 +250,7 @@ inline addr_t log_alloc(uint32_t nr_blocks)
+ 	// next_avail reaches the end of log. 
+ 	//if (g_fs_log->next_avail + nr_blocks > g_fs_log->log_sb_blk + g_fs_log->size) {
+ 	if (g_fs_log->next_avail + nr_blocks > g_fs_log->size) {
++		drain_log_before_wrap();
+ 		g_fs_log->next_avail = g_fs_log->log_sb_blk + 1;
+ 
+ 		atomic_add(&g_fs_log->avail_version, 1);

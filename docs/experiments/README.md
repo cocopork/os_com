@@ -59,3 +59,17 @@ docs/experiments/
 
 若旧实验与新实验的配置不同，不得仅因日期较早而删除；应放入对应测试类型的
 `temporary/`，并在报告中说明其诊断目的。
+
+## Achilles 默认设备配置
+
+除非实验明确以 worker 数量作为自变量，后续 Achilles/rNVPCe 测试统一使用：
+
+- NVMe：8 个 virtqueue、8 个独立 IOThread、8 个 rTIO worker；
+- SATA：1 个 virtqueue、1 个 IOThread、1 个 rTIO worker；
+- worker `i` 固定绑定到 virtqueue `i`；
+- 内核未显式传入 `rtio_workers=N` 时，代码按
+  `min(8, submission_queue_count)` 选择 rNVPCe worker 数；rNVPC-WAL仍固定为1。
+
+带日期的旧报告必须保留实际运行配置，不追溯替换为这一默认值。构建NVMe/SATA
+共用的新测试镜像时不要显式传`rtio_workers`，由设备队列数自动选择8或1；只有
+worker数量消融实验才在专用镜像中显式覆盖。

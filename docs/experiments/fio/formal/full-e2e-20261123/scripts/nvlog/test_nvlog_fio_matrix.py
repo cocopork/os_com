@@ -14,7 +14,7 @@ class NvlogFioMatrixTests(unittest.TestCase):
 
     def test_runner_uses_device_queue_profile(self):
         runner = pathlib.Path(__file__).with_name("run-fio.sh").read_text()
-        self.assertIn('QUEUE_PROFILE=${QUEUE_PROFILE:-four}', runner)
+        self.assertIn('QUEUE_PROFILE=${QUEUE_PROFILE:-device-aligned}', runner)
         self.assertIn('virtqueues=$(virtqueues_for_device "$QUEUE_PROFILE" "$device")', runner)
         self.assertIn('-device "virtio-blk-pci,drive=target,num-queues=$virtqueues"', runner)
 

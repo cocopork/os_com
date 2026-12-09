@@ -6,7 +6,7 @@ source "$SCRIPT_DIR/../queue-profile.sh"
 TOOLS_IMAGE=${TOOLS_IMAGE:-os-com-recovery-tools:workspace-20261018}
 BUILD_ROOT=${BUILD_ROOT:-/home/zn/asterinas-build-env/nvlog-comparison-20261120/build}
 RESULT_ROOT=${RESULT_ROOT:-/home/zn/asterinas-build-env/nvlog-comparison-20261120/fio-v1}
-QUEUE_PROFILE=${QUEUE_PROFILE:-four}
+QUEUE_PROFILE=${QUEUE_PROFILE:-device-aligned}
 
 virtqueues_for_device "$QUEUE_PROFILE" nvme >/dev/null
 virtqueues_for_device "$QUEUE_PROFILE" sata >/dev/null
@@ -40,10 +40,21 @@ if [[ -n ${CASES:-} ]]; then
     for case_name in $CASES; do
         point_rows+=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" config "$case_name")$'\n'
     done
-elif [[ ${MATRIX:-full} == reconfigured-thread ]]; then
-    point_rows=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" reconfigured-thread-list)
 else
-    point_rows=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" list)
+    case ${MATRIX:-formal} in
+        bs) point_rows=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" bs-list) ;;
+        reconfigured-thread)
+            point_rows=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" reconfigured-thread-list)
+            ;;
+        formal)
+            point_rows=$(
+                python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" bs-list
+                python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" reconfigured-thread-list
+            )
+            ;;
+        legacy) point_rows=$(python3 "$SCRIPT_DIR/nvlog_fio_matrix.py" list) ;;
+        *) echo "unknown MATRIX: ${MATRIX}" >&2; exit 2 ;;
+    esac
 fi
 
 while IFS=$'\t' read -r case_name device workload axis bs jobs per_file_mib expected_bytes fio_rw prepare repeat runtime_seconds fsync_blocks; do

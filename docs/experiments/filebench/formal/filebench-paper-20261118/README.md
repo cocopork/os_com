@@ -1,5 +1,10 @@
 # Filebench EXT4 / rNVPCe-SU 对比实验
 
+> 当前脚本采用下述 5% 缓存占比配置。目录中已有的 2026-11-18
+> `raw/`、`summary.csv`、图和报告来自旧的统一 `10000 x 128 KiB`
+> 和NVMe 4队列配置；完成新矩阵前，两组结果不可混用。后续测试遵循
+> [Filebench正式测试规范](../README.md)。
+
 ## 目的
 
 在 Asterinas 上对比 EXT4 buffered writeback 与 rNVPCe-SU + rTIO 的
@@ -12,14 +17,15 @@ rNVPC-WAL。
 - 设备：NVMe `/dev/nvme1n1p2`，SATA `/dev/sda4`。
 - 每个测试点重新格式化目标分区；EXT4 启用 journal，rNVPCe 使用 nojournal。
 - 每个 workload 使用 16 个 Filebench thread。
-- 文件数 10000，平均文件大小 128 KiB，数据集约 1.25 GiB。
+- 文件大小采用NVLog各workload的代表值；三套系统统一使用固定大小。
+- 每个workload的数据集均为2500 MiB，使128 MiB数据缓存占5.12%。
 - 每点运行 60 秒、独立重复 3 次，汇总图采用 3 次结果的中位数。
-- 总数据缓存配额约为数据集的 10%，即 128 MiB：
+- 总数据缓存配额固定为 128 MiB：
   - EXT4：128 MiB DRAM PageCache。
   - rNVPCe：64 MiB DRAM PageCache + 64 MiB NVPage 数据池。
   - rNVPCe 的 64 MiB NVM 元数据保留区不计入数据缓存配额。
 - VM 使用 64 vCPU 和 8 GiB 内存。
-- NVMe 使用 4 个 rTIO worker、4 个 virtqueue 和 4 个 QEMU I/O thread。
+- NVMe 使用 8 个 rTIO worker、8 个 virtqueue 和 8 个 QEMU I/O thread。
 - SATA 使用 1 个 rTIO worker、1 个 virtqueue 和 1 个 QEMU I/O thread。
 
 ## Workload
@@ -30,6 +36,13 @@ rNVPC-WAL。
 | `varmail` | 整文件读取，16 KiB 分块重写，`fsync`，`stat` | 邮件重写语义 |
 | `webserver-10r1w` | 十次整文件读取（1 MiB I/O），一次 16 KiB 随机追加 | 10:1 |
 | `webserver-1r1w` | 一次整文件读取（1 MiB I/O），一次 16 KiB 随机追加 | 1:1 |
+
+| 名称 | 文件数 | 固定文件大小 | 数据集 | 数据缓存占比 |
+| --- | ---: | ---: | ---: | ---: |
+| `fileserver` | 20,000 | 128 KiB | 2500 MiB | 5.12% |
+| `varmail` | 160,000 | 16 KiB | 2500 MiB | 5.12% |
+| `webserver-10r1w` | 40,000 | 64 KiB | 2500 MiB | 5.12% |
+| `webserver-1r1w` | 40,000 | 64 KiB | 2500 MiB | 5.12% |
 
 Filebench 1.5-alpha3 在每个计时阶段前创建并预分配文件集。最终指标为
 Filebench 报告的 `ops/s` 和 `MB/s`。每个测试点必须同时满足：Filebench
@@ -61,5 +74,6 @@ bash docs/experiments/filebench/formal/filebench-paper-20261118/scripts/run-matr
 - `REPORT.md`：结果表、相对差异和测试过程中发现的问题。
 
 测试实现位于
-`docs/experiments/filebench/formal/filebench-paper-20261118/scripts/`。NVMe 与 SATA 镜像使用
-同一代码，仅内核启动参数中的 `rtio_workers` 分别为 4 和 1。
+`docs/experiments/filebench/formal/filebench-paper-20261118/scripts/`。NVMe与SATA
+使用同一份当前代码镜像，不在内核命令行写死`rtio_workers`，由提交队列数量
+自动选择8或1。

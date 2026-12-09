@@ -56,12 +56,17 @@ class MatrixTests(unittest.TestCase):
 
     def test_runner_uses_resolved_queue_count(self):
         runner = Path(__file__).with_name("run-sweep.sh").read_text()
-        self.assertIn('QUEUE_PROFILE=${QUEUE_PROFILE:-four}', runner)
+        self.assertIn('QUEUE_PROFILE=${QUEUE_PROFILE:-device-aligned}', runner)
         self.assertIn('qmp-add-device /benchmark/qmp.sock "$virtqueues"', runner)
         self.assertIn(
             'validation/temporary/rtio-virtio-multiqueue-20261102/scripts',
             runner,
         )
+
+    def test_future_achilles_image_uses_eight_rtio_workers(self):
+        protocol = (Path(__file__).resolve().parent.parent / "protocol.md").read_text()
+        self.assertIn("min(8, submission_queue_count)", protocol)
+        self.assertNotIn("rtio_workers=4", protocol)
 
     def test_runner_can_select_device_specific_boot_artifacts(self):
         runner = Path(__file__).with_name("run-sweep.sh").read_text()
@@ -145,6 +150,16 @@ class MatrixTests(unittest.TestCase):
                 point.mode == "rnvpce" and point.workload != "cold-randread"
             )
             self.assertEqual(point.fsync_blocks, expected, point.case)
+
+    def test_inode_placement_screen_matches_profile_contract(self):
+        points = sweep.inode_placement_matrix()
+
+        self.assertEqual(len(points), 9)
+        self.assertEqual({point.jobs for point in points}, {1, 16, 32})
+        self.assertEqual({point.repeat for point in points}, {1, 2, 3})
+        self.assertTrue(all(point.file_mib == 1 for point in points))
+        self.assertTrue(all(point.fsync_blocks == 0 for point in points))
+        self.assertEqual(len({point.case for point in points}), 9)
 
     def test_runner_passes_fsync_policy_to_guest(self):
         guest = Path(__file__).with_name("guest.sh").read_text()
