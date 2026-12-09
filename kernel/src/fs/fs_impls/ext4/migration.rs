@@ -24,7 +24,10 @@ use crate::fs::rnvpc::{
     batch_metrics::{self, Event, Phase},
     frame::EvictingDataPage,
     redirect_index::{MAX_DIRTY_MIGRATION_EXTENT_PAGES, NvExtentEntryLease},
-    rtio::{MigrationGate, MigrationQuiesceGuard},
+    rtio::{
+        MigrationGate, MigrationQuiesceGuard, PreparedTargets, RtioEntryTargets,
+        RtioFilesystemOps, RtioSubmission,
+    },
 };
 
 mod batch;
@@ -182,7 +185,7 @@ struct SsdMappingUpdate {
     ranges: Vec<Range<Ext4Bid>>,
 }
 
-struct SsdMappingBatch {
+pub(in crate::fs::fs_impls::ext4) struct SsdMappingBatch {
     updates: Vec<SsdMappingUpdate>,
     allocation_groups: BTreeMap<usize, Range<Ext4Bid>>,
 }
@@ -988,7 +991,14 @@ impl Ext4 {
 
         // Step 2: Reserve SSD allocation groups and assign immutable targets.
         let target_started = pp::now();
-        let migration_leases = self.prepare_migration_targets(&candidates.nv_entries)?;
+        let migration_leases = if self.rnvpc_extend_enabled() {
+            self.rtio_ref()
+                .ops()
+                .prepare_ssd_targets(&candidates.nv_entries)?
+                .allocation_leases
+        } else {
+            Vec::new()
+        };
         pp::NV_TARGET_PREPARE.record_since(target_started, candidates.selected_pages);
 
         // Step 3: Build physically ordered BIOs, including cross-entry merging.
@@ -1031,7 +1041,7 @@ impl Ext4 {
         if self.rnvpc_extend_enabled() {
             let metadata_started = pp::now();
             let metadata_result =
-                self.submit_migration_metadata(pool, &batch, owner_worker_id, submitted);
+                self.submit_migration_metadata(&batch, owner_worker_id, submitted);
             pp::NV_METADATA_SUBMIT.record_since(metadata_started, submitted);
             if let Err(error) = metadata_result {
                 submit_error = Some(error);
@@ -1268,12 +1278,13 @@ impl Ext4 {
                 pp::record_rtio_bio_submission();
             }
             let result = if self.rnvpc_extend_enabled() {
-                self.write_segments_on_queue_async(
-                    submission.target,
-                    submission.segments,
-                    affinity,
-                    Some(callback),
-                    &mut io_batch,
+                self.rtio_ref().ops().submit_data(
+                    RtioSubmission {
+                        target_block: submission.target,
+                        segments: submission.segments,
+                        affinity,
+                    },
+                    callback,
                 )
             } else {
                 self.write_segments_async(
@@ -1325,14 +1336,28 @@ impl Ext4 {
 
     fn submit_migration_metadata(
         &self,
-        pool: &Arc<rnvpc::frame::Rnvpc>,
         batch: &Arc<MigrationBatch>,
         owner_worker_id: Option<usize>,
         submitted_pages: usize,
     ) -> Result<()> {
         let result = batch.with_nv_entry_leases(|entries| {
             let build_started = pp::now();
-            let mapping_batch = self.build_ssd_mapping_batch(entries).inspect_err(|error| {
+            let targets = PreparedTargets {
+                allocation_leases: Vec::new(),
+                entries: entries
+                    .iter()
+                    .enumerate()
+                    .map(|(lease_index, lease)| RtioEntryTargets {
+                        lease_index,
+                        ranges: lease.entry().ssd_mapping_runs(),
+                    })
+                    .collect(),
+            };
+            let mapping_batch = self
+                .rtio_ref()
+                .ops()
+                .install_ssd_mappings(entries, &targets)
+                .inspect_err(|error| {
                 error!(
                     "rNVPCe migration metadata build failed: worker={owner_worker_id:?}, \
                      pages={submitted_pages}, entries={}, error={error:?}",
@@ -1340,18 +1365,11 @@ impl Ext4 {
                 );
             })?;
             pp::NV_METADATA_BATCH_BUILD.record_since(build_started, entries.len());
-            self.install_ssd_mapping_batch(&mapping_batch)
-                .inspect_err(|error| {
-                    error!(
-                        "rNVPCe migration metadata install failed: worker={owner_worker_id:?}, \
-                         pages={submitted_pages}, updates={}, groups={}, error={error:?}",
-                        mapping_batch.updates.len(),
-                        mapping_batch.allocation_groups.len()
-                    );
-                })?;
             let commit_started = pp::now();
             let result = self
-                .commit_ssd_mapping_batch(pool, entries, &mapping_batch)
+                .rtio_ref()
+                .ops()
+                .commit_ssd_mappings(entries, &mapping_batch)
                 .inspect_err(|error| {
                     error!(
                         "rNVPCe migration metadata commit failed: worker={owner_worker_id:?}, \

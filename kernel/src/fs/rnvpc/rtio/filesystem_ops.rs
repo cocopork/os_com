@@ -33,7 +33,7 @@ pub(crate) struct RtioSubmission {
 }
 
 /// Completion callback passed to the filesystem's block submission hook.
-pub(crate) type RtioCompletion = Box<dyn FnOnce(BioStatus) + Send + Sync + 'static>;
+pub(crate) type RtioCompletion = Box<dyn FnOnce(BioStatus) + Send + 'static>;
 
 /// SSD mapping publication requested by the legacy WAL pipeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
