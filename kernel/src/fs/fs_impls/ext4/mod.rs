@@ -39,6 +39,7 @@ mod fs_type;
 mod impl_for_vfs;
 mod inode;
 mod journal;
+mod operation_log;
 mod prelude;
 mod super_block;
 mod utils;

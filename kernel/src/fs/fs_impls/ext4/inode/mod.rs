@@ -46,6 +46,7 @@ use super::{
     fs::{Ext4, InodeCaptureOutcome, OrphanLink, SpliceEpoch},
     journal,
     journal::Tid,
+    operation_log::{FileCheckpointBatch, FileOperationLog},
     pipeline_profile as pp,
     prelude::*,
     stats::{LATENCY_STATS, read_ns},
@@ -1026,6 +1027,10 @@ pub struct Inode {
     /// Volatile hot-data index. Its writer lock only publishes page-slot Arcs;
     /// page copy, persistence, I/O, and waiting happen after that lock is dropped.
     rnvpce_page_cache: RnvpcePageCache,
+    /// Ordered file operations waiting for the delayed NVM/SSD checkpoint path.
+    file_operation_log: SpinLock<FileOperationLog>,
+    /// Checkpoint batches sealed by fsync and waiting for rTIO consumption.
+    file_checkpoint_batches: SpinLock<Vec<FileCheckpointBatch>>,
     /// Ensures this inode enters the filesystem cache-work registry at most once.
     cache_work_registered: AtomicBool,
     /// The VFS extension slot (flock, POSIX locks, inotify); must exist from
@@ -1070,6 +1075,38 @@ enum SizeMode {
 }
 
 impl Inode {
+    /// Appends an fsync boundary to this file's delayed operation log.
+    ///
+    /// The rTIO checkpoint worker will later own the prefix before this
+    /// marker.  The current journal path remains active until that worker is
+    /// connected to the native operation log.
+    fn append_file_checkpoint(&self) {
+        let mut log = self.file_operation_log.lock();
+        let sequence = log.append_checkpoint();
+        if let Some(batch) = log.seal_checkpoint(sequence) {
+            self.file_checkpoint_batches.lock().push(batch);
+        }
+    }
+
+    fn record_file_write(&self, range: Range<u64>) {
+        let should_checkpoint = {
+            let mut log = self.file_operation_log.lock();
+            log.append_write(range);
+            log.checkpoint_needed()
+        };
+        if should_checkpoint {
+            self.append_file_checkpoint();
+            if let Ok(fs) = self.fs() {
+                fs.request_nv_migration_for_inode(u64::from(self.ino));
+            }
+        }
+    }
+
+    /// Takes sealed file batches for the rTIO checkpoint worker.
+    pub(super) fn take_file_checkpoint_batches(&self) -> Vec<FileCheckpointBatch> {
+        core::mem::take(&mut *self.file_checkpoint_batches.lock())
+    }
+
     /// Builds a live inode; fails if a data-backed extent root does not parse
     /// (see [`InodePayload::new`]).
     pub(super) fn new(
@@ -1119,6 +1156,8 @@ impl Inode {
             pipe,
             ra: SpinLock::new(RaState::cold()),
             rnvpce_page_cache: RnvpcePageCache::new(),
+            file_operation_log: SpinLock::new(FileOperationLog::default()),
+            file_checkpoint_batches: SpinLock::new(Vec::new()),
             cache_work_registered: AtomicBool::new(false),
             extension: Extension::new(),
         });
@@ -2640,6 +2679,12 @@ impl Inode {
             let started = pp::now();
             let result = self.write_rnvpce_all_at(&fs, offset, reader);
             if let Ok(written) = &result {
+                if *written != 0 {
+                    let end = offset
+                        .checked_add(*written)
+                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
+                    self.record_file_write(offset as u64..end as u64);
+                }
                 pp::NV_FOREGROUND_TOTAL.record_since(started, *written);
             }
             return result;
@@ -4229,6 +4274,7 @@ impl Inode {
     /// modified metadata not needed to read the data."
     pub(super) fn sync_data_and_meta(&self, scope: SyncScope) -> Result<()> {
         let fs = self.fs()?;
+        self.append_file_checkpoint();
         let wait_tid = {
             let mut inner = self.inner.write();
             self.resolve_delalloc_locked(&fs, &mut inner, usize::MAX)?;
