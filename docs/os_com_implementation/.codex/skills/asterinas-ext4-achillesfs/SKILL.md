@@ -8,18 +8,10 @@ description: "Develop or validate Asterinas EXT4 and AchillesFS mechanisms using
 Use this skill for the project-specific implementation, validation, or diagnosis
 of EXT4, JBD2, PageCache, extent, rNVPC, rNVPCe, rTIO, and their harnesses.
 
-Read these authorities in order before making a current-state claim or proposing
-validation:
-
-1. [Generic filesystem guidance](../filesystem-development/SKILL.md)
-2. [Current status](../../../STATUS.md)
-3. [Experiment acceptance](../../../EXPERIMENTS.md)
-4. [AchillesFS design](../../../rNVPC-rTIO/design.md) or
-   [implementation map](../../../rNVPC-rTIO/implementation.md), as applicable
-
-Use the live authorities rather than embedding completion state, dates, or
-performance values in this skill. Read the appropriate concise reference for
-stable project context:
+Choose the relevant entry in the [project guide](../../../README.md).
+Check implementation claims against the current source and performance claims
+against the corresponding experiment. Consult [generic filesystem guidance](../filesystem-development/SKILL.md)
+when needed. The following notes describe historical configurations.
 
 - [Architecture](references/architecture.md): ownership and persistent versus
   volatile state.

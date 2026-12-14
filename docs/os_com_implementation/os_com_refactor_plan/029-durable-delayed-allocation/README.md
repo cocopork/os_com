@@ -304,8 +304,8 @@ SSD内容。崩溃后不恢复旧DRAM migration attempt，而是从持久状态�
 - 不同native metadata block可并行修改和写回；
 - overwrite性能不低于重构前五轮均值的95%；append延迟、extent数量和平均BIO大小单独报告。
 
-详细任务见
-[`docs/superpowers/plans/2026-12-01-rnvpce-durable-delayed-allocation.md`](../../../superpowers/plans/2026-12-01-rnvpce-durable-delayed-allocation.md)。
+相关验证见
+[元数据回归条件](../../../history/metadata-regression.md)。
 
 ## 14. 2026-12-02 实现状态
 

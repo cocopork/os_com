@@ -1,6 +1,6 @@
 > **Historical diagnostic evidence:** This generated appendix preserves historical drain
 > measurements for diagnosis only; it is not formal throughput evidence. Current
-> experiment acceptance is governed by [EXPERIMENTS.md](../../EXPERIMENTS.md).
+> experiment acceptance is governed by [Experiment guide](../../../experiments/README.md).
 
 # 基线矩阵结果附录（自动生成）
 

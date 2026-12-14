@@ -1,4 +1,4 @@
-> **Archived:** 2026-09-27. **Source date:** 2026-09-22. **Archive reason:** distilled historical fsync-decomposition data retained after its raw batch logs were deleted. **Replaced by:** the [current experiment acceptance boundary](../../../../EXPERIMENTS.md), which records that no experiment is accepted. **Citation use:** historical methodology and diagnostic context only; this archive cannot support a current formal throughput conclusion.
+> **Archived:** 2026-09-27. **Source date:** 2026-09-22. **Archive reason:** distilled historical fsync-decomposition data retained after its raw batch logs were deleted. **Replaced by:** the [Experiment guide](../../../../../experiments/README.md), which records that no experiment is accepted. **Citation use:** historical methodology and diagnostic context only; this archive cannot support a current formal throughput conclusion.
 
 # fsync 分解实验 · 关键数据归档（2026-09-22）
 

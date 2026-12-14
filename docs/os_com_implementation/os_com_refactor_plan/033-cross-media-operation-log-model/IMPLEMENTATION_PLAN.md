@@ -9,14 +9,14 @@
 | 视图 | 代码承载 | 允许的更新者 |
 |---|---|---|
 | 最新视图 | PageCache、NVPage、DRAM inode/目录状态 | 前台文件和目录操作 |
-| NVM 保护视图 | 有序 op-log 与对应 NVPage | 前台追加日志，rTIO 窗口刷写 |
+| NVM 保护视图 | NVPage、NVRedirectExtentRecord、可重放的文件与目录元数据日志 | drain 发布 NV mapping 并记录元数据操作，rTIO 应用 SSD mapping |
 | SSD 持久视图 | SSD 数据块和 block/directory mapping | checkpoint 和迁移 worker |
 
 ### 1.2 路径约束
 
 1. 普通 `write()` 不分配 SSD block，不创建持久 redirect/NVRecord，不等待 SSD I/O。
 2. `write()` 只等待 NVPage/PageCache 容量，完成用户数据复制、内存 inode 更新、PageCache 更新和日志追加后返回。
-3. `fsync()` 只封存日志边界并保证日志项顺序，不为每个日志项执行 `clflush`。
+3. `fsync()` 封存文件操作边界。返回前，边界内数据和 NV mapping（或已完成的 SSD 副本）可恢复，所需元数据日志进入掉电保护范围。
 4. checkpoint 才负责批量分配 SSD mapping、建立 NVRecord/redirect，并把结果交给现有 rTIO 迁移状态机。
 5. migration completion 负责设备 flush、发布完成状态和 reclaim，不在 I/O 等待期间持有 inode 或全局 pool 锁。
 6. 重试必须可重入。已有 mapping、redirect 或 checkpoint sequence 不能被重复分配或重复提交。
@@ -83,6 +83,8 @@ migration/reclaim
 - `DirectoryOperation` 支持 `Create`、`Delete`、`RenameOut`、`RenameIn`、`Checkpoint`。
 - 维护有界窗口，默认上限为 256 条或 64 KiB。
 - checkpoint 只拥有 marker 之前的日志，marker 之后的新写入进入下一批次。
+- append 与 overwrite 都追加到 DRAM。drain 合并后按范围生成持久元数据 op-log，记录待构建或修改的 SSD mapping 和最终关键 inode 更新。纯数据范围发布 NV mapping 即可。所有目录更新均记录可重放日志。
+- 验收用例包含一次写跨越已有 SSD extent 和文件内空洞：两段都记录 DRAM write，drain 只为填洞段记录待构建的 SSD mapping。连续追加另验证恢复后的精确 EOF。
 - 连续/重叠 write 合并，truncate 保留回收范围。
 - 空 checkpoint 不生成可消费批次，重复 sequence 只能消费一次。
 
@@ -199,7 +201,7 @@ migration/reclaim
 - `Inode` 新增 `file_operation_log` 和 `file_checkpoint_batches`。
 - `Inode::record_file_write()` 在成功的 rNVPCe write 后追加范围日志，并在窗口达到阈值时唤醒迁移 worker。
 - `Inode::append_file_checkpoint()` 封存 checkpoint 批次。
-- `Inode::take_file_checkpoint_batches()` 提供待处理批次取出接口。
+- inode 按 FIFO 领取封存批次，成功确认队首后出队，失败时保留原批次供重试。
 - `sync_data_and_meta()` 已插入 checkpoint 边界调用。
 
 ### 4.2 已验证内容
@@ -250,4 +252,4 @@ operation_log 单元测试
   -> 崩溃恢复测试
 ```
 
-完整 cargo 构建仍需在可用的 Asterinas 构建环境中执行。当前环境的离线依赖配置会在 OSTD 外部依赖阶段失败，不能用该失败判断本计划代码未通过编译。
+可在 `os-com-rnvpc-rebuild` 容器的 `/root/asterinas` 下运行 `CARGO_NET_OFFLINE=true cargo osdk check --package aster-kernel`，另加 `--ktests` 检查内核测试配置。QEMU 运行测试另行执行。

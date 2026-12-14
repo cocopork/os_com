@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Measure the Asterinas EXT4 buffered-write path on dedicated SATA or NVMe test partitions. This is a harness and diagnostic source, not an accepted throughput claim; see [`../../EXPERIMENTS.md`](../../EXPERIMENTS.md) for acceptance status.
+Measure the Asterinas EXT4 buffered-write path on dedicated SATA or NVMe test partitions. This is a harness and diagnostic source, not an accepted throughput claim; see [Experiment guide](../../../experiments/README.md) for acceptance status.
 
 ## Matrix
 

@@ -17,8 +17,8 @@ baseline64). Keep nice0, `rtio_cpu_trace` off, and latency counters off for
 throughput runs. Diagnostic latency runs must use the same CPU isolation.
 This standing performance policy does not enable isolation in small-vCPU ktests.
 Do not compare historical unisolated runs as a controlled before/after pair.
-See the retained conclusion in `STATUS.md`; the raw run is covered by the
-[archived temporary-diagnostics boundary](../archive/experiments/2026-10-performance-diagnostics.md).
+For measurement caveats, see the
+[Engineering lessons](../../history/engineering-lessons.md).
 
 Run host entry points on a KVM-capable host with Docker access. The harnesses enter their own privileged container and pass through the selected block device; do not run guest scripts directly. Use one build at a time. A baseline rerun may use `--skip-build` only when its build stamp confirms that both the kernel tree and installed guest script are unchanged.
 
@@ -51,4 +51,4 @@ Device-backed harnesses reformat their selected test filesystem. Pass `--confirm
 
 ## Acceptance
 
-Formal throughput uses `busy_bw_mib_s` only. Drain timing is diagnostic for tail completion and writeback behavior. An accepted result must include repeated comparable observations; exact workload, device, VM resources, code revision and dirty state, instrumentation state, command, completion evidence, and final summary. The accepted package is recorded in [`../EXPERIMENTS.md`](../EXPERIMENTS.md); raw serial, QEMU, build, and console logs are not evidence-package assets.
+Formal throughput uses `busy_bw_mib_s` only. Drain timing is diagnostic for tail completion and writeback behavior. An accepted result must include repeated comparable observations; exact workload, device, VM resources, code revision and dirty state, instrumentation state, command, completion evidence, and final summary. The accepted package is recorded in [Experiment guide](../../experiments/README.md); raw serial, QEMU, build, and console logs are not evidence-package assets.

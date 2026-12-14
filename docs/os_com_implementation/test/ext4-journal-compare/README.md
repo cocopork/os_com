@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Owns the legacy EXT4 journal/nojournal comparison, matrix, and single-point reproduction tools. Outputs remain diagnostic until accepted by `../../EXPERIMENTS.md`.
+Owns the legacy EXT4 journal/nojournal comparison, matrix, and single-point reproduction tools. Outputs remain diagnostic under the [experiment guide](../../../experiments/README.md).
 
 ## Commands
 

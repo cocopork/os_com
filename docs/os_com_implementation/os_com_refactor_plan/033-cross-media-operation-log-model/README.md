@@ -1,6 +1,6 @@
 # 033：跨介质操作日志与延迟一致性模型
 
-状态：设计已确认，已完成操作日志接口和前台记录骨架，checkpoint、迁移接入、目录日志和恢复仍在实现中。
+状态（2026-12-13）：前台暂存 NVPage，drain 在暂存索引锁内认领页面，释放索引锁后发布。文件完整页覆盖且已有 written SSD mapping、没有重叠 redirect 时，直接发布原 slot 的 NV mapping。其他情况保留逐页 native 提交。fsync 主动排空暂存页。每 inode 暂存上限为 32 页。独立的持久元数据操作日志与恢复重放待实现。[此前逐页排空版本的随机覆盖写实验](../../../experiments/fio/temporary/op-log-async-overwrite-20261213/README.md)
 
 对应实现计划和进度记录见 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)。
 
@@ -15,14 +15,14 @@ Achilles 的 CPU→NVM、NVM→SSD 全链路由电池保护。NVDIMM 具有掉�
 | 视图 | 内容 | 作用 |
 |---|---|---|
 | latest view | PageCache、NVPage、DRAM inode、目录 PageCache 和 DRAM Page | 响应普通读写 |
-| NVM protected view | 已按顺序写入 NVDIMM，或仍处于掉电保护窗口的 per-file/per-dir op-log 与对应 NVPage | 记录掉电后可恢复的最新文件状态 |
+| NVM protected view | NVPage、已发布的 NVRedirectExtentRecord，以及受保护的 inode/目录元数据操作日志 | 恢复文件内容、可见长度和目录关系 |
 | disk persistent view | SSD block mapping 与 SSD 数据块 | 提供独立的 SSD 文件系统状态 |
 
 ## 3. per-file op-log
 
 文件级日志包含 `write`、`truncate` 和 `checkpoint`。
 
-`write` 不区分首次写入、追加写和覆盖写。前台分配 NVPage、复制数据、更新内存 inode 和 PageCache，然后追加 write 记录。checkpoint 根据已有 block mapping 判断是否分配 SSD block。
+追加写和覆盖写统一在 DRAM 的 per-file op-log 中追加 `write`。drain 按操作顺序合并封存边界内的范围，再根据最终 inode 状态和已有 SSD mapping，逐段判断恢复时需要重做哪些元数据更新。已有映射上的纯数据更新通过 NVPage 和已发布的 NVRedirectExtentRecord 恢复。对于需要创建或修改 SSD mapping 的范围，drain 将逻辑范围和待执行的映射操作记入持久元数据 op-log。inode size 等关键字段按合并后的结果记录。实际分配 SSD block 可留到 rTIO 迁移时执行。
 
 `truncate` 记录新的文件长度和被删除范围。checkpoint 删除对应 block mapping，并回收 SSD block。
 
@@ -42,7 +42,7 @@ Achilles 的 CPU→NVM、NVM→SSD 全链路由电池保护。NVDIMM 具有掉�
 
 ### fsync
 
-fsync 阻塞该文件的新请求，合并边界之前的日志范围，并使用 `sfence` 保证日志项顺序。fsync 不执行 `clflush`，也不等待 NVDIMM 持久化或 SSD 写回。掉电保护窗口负责保存尚未刷写的 op-log。
+fsync 捕获同一文件的操作边界。纯数据覆盖的 write 日志只在 DRAM 调度使用；返回前须保证该版本数据和指向它的 NVRedirectExtentRecord 可恢复。若已有 SSD 最新副本，则可使用已完成的 SSD 状态。追加写还须让准确的 inode size 更新进入受保护的元数据日志。元数据日志利用掉电保护窗口保证可恢复性，后台按窗口批量刷写。目录 create、unlink 和跨目录 rename 同样需要可重放的元数据记录。实现持久元数据日志前，涉及元数据的操作沿用已有的同步提交协议。
 
 例如：
 
@@ -61,7 +61,7 @@ write [7, 10)
 
 ### checkpoint
 
-checkpoint 先向当前 op-log 插入边界记录，再收集边界之前的操作，批量 `clflush` 封存的 op-log，分配 block mapping。它为相关 NVPage 建立 NVRecord，并为连续 NVPage 建立内存 redirect entry。checkpoint 之后，writeback 才能使用这些映射进行迁移。
+数据 checkpoint 认领边界前的 NVPage，发布已有 slot 的 NV mapping。逻辑和物理都连续的页可合并为同一条 redirect。rTIO 迁移时再解析 SSD mapping，复用已有块或分配缺失块。元数据 checkpoint 消费受保护的元数据日志。
 
 ### op-log 窗口
 
@@ -74,9 +74,9 @@ sfence 保证插入顺序
     ↓
 达到窗口阈值
     ↓
-rTIO 批量 clflush op-log
+rTIO 批量刷写需要恢复的元数据日志
     ↓
-checkpoint 批量建立 block/directory mapping
+发布 NV mapping / 应用元数据更新
     ↓
 writeback/reclaim
 ```
@@ -85,7 +85,7 @@ writeback/reclaim
 
 ## 4. per-dir op-log
 
-目录级日志包含 `create`、`delete`、`rename-in`、`rename-out` 和 `checkpoint`。
+每个目录更新都进入可重放的 per-dir 元数据 op-log，包括 create、unlink/delete 和 rename；跨目录 rename 的两端成对记录。checkpoint 标记日志边界。
 
 - `create` 在内存目录索引中建立目录项并记录 inode 分配。
 - `delete` 从内存目录索引中移除目录项并记录 inode 回收。
@@ -136,7 +136,7 @@ reclaim 的顺序为：
 
 恢复只依赖 NVM protected view 和 disk persistent view。
 
-1. 不在掉电保护窗口内、且尚未完成 `clflush` 的 op-log 及其 NVPage 视为未成功写入并回收。
+1. 从已发布的 NVRedirectExtentRecord 定位有效 NVPage。普通 write 的 DRAM 日志在重启时丢弃；仅在确认没有持久映射或可恢复元数据操作引用后才能回收 slot。
 2. 已持久化的 per-file/per-dir op-log 继续后续 checkpoint。
 3. 未完成 checkpoint 重新扫描操作日志，重新执行 block mapping 分配。分配必须可重入，重复执行不能重复占用 SSD block。
 4. 未完成 migration 的 NVPage 重新标记 dirty，再次迁移。

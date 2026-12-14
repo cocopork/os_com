@@ -9,7 +9,7 @@
 - `Ext4`不再直接持有上述rTIO运行时字段，只保存set-once manager句柄。
 - `Ext4RtioOps`以`Weak<Ext4>`实现SSD目标准备、mapping安装与提交、数据BIO提交和设备flush；卸载后返回
   `ESHUTDOWN`，不会由worker反向保活文件系统。
-- allocation metadata pager仍由EXT4管理，数据回收队列移入通用rTIO目录。
+- EXT4元数据写回工作线程仍由EXT4管理，数据回收队列移入通用rTIO目录。
 - 生产迁移路径使用manager绑定的pool；通用rTIO目录不引用EXT4类型。
 - 候选选择、批次大小、跨entry BIO合并、durability epoch、redirect发布和失败恢复顺序未修改。
 - 迁移状态机的编排仍保留在EXT4 migration模块；manager完成运行时状态所有权和通用接口分离，未在本次

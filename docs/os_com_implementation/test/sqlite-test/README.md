@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Run SQLite `speedtest1` to exercise data, metadata, and fsync behavior, with an integrity check after each candidate database run. Results remain diagnostic until accepted in [`../../EXPERIMENTS.md`](../../EXPERIMENTS.md).
+Run SQLite `speedtest1` to exercise data, metadata, and fsync behavior, with an integrity check after each candidate database run. Results remain diagnostic until accepted in [Experiment guide](../../../experiments/README.md).
 
 ## Matrix
 

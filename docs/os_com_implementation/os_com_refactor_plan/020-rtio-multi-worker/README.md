@@ -170,7 +170,7 @@ must not take a filesystem-wide migration lock. Current rNVPCe migration does
 not allocate SSD blocks or modify allocation metadata: foreground writes have
 already allocated the target and updated NVM-latest allocation state.
 It may therefore coexist with allocation-metadata writeback. Foreground
-allocation and the metadata pager still coordinate through the selected
+allocation and the metadata writeback worker still coordinate through the selected
 group's `AllocationWritebackState`.
 
 ## 7. Durability Coordination

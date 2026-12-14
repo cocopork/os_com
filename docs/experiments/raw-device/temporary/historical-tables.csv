@@ -1,0 +1,182 @@
+实验,报告,原行号,章节,原始表格行
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,47,性能结果,| job | Linux MiB/s | 星绽 MiB/s | Linux/星绽 | Linux平均延迟 us | 星绽平均延迟 us | Linux P99 us | 星绽 P99 us |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,49,性能结果,| 1 | 106.05 | 44.83 | 2.37x | 36.53 | 86.75 | 70.14 | 173.06 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,50,性能结果,| 2 | 207.27 | 87.42 | 2.37x | 37.20 | 87.90 | 71.17 | 125.44 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,51,性能结果,| 4 | 380.88 | 161.57 | 2.36x | 37.36 | 93.67 | 72.19 | 130.56 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,52,性能结果,| 8 | 695.65 | 282.21 | 2.47x | 44.37 | 103.82 | 97.79 | 214.02 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,53,性能结果,| 16 | 857.62 | 405.06 | 2.12x | 68.00 | 144.06 | 144.38 | 280.58 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,57,性能结果,| job | Linux扩展倍率 | 星绽扩展倍率 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,59,性能结果,| 1 | 1.00x | 1.00x |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,60,性能结果,| 2 | 1.95x | 1.95x |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,61,性能结果,| 4 | 3.59x | 3.60x |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,62,性能结果,| 8 | 6.56x | 6.30x |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,63,性能结果,| 16 | 8.09x | 9.04x |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,74,队列验证,| job | Linux hctx 0/1/2/3 | 星绽 hctx 0/1/2/3 | 门槛 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,76,队列验证,| 1 | 524294/0/0/0 | 19/0/0/524288 | 单同步线程，单队列符合预期 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,77,队列验证,| 2 | 262149/262145/0/0 | 17/0/262144/262146 | 两个数据队列 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,78,队列验证,| 4 | 131078/131072/131072/131072 | 131091/131072/131072/131072 | 四队列通过 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,79,队列验证,| 8 | 131077/131073/131072/131072 | 131091/131072/131072/131072 | 四队列通过 |
+asterinas-linux-raw-virtio-4k-thread-sweep-20261104,README.md,80,队列验证,| 16 | 131078/131072/131072/131072 | 131089/131072/131072/131074 | 四队列通过 |
+device-direct-sweep-20261018,README.md,30,带宽对比,| 配置 | workload | SATA | NVMe | NVMe/SATA |
+device-direct-sweep-20261018,README.md,32,带宽对比,| 4KiB / 1线程 | randwrite | 35.7 | 43.2 | 1.21× |
+device-direct-sweep-20261018,README.md,33,带宽对比,| 4KiB / 1线程 | randread | 24.3 | 28.3 | 1.16× |
+device-direct-sweep-20261018,README.md,34,带宽对比,| 4KiB / 1线程 | write | 36.8 | 42.7 | 1.16× |
+device-direct-sweep-20261018,README.md,35,带宽对比,| 4KiB / 1线程 | read | 38.5 | 45.8 | 1.19× |
+device-direct-sweep-20261018,README.md,36,带宽对比,| 4KiB / 32线程 | randwrite | 284.6 | 334.5 | 1.18× |
+device-direct-sweep-20261018,README.md,37,带宽对比,| 4KiB / 32线程 | randread | 284.9 | 301.0 | 1.06× |
+device-direct-sweep-20261018,README.md,38,带宽对比,| 4KiB / 32线程 | write | 287.3 | 389.4 | 1.36× |
+device-direct-sweep-20261018,README.md,39,带宽对比,| 4KiB / 32线程 | read | 287.5 | 309.3 | 1.08× |
+device-direct-sweep-20261018,README.md,40,带宽对比,| 128KiB / 1线程 | randwrite | 247.1 | 840.0 | 3.40× |
+device-direct-sweep-20261018,README.md,41,带宽对比,| 128KiB / 1线程 | randread | 97.8 | 466.5 | 4.77× |
+device-direct-sweep-20261018,README.md,42,带宽对比,| 128KiB / 1线程 | write | 246.9 | 851.6 | 3.45× |
+device-direct-sweep-20261018,README.md,43,带宽对比,| 128KiB / 1线程 | read | 228.6 | 905.8 | 3.96× |
+device-direct-sweep-20261018,README.md,44,带宽对比,| 1MiB / 1线程 | randwrite | 376.9 | 2013.8 | 5.34× |
+device-direct-sweep-20261018,README.md,45,带宽对比,| 1MiB / 1线程 | randread | 298.2 | 1884.1 | 6.32× |
+device-direct-sweep-20261018,README.md,46,带宽对比,| 1MiB / 1线程 | write | 398.5 | 1738.5 | 4.36× |
+device-direct-sweep-20261018,README.md,47,带宽对比,| 1MiB / 1线程 | read | 435.8 | 2343.2 | 5.38× |
+ext4-virtio-qdepth-20261018,README.md,9,结论,| 指标 | 64，第 1 / 2 轮 | 1024，第 1 / 2 轮 |
+ext4-virtio-qdepth-20261018,README.md,11,结论,| 驱动在途请求峰值 | 8 / 9 | 10 / 8 |
+ext4-virtio-qdepth-20261018,README.md,12,结论,| 时间加权平均在途请求 | 0.649 / 0.573 | 0.622 / 0.567 |
+ext4-virtio-qdepth-20261018,README.md,13,结论,| 在途请求为零的时间比例 | 62.12% / 70.90% | 71.46% / 66.96% |
+ext4-virtio-qdepth-20261018,README.md,14,结论,| descriptor 占用峰值 | 27 / 64 | 35 / 33 |
+ext4-virtio-qdepth-20261018,README.md,15,结论,| 因 descriptor 不足阻塞的请求数 | 0 / 6 | 0 / 0 |
+ext4-virtio-qdepth-20261018,README.md,16,结论,| descriptor 阻塞总时间 | 0 / 0.361 ms | 0 / 0 ms |
+ext4-virtio-qdepth-20261018,README.md,17,结论,| 软件队列等待峰值，不含刚取出的请求 | 5 / 1 | 1 / 1 |
+ext4-virtio-qdepth-20261018,README.md,18,结论,| 软件队列等待数，dequeue 事件平均 | 0.00497 / 0.01043 | 0.00798 / 0.00751 |
+ext4-virtio-qdepth-20261018,README.md,19,结论,| 含最终 sync 的带宽，MiB/s | 1150.6 / 1018.9 | 1018.9 / 1008.9 |
+ext4-virtio-queue-20261018,README.md,21,时间加权结果,| 指标 | 带探针第1次 | 带探针第2次 |
+ext4-virtio-queue-20261018,README.md,23,时间加权结果,| 窗口秒 | 3.485 | 2.829 |
+ext4-virtio-queue-20261018,README.md,24,时间加权结果,| 队列为空时间比例 | 61.41% | 55.48% |
+ext4-virtio-queue-20261018,README.md,25,时间加权结果,| 平均在途请求 | 0.386 | 0.445 |
+ext4-virtio-queue-20261018,README.md,26,时间加权结果,| 峰值在途请求 | 1 | 1 |
+ext4-virtio-queue-20261018,README.md,27,时间加权结果,| 平均已分配descriptor | 23.42 | 27.03 |
+ext4-virtio-queue-20261018,README.md,28,时间加权结果,| 峰值descriptor | 64 | 64 |
+ext4-virtio-queue-20261018,README.md,29,时间加权结果,| 63或64 descriptor占用时间比例 | 35.41% | 40.66% |
+ext4-virtio-queue-20261018,README.md,30,时间加权结果,| 恰好64 descriptor占用时间比例 | 0.095% | 0.130% |
+ext4-virtio-queue-20261018,README.md,31,时间加权结果,| 因descriptor不足自旋等待秒 | 1.156 | 1.098 |
+ext4-virtio-queue-20261018,README.md,32,时间加权结果,| 因descriptor不足等待占窗口比例 | 33.17% | 38.83% |
+ext4-virtio-queue-20261018,README.md,33,时间加权结果,| 发生descriptor等待的请求数 | 7823 | 8014 |
+ext4-virtio-queue-20261018,README.md,34,时间加权结果,| 重试循环次数 | 50329335 | 53677599 |
+ext4-virtio-queue-20261018,README.md,35,时间加权结果,| 提交线程空软件队列取请求等待秒 | 2.241 | 1.638 |
+ext4-virtio-queue-20261018,README.md,36,时间加权结果,| 取请求时软件积压峰值（含已取出的1个） | 21 | 23 |
+ext4-virtio-queue-20261018,README.md,37,时间加权结果,| 提交线程准备请求/DMA同步累计秒 | 0.0176 | 0.0210 |
+ext4-virtio-queue-20261018,README.md,38,时间加权结果,| 写请求数（含metadata） | 9104 | 9072 |
+ext4-virtio-queue-20261018,README.md,39,时间加权结果,| 写请求平均KiB | 230.4 | 231.2 |
+ext4-virtio-queue-20261018,README.md,40,时间加权结果,| 61段写请求占写请求数比例 | 88.18% | 88.34% |
+ext4-virtio-queue-20261018,README.md,41,时间加权结果,| 61段写请求占写字节比例 | 93.40% | 93.23% |
+ext4-virtio-queue-20261018,README.md,42,时间加权结果,| 含最终sync带宽MiB/s | 585.1 | 718.6 |
+ext4-virtio-queue-20261018,README.md,50,“占位符”实际含义,| 层次 | 128 KiB（32页）请求 | 244 KiB（61页）请求 |
+ext4-virtio-queue-20261018,README.md,52,“占位符”实际含义,| avail ring发布的chain head | 1项 | 1项 |
+ext4-virtio-queue-20261018,README.md,53,“占位符”实际含义,| 数据descriptor（忽略头尾） | 32项 | 61项 |
+ext4-virtio-queue-20261018,README.md,54,“占位符”实际含义,| 计入请求头/响应尾的主descriptor表占用 | 34项 | 63项 |
+ext4-virtio-segment-merge-20261018,README.md,7,结果,| 指标 | 合并前，第 1 / 2 轮 | 合并后，第 1 / 2 轮 |
+ext4-virtio-segment-merge-20261018,README.md,9,结果,| 软件队列等待峰值，不含正在取出的请求 | 30 / 20 | 9 / 1 |
+ext4-virtio-segment-merge-20261018,README.md,10,结果,| 软件队列等待数，dequeue 事件平均 | 2.117 / 2.584 | 0.0157 / 0.0068 |
+ext4-virtio-segment-merge-20261018,README.md,11,结果,| descriptor 不足导致阻塞的请求数 | 8023 / 8084 | 0 / 0 |
+ext4-virtio-segment-merge-20261018,README.md,12,结果,| descriptor 阻塞总时间 | 1.212 / 0.899 秒 | 0 / 0 秒 |
+ext4-virtio-segment-merge-20261018,README.md,13,结果,"| descriptor 不足自旋次数 | 56,701,719 / 39,407,705 | 0 / 0 |"
+ext4-virtio-segment-merge-20261018,README.md,14,结果,| 驱动内在途请求峰值 | 1 / 1 | 17 / 16 |
+ext4-virtio-segment-merge-20261018,README.md,15,结果,| 写请求平均 descriptor 数，包含头尾 | 59.87 / 60.05 | 3.635 / 3.633 |
+ext4-virtio-segment-merge-20261018,README.md,16,结果,| 仅需一个数据 descriptor 的写请求比例 | 0.452% / 0.454% | 63.55% / 63.07% |
+ext4-virtio-segment-merge-20261018,README.md,17,结果,| descriptor 占用峰值，队列容量 64 | 64 / 64 | 51 / 48 |
+ext4-virtio-segment-merge-20261018,README.md,18,结果,| 请求队列空闲时间比例 | 60.81% / 60.26% | 75.30% / 66.35% |
+ext4-virtio-segment-merge-20261018,README.md,19,结果,| 带最终 sync 的写入带宽，MiB/s | 580.2 / 812.7 | 752.9 / 1157.1 |
+overwrite-thread-recheck-20261123,README.md,40,结果,| 线程 | 星绽带宽 | Linux 带宽 | 星绽相对 Linux | 星绽平均延迟 | Linux 平均延迟 |
+overwrite-thread-recheck-20261123,README.md,42,结果,| 1 | 104.74 +/- 5.14 | 110.89 +/- 0.80 | -5.5% | 37.01 | 34.94 |
+overwrite-thread-recheck-20261123,README.md,43,结果,| 4 | 351.41 +/- 1.61 | 369.56 +/- 9.88 | -4.9% | 42.57 | 40.51 |
+overwrite-thread-recheck-20261123,README.md,44,结果,| 8 | 676.25 +/- 22.49 | 696.87 +/- 6.07 | -3.0% | 44.03 | 41.20 |
+overwrite-thread-recheck-20261123,README.md,45,结果,| 12 | 826.13 +/- 36.61 | 864.54 +/- 3.48 | -4.4% | 49.89 | 47.35 |
+overwrite-thread-recheck-20261123,README.md,46,结果,| 16 | 995.83 +/- 8.37 | 1060.37 +/- 50.37 | -6.1% | 56.33 | 53.70 |
+overwrite-thread-recheck-20261123,README.md,47,结果,| 20 | 1024.40 +/- 68.58 | 948.56 +/- 53.06 | +8.0% | 66.02 | 65.33 |
+overwrite-thread-recheck-20261123,README.md,48,结果,| 24 | 1117.10 +/- 13.51 | 1138.13 +/- 25.24 | -1.8% | 74.69 | 73.38 |
+overwrite-thread-recheck-20261123,README.md,49,结果,| 28 | 1074.30 +/- 46.78 | 1120.87 +/- 8.93 | -4.2% | 86.71 | 83.14 |
+overwrite-thread-recheck-20261123,README.md,50,结果,| 32 | 1184.87 +/- 32.33 | 1278.91 +/- 75.77 | -7.4% | 95.48 | 89.04 |
+raw-device-baseline-20261121,README.md,17,NVMe bs sweep,| KiB | A write | L write | A randwrite | L randwrite | A randread | L randread |
+raw-device-baseline-20261121,README.md,19,NVMe bs sweep,| 4 | 46.0 | 103.1 | 49.1 | 111.8 | 31.1 | 41.1 |
+raw-device-baseline-20261121,README.md,20,NVMe bs sweep,| 8 | 91.5 | 213.0 | 91.9 | 213.8 | 60.1 | 79.3 |
+raw-device-baseline-20261121,README.md,21,NVMe bs sweep,| 16 | 190.8 | 404.4 | 177.3 | 388.1 | 114.8 | 150.2 |
+raw-device-baseline-20261121,README.md,22,NVMe bs sweep,| 32 | 357.1 | 707.6 | 356.8 | 661.2 | 219.1 | 267.9 |
+raw-device-baseline-20261121,README.md,23,NVMe bs sweep,| 64 | 623.6 | 1154.4 | 635.4 | 1148.4 | 411.8 | 513.6 |
+raw-device-baseline-20261121,README.md,24,NVMe bs sweep,| 128 | 1144.6 | 1862.7 | 1177.4 | 1558.9 | 783.2 | 954.5 |
+raw-device-baseline-20261121,README.md,25,NVMe bs sweep,| 256 | 1842.6 | 2386.8 | 1903.1 | 2309.2 | 1345.4 | 1526.3 |
+raw-device-baseline-20261121,README.md,26,NVMe bs sweep,| 512 | 2832.9 | 3209.9 | 2793.7 | 3302.6 | 1574.8 | 2236.0 |
+raw-device-baseline-20261121,README.md,27,NVMe bs sweep,| 1024 | 2584.8 | 2409.8 | 2414.0 | 2404.4 | 1992.0 | 2374.2 |
+raw-device-baseline-20261121,README.md,33,NVMe thread sweep,| jobs | A write | L write | A randwrite | L randwrite | A randread | L randread |
+raw-device-baseline-20261121,README.md,35,NVMe thread sweep,| 1 | 46.1 | 111.1 | 45.8 | 111.0 | 31.8 | 41.0 |
+raw-device-baseline-20261121,README.md,36,NVMe thread sweep,| 4 | 167.9 | 363.9 | 162.2 | 361.4 | 112.0 | 152.5 |
+raw-device-baseline-20261121,README.md,37,NVMe thread sweep,| 8 | 288.8 | 701.5 | 295.1 | 692.5 | 213.9 | 294.3 |
+raw-device-baseline-20261121,README.md,38,NVMe thread sweep,| 12 | 360.1 | 898.1 | 377.0 | 815.9 | 261.7 | 443.4 |
+raw-device-baseline-20261121,README.md,39,NVMe thread sweep,| 16 | 402.6 | 1055.9 | 355.6 | 1011.5 | 351.6 | 598.5 |
+raw-device-baseline-20261121,README.md,40,NVMe thread sweep,| 20 | 428.1 | 998.9 | 397.4 | 1006.1 | 371.0 | 744.6 |
+raw-device-baseline-20261121,README.md,41,NVMe thread sweep,| 24 | 439.3 | 1128.4 | 336.6 | 1164.3 | 364.6 | 855.2 |
+raw-device-baseline-20261121,README.md,42,NVMe thread sweep,| 28 | 255.5 | 1162.7 | 249.5 | 1131.0 | 343.2 | 948.8 |
+raw-device-baseline-20261121,README.md,43,NVMe thread sweep,| 32 | 192.8 | 1225.4 | 203.2 | 1212.6 | 250.3 | 1024.6 |
+raw-device-baseline-20261121,README.md,55,SATA bs sweep,| KiB | A write | L write | A randwrite | L randwrite | A randread | L randread |
+raw-device-baseline-20261121,README.md,57,SATA bs sweep,| 4 | 41.1 | 71.6 | 41.8 | 70.8 | 22.6 | 27.3 |
+raw-device-baseline-20261121,README.md,58,SATA bs sweep,| 8 | 78.4 | 115.0 | 77.6 | 119.5 | 25.8 | 31.0 |
+raw-device-baseline-20261121,README.md,59,SATA bs sweep,| 16 | 131.2 | 148.7 | 129.4 | 159.7 | 37.7 | 44.7 |
+raw-device-baseline-20261121,README.md,60,SATA bs sweep,| 32 | 197.3 | 222.1 | 196.9 | 216.5 | 53.4 | 60.6 |
+raw-device-baseline-20261121,README.md,61,SATA bs sweep,| 64 | 203.0 | 274.3 | 189.9 | 267.7 | 68.3 | 73.5 |
+raw-device-baseline-20261121,README.md,62,SATA bs sweep,| 128 | 259.1 | 310.2 | 286.4 | 302.8 | 93.8 | 109.4 |
+raw-device-baseline-20261121,README.md,63,SATA bs sweep,| 256 | 340.4 | 359.1 | 352.3 | 355.4 | 238.1 | 257.9 |
+raw-device-baseline-20261121,README.md,64,SATA bs sweep,| 512 | 361.1 | 376.5 | 355.2 | 377.2 | 288.6 | 295.0 |
+raw-device-baseline-20261121,README.md,65,SATA bs sweep,| 1024 | 372.7 | 406.0 | 395.9 | 401.6 | 296.2 | 302.0 |
+raw-device-baseline-20261121,README.md,69,SATA thread sweep,| jobs | A write | L write | A randwrite | L randwrite | A randread | L randread |
+raw-device-baseline-20261121,README.md,71,SATA thread sweep,| 1 | 42.0 | 65.6 | 40.1 | 68.3 | 18.3 | 23.4 |
+raw-device-baseline-20261121,README.md,72,SATA thread sweep,| 4 | 142.6 | 183.8 | 140.2 | 160.8 | 76.0 | 89.9 |
+raw-device-baseline-20261121,README.md,73,SATA thread sweep,| 8 | 197.8 | 227.7 | 194.1 | 230.0 | 111.1 | 137.0 |
+raw-device-baseline-20261121,README.md,74,SATA thread sweep,| 12 | 213.1 | 235.1 | 215.2 | 220.0 | 140.3 | 167.6 |
+raw-device-baseline-20261121,README.md,75,SATA thread sweep,| 16 | 213.5 | 244.6 | 218.8 | 235.6 | 160.3 | 187.0 |
+raw-device-baseline-20261121,README.md,76,SATA thread sweep,| 20 | 220.2 | 244.8 | 212.6 | 241.9 | 173.5 | 200.2 |
+raw-device-baseline-20261121,README.md,77,SATA thread sweep,| 24 | 198.5 | 250.1 | 196.8 | 246.8 | 184.1 | 210.3 |
+raw-device-baseline-20261121,README.md,78,SATA thread sweep,| 28 | 197.8 | 251.6 | 188.1 | 246.6 | 189.6 | 218.0 |
+raw-device-baseline-20261121,README.md,79,SATA thread sweep,| 32 | 187.7 | 251.0 | 182.5 | 245.5 | 194.6 | 218.7 |
+virtio-contention-profile-20261122,README.md,53,实验,| 路径 | jobs | 带宽 MiB/s | fio mean us | p99 us | driver submit us | notify us | publish->IRQ us | IRQ completion us | completion->resume us |
+virtio-contention-profile-20261122,README.md,55,实验,| direct | 16 | 408.96 | 133.41 | 267.95 | 5.23 | 2.63 | 72.84 | 7.47 | 10.19 |
+virtio-contention-profile-20261122,README.md,56,实验,| direct | 24 | 274.17 | 334.60 | 907.95 | 8.08 | 4.68 | 146.42 | 6.39 | 12.37 |
+virtio-contention-profile-20261122,README.md,57,实验,| direct | 32 | 198.53 | 602.78 | 1444.52 | 11.27 | 6.41 | 115.93 | 7.56 | 19.22 |
+virtio-contention-profile-20261122,README.md,58,实验,| staged | 16 | 301.63 | 143.22 | 544.09 | 14.90 | 2.59 | 69.69 | 7.88 | 11.37 |
+virtio-contention-profile-20261122,README.md,59,实验,| staged | 24 | 384.98 | 211.68 | 568.66 | 4.59 | 2.43 | 204.18 | 5.89 | 10.04 |
+virtio-contention-profile-20261122,README.md,60,实验,| staged | 32 | 208.67 | 575.85 | 1400.83 | 8.24 | 4.77 | 78.92 | 6.53 | 21.53 |
+virtio-direct-submit-20261122,README.md,30,结果,| jobs | staging MiB/s | direct MiB/s | 吞吐变化 | staging 平均延迟 us | direct 平均延迟 us | direct CV |
+virtio-direct-submit-20261122,README.md,32,结果,| 1 | 49.35 | 52.78 | +6.96% | 78.75 | 73.63 | 4.74% |
+virtio-direct-submit-20261122,README.md,33,结果,| 2 | 87.52 | 94.12 | +7.53% | 87.48 | 81.70 | 1.54% |
+virtio-direct-submit-20261122,README.md,34,结果,| 4 | 158.94 | 175.35 | +10.33% | 95.07 | 85.85 | 2.37% |
+virtio-direct-submit-20261122,README.md,35,结果,| 8 | 294.34 | 318.45 | +8.19% | 103.44 | 96.13 | 2.07% |
+virtio-direct-submit-20261122,README.md,36,结果,| 16 | 415.70 | 413.74 | -0.47% | 133.62 | 134.02 | 13.04% |
+virtio-direct-submit-20261122,README.md,37,结果,| 24 | 394.94 | 319.77 | -19.03% | 216.88 | 290.01 | 26.67% |
+virtio-direct-submit-20261122,README.md,38,结果,| 32 | 227.89 | 267.94 | +17.57% | 531.59 | 495.04 | 47.75% |
+virtio-forwarder-poll-20261122,README.md,13,实验设计,| 模式 | virtqueue | 星绽转发线程 | 空闲策略 |
+virtio-forwarder-poll-20261122,README.md,15,实验设计,| 8q-8w-wait | 8 | 8 | 每队列等待唤醒 |
+virtio-forwarder-poll-20261122,README.md,16,实验设计,| 32q-8w-wait | 32 | 8 | 每线程管理 4 队列，等待组通知 |
+virtio-forwarder-poll-20261122,README.md,17,实验设计,| 32q-8w-poll | 32 | 8 | 每线程轮询 4 队列，256 个空轮后 yield |
+virtio-forwarder-poll-20261122,README.md,23,带宽结果,| jobs | 8q-8w-wait | 32q-8w-wait | 32q-8w-poll |
+virtio-forwarder-poll-20261122,README.md,25,带宽结果,| 8 | 279.88 | 266.37 (-4.8%) | 63.02 (-77.5%) |
+virtio-forwarder-poll-20261122,README.md,26,带宽结果,| 16 | 365.65 | 360.74 (-1.3%) | 108.79 (-70.2%) |
+virtio-forwarder-poll-20261122,README.md,27,带宽结果,| 24 | 355.53 | 393.04 (+10.6%) | 146.56 (-58.8%) |
+virtio-forwarder-poll-20261122,README.md,28,带宽结果,| 28 | 295.31 | 224.43 (-24.0%) | 156.36 (-47.1%) |
+virtio-forwarder-poll-20261122,README.md,29,带宽结果,| 32 | 225.10 | 257.05 (+14.2%) | 159.74 (-29.0%) |
+virtio-module-profile-20261122,host-path-report.md,54,同请求 QEMU 阶段,| jobs | handle -> rw complete us | rw complete -> req complete us | req complete -> deferred IRQ us | 三段合计 us |
+virtio-module-profile-20261122,host-path-report.md,56,同请求 QEMU 阶段,| 4 | 32.37 | 2.29 | 3.32 | 37.98 |
+virtio-module-profile-20261122,host-path-report.md,57,同请求 QEMU 阶段,| 16 | 43.57 | 3.17 | 3.77 | 50.51 |
+virtio-module-profile-20261122,host-path-report.md,58,同请求 QEMU 阶段,| 32 | 68.65 | 2.91 | 3.52 | 75.08 |
+virtio-module-profile-20261122,host-path-report.md,69,宿主写入分解,| jobs | pwrite64 us | 内核提交 us | NVMe 服务 us | 内核完成返回 us | QEMU 非 pwrite64 us |
+virtio-module-profile-20261122,host-path-report.md,71,宿主写入分解,| 4 | 15.84 | 1.48 | 8.60 | 4.56 | 16.53 |
+virtio-module-profile-20261122,host-path-report.md,72,宿主写入分解,| 16 | 20.71 | 2.21 | 8.31 | 9.24 | 22.86 |
+virtio-module-profile-20261122,host-path-report.md,73,宿主写入分解,| 32 | 21.79 | 1.96 | 8.27 | 10.45 | 46.87 |
+virtio-module-profile-20261122,host-path-report.md,82,调度和批处理,| jobs | IOThread wakeup -> run us | vq callback -> request us（趋势值） | 每 deferred IRQ 完成请求数 |
+virtio-module-profile-20261122,host-path-report.md,84,调度和批处理,| 4 | 0.67 | 3.10 | 1.01 |
+virtio-module-profile-20261122,host-path-report.md,85,调度和批处理,| 16 | 2.10 | 4.81 | 1.43 |
+virtio-module-profile-20261122,host-path-report.md,86,调度和批处理,| 32 | 3.33 | 15.96 | 2.54 |
+virtio-module-profile-20261122,host-path-report.md,132,32 jobs 同路径对比,| 阶段 | 星绽 us | Linux us | Linux - 星绽 us |
+virtio-module-profile-20261122,host-path-report.md,134,32 jobs 同路径对比,| vq callback -> request | 15.96 | 14.84 | -1.12 |
+virtio-module-profile-20261122,host-path-report.md,135,32 jobs 同路径对比,| request -> rw complete | 92.03 | 86.65 | -5.37 |
+virtio-module-profile-20261122,host-path-report.md,136,32 jobs 同路径对比,| rw complete -> req complete | 3.11 | 3.71 | +0.60 |
+virtio-module-profile-20261122,host-path-report.md,137,32 jobs 同路径对比,| req complete -> deferred IRQ | 3.49 | 4.58 | +1.09 |
+virtio-module-profile-20261122,host-path-report.md,138,32 jobs 同路径对比,| `pwrite64` | 25.83 | 23.63 | -2.20 |
+virtio-module-profile-20261122,host-path-report.md,139,32 jobs 同路径对比,| NVMe服务 | 8.92 | 8.54 | -0.38 |
+virtio-module-profile-20261122,host-path-report.md,140,32 jobs 同路径对比,| IOThread wakeup -> run | 7.82 | 7.48 | -0.34 |
+virtio-module-profile-20261122,host-path-report.md,148,吞吐与实际在途深度,| jobs | 星绽插桩带宽 MiB/s | Linux插桩带宽 MiB/s | 星绽估算NVMe QD | Linux估算NVMe QD |
+virtio-module-profile-20261122,host-path-report.md,150,吞吐与实际在途深度,| 4 | 188.24 | 198.76 | 0.39 | 0.40 |
+virtio-module-profile-20261122,host-path-report.md,151,吞吐与实际在途深度,| 16 | 265.56 | 528.93 | 0.58 | 1.11 |
+virtio-module-profile-20261122,host-path-report.md,152,吞吐与实际在途深度,| 32 | 251.97 | 551.72 | 0.58 | 1.21 |

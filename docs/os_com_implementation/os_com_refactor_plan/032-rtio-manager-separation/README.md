@@ -35,7 +35,7 @@ kernel/src/fs/rnvpc/rtio/
 
 kernel/src/fs/fs_impls/ext4/migration/
 ├── rtio_ops.rs
-├── metadata_pager.rs
+├── metadata_writeback.rs
 ├── worker.rs
 ├── batch.rs
 └── durability.rs
@@ -98,7 +98,7 @@ pub struct Ext4 {
     rnvpc_fs_id: u64,
     cache_pressure: Arc<CachePressure>,
     block_capacity: Arc<Capacity>,
-    allocation_metadata_pager: Ext4MetadataPager,
+    metadata_writeback_control: Ext4MetadataWritebackControl,
     rtio: Once<Arc<RtioManager<Ext4RtioOps>>>,
     // 其他EXT4状态
 }
@@ -108,7 +108,8 @@ pub struct Ext4 {
 不进入rTIO接口；SSD空间分配及其`block_capacity`记账封装在EXT4的target preparation hook中。
 
 allocation bitmap、group descriptor等原生EXT4元数据的换入换出不属于通用迁移运行时。
-`nv_allocation_pager_trigger`和`nv_allocation_pager_epoch`收敛到`Ext4MetadataPager`，不移入
+原有的分配元数据写回等待队列和请求序号收敛到
+`Ext4MetadataWritebackControl`，不移入
 `RtioManager`。
 
 ## 6. 文件系统接口

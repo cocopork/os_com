@@ -252,11 +252,11 @@ git add kernel/src/fs/rnvpc/rtio kernel/src/fs/fs_impls/ext4/fs.rs \
 git commit -m "Move rTIO completion and durability into manager"
 ```
 
-### Task 5: Move Reclaim Runtime and Separate the EXT4 Metadata Pager
+### Task 5: Move Reclaim Runtime and Separate the EXT4 Metadata Writeback Worker
 
 **Files:**
 - Create: `kernel/src/fs/rnvpc/rtio/reclaim.rs`
-- Create: `kernel/src/fs/fs_impls/ext4/migration/metadata_pager.rs`
+- Create: `kernel/src/fs/fs_impls/ext4/migration/metadata_writeback.rs`
 - Modify: `kernel/src/fs/rnvpc/rtio/manager.rs`
 - Modify: `kernel/src/fs/fs_impls/ext4/migration/reclaim.rs`
 - Modify: `kernel/src/fs/fs_impls/ext4/migration/mod.rs`
@@ -265,16 +265,16 @@ git commit -m "Move rTIO completion and durability into manager"
 
 **Interfaces:**
 - Produces: manager-owned `ReclaimQueue`, `ReclaimWorkItem`, `help_reclaim()` and reclaim-pending accounting.
-- Produces: EXT4-owned `Ext4MetadataPager` with `start()`, `request()` and `stop()`.
+- Produces: EXT4-owned `Ext4MetadataWritebackControl` with the writeback trigger and request sequence.
 - Consumes: `RtioFilesystemOps::publish_clean_cache` and `detach_reclaimed_cache`.
 
 - [ ] **Step 1: Add reclaim ownership tests**
 
 Add `rnvpce_rtio_manager_reclaim_lifecycle`. Assert successful completion enters the manager reclaim queue, an uncached entry can be released immediately, and a cached entry invokes the EXT4 detach hook before NV slots become free.
 
-- [ ] **Step 2: Add metadata-pager separation test**
+- [ ] **Step 2: Add metadata-writeback-worker separation test**
 
-Assert metadata pressure wakes `Ext4MetadataPager` without increasing rTIO data in-flight or reclaim counters.
+Assert metadata pressure wakes the thread through `Ext4MetadataWritebackControl` without increasing rTIO data in-flight or reclaim counters.
 
 - [ ] **Step 3: Run focused tests and verify RED**
 
@@ -287,11 +287,11 @@ cargo osdk test rnvpce_rtio_manager_reclaim_lifecycle --qemu-args="-enable-kvm -
 
 Preserve current batch reclaim size, owner-worker queueing and capacity wakeups. Do not move PageCache lookup or inode cache operations into the generic module.
 
-- [ ] **Step 5: Extract `Ext4MetadataPager`**
+- [ ] **Step 5: Extract `Ext4MetadataWritebackControl`**
 
-Move allocation-metadata pager trigger, epoch and thread lifecycle into the EXT4 migration adapter directory. Keep native metadata writeback implementation and pressure thresholds unchanged.
+Move the allocation-metadata writeback trigger, request sequence and thread lifecycle into the EXT4 migration adapter directory. Keep native metadata writeback implementation and pressure thresholds unchanged.
 
-- [ ] **Step 6: Remove reclaim and pager fields from `Ext4` and run tests**
+- [ ] **Step 6: Remove reclaim and metadata-writeback runtime fields from `Ext4` and run tests**
 
 ```bash
 cd kernel
@@ -305,7 +305,7 @@ cargo osdk test rnvpce_native_metadata --qemu-args="-enable-kvm -cpu host -displ
 ```bash
 git add kernel/src/fs/rnvpc/rtio kernel/src/fs/fs_impls/ext4/fs.rs \
   kernel/src/fs/fs_impls/ext4/migration/mod.rs kernel/src/fs/fs_impls/ext4/migration/reclaim.rs \
-  kernel/src/fs/fs_impls/ext4/migration/metadata_pager.rs kernel/src/fs/fs_impls/ext4/nv_tests.rs
+  kernel/src/fs/fs_impls/ext4/migration/metadata_writeback.rs kernel/src/fs/fs_impls/ext4/nv_tests.rs
 git commit -m "Separate rTIO reclaim from EXT4 metadata paging"
 ```
 

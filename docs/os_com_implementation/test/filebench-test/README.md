@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Exercise file-level create, append, read, delete, and fsync behavior with Filebench. Results are diagnostic until accepted in [`../../EXPERIMENTS.md`](../../EXPERIMENTS.md).
+Exercise file-level create, append, read, delete, and fsync behavior with Filebench. Results are diagnostic until accepted in [Experiment guide](../../../experiments/README.md).
 
 ## Matrix
 

@@ -1,0 +1,952 @@
+实验,报告,原行号,章节,原始表格行
+baseline-token-once-20261029,README.md,49,默认构建性能,| 配置 | fio MiB/s | Drain MiB/s | Mean clat | P99 clat |
+baseline-token-once-20261029,README.md,51,默认构建性能,| 优化前 j1 | 110.88 | 86.23 | 1.13 ms | 20.84 ms |
+baseline-token-once-20261029,README.md,52,默认构建性能,| 优化后 j1，第 1 次 | 153.51 | 103.75 | 0.813 ms | 8.45 ms |
+baseline-token-once-20261029,README.md,53,默认构建性能,| 优化后 j1，第 2 次 | 179.74 | 122.12 | 0.694 ms | 6.85 ms |
+baseline-token-once-20261029,README.md,54,默认构建性能,| 优化前 j16 | 113.60 | 92.75 | 16.86 ms | 127.40 ms |
+baseline-token-once-20261029,README.md,55,默认构建性能,| 优化后 j16 | 218.38 | 148.95 | 8.65 ms | 70.78 ms |
+baseline-token-once-20261029,README.md,65,诊断阶段 A/B,| 指标 | 优化前 j1 | 优化后 j1 | 优化前 j16 | 优化后 j16 |
+baseline-token-once-20261029,README.md,67,诊断阶段 A/B,| completion compare | 18.88 us/page | 0.46 us/page | 291.35 us/page | 1.04 us/page |
+baseline-token-once-20261029,README.md,68,诊断阶段 A/B,| compare 累计 | 9.90 s | 0.241 s | 152.75 s | 0.546 s |
+baseline-token-once-20261029,README.md,69,诊断阶段 A/B,| reclaim helper | 20.80 us/page | 4.05 us/page | 307.73 us/page | 10.22 us/page |
+baseline-token-once-20261029,README.md,70,诊断阶段 A/B,| reclaim helper 累计 | 10.90 s | 2.12 s | 161.34 s | 5.36 s |
+baseline-token-once-20261029,README.md,71,诊断阶段 A/B,| capacity wait 累计 | 1.12 s | 0.94 s | 186.70 s | 16.40 s |
+baseline-token-once-20261029,README.md,72,诊断阶段 A/B,| foreground total | 1.24 ms/write | 0.89 ms/write | 16.79 ms/write | 7.15 ms/write |
+baseline-token-once-20261029,README.md,93,Candidate claim/requeue,| 指标 | 优化前 j1 | 优化后 j1 | 优化前 j16 | 优化后 j16 |
+baseline-token-once-20261029,README.md,95,Candidate claim/requeue,| candidate pages / actual pages | 4.02x | 2.69x | 5.86x | 5.79x |
+baseline-token-once-20261029,README.md,96,Candidate claim/requeue,"| candidate attempts | 2,059 | 1,380 | 3,003 | 2,964 |"
+baseline-token-once-20261029,README.md,97,Candidate claim/requeue,"| foreground group attempts | 20,378 | 19,882 | 30,012 | 21,816 |"
+baseline-token-once-20261029,README.md,98,Candidate claim/requeue,| group 额外尝试率 | 24.4% | 21.4% | 83.2% | 33.2% |
+contiguous-nv-extents-20261021,README.md,38,性能结果,| workload | 线程 | fio 带宽 | 含最终排空 |
+contiguous-nv-extents-20261021,README.md,40,性能结果,| 4 KiB randwrite | 1 | 9.57 | 9.47 |
+contiguous-nv-extents-20261021,README.md,41,性能结果,| 4 KiB randwrite | 16 | 34.91 | 33.99 |
+contiguous-nv-extents-20261021,README.md,42,性能结果,| 128 KiB write | 1 | 34.90 | 32.16 |
+contiguous-nv-extents-20261021,README.md,43,性能结果,| 128 KiB write | 16 | 57.11 | 49.23 |
+contiguous-nv-extents-latency-20261021,README.md,27,带宽与顶层阶段,| workload | jobs | fio MiB/s | 含排空 MiB/s | 前台累计 s | 容量等待 s | flush 累计 s | completion 累计 s |
+contiguous-nv-extents-latency-20261021,README.md,29,带宽与顶层阶段,| 4 KiB randwrite | 1 | 9.31 | 9.20 | 219.24 | 32.67 | 40.24 | 75.02 |
+contiguous-nv-extents-latency-20261021,README.md,30,带宽与顶层阶段,| 4 KiB randwrite | 16 | 35.29 | 34.39 | 866.10 | 648.14 | 22.59 | 57.80 |
+contiguous-nv-extents-latency-20261021,README.md,31,带宽与顶层阶段,| 128 KiB write | 1 | 34.04 | 31.21 | 60.12 | 9.88 | 27.88 | 34.11 |
+contiguous-nv-extents-latency-20261021,README.md,32,带宽与顶层阶段,| 128 KiB write | 16 | 55.96 | 47.51 | 543.24 | 468.66 | 26.88 | 37.38 |
+contiguous-nv-extents-latency-20261021,README.md,41,最大回退点：128 KiB、16 线程,| 阶段 | 前一版 FAST/FAIR | 当前版本 | 变化 |
+contiguous-nv-extents-latency-20261021,README.md,43,最大回退点：128 KiB、16 线程,| fio 带宽 | 256.67 MiB/s | 55.96 MiB/s | -78.2% |
+contiguous-nv-extents-latency-20261021,README.md,44,最大回退点：128 KiB、16 线程,| 前台 body | 25.56 s | 23.86 s | 没有变慢 |
+contiguous-nv-extents-latency-20261021,README.md,45,最大回退点：128 KiB、16 线程,| 前台容量等待 | 55.38 s | 468.66 s | 8.5x |
+contiguous-nv-extents-latency-20261021,README.md,46,最大回退点：128 KiB、16 线程,| rTIO flush | 6.55 s | 26.88 s | 4.1x |
+contiguous-nv-extents-latency-20261021,README.md,47,最大回退点：128 KiB、16 线程,| 候选选择 | 0.80 s | 12.30 s | 15.3x |
+contiguous-nv-extents-latency-20261021,README.md,48,最大回退点：128 KiB、16 线程,| completion 总计 | 7.73 s | 37.38 s | 4.8x |
+contiguous-nv-extents-latency-20261021,README.md,49,最大回退点：128 KiB、16 线程,| completion extent 发布 | 6.91 s | 37.13 s | 5.4x |
+contiguous-nv-extents-latency-20261021,README.md,50,最大回退点：128 KiB、16 线程,| completion 页身份/locator 校验 | 0.52 s | 11.09 s | 21.3x |
+contiguous-nv-extents-latency-20261021,README.md,51,最大回退点：128 KiB、16 线程,| 实际 leaf 更新 | 5.58 s | 0.75 s | 降至 13.4% |
+contiguous-nv-extents-latency-20261021,README.md,52,最大回退点：128 KiB、16 线程,| publication 等待 | 0.005 s | 27.64 s | 新增串行等待 |
+contiguous-nv-extents-latency-20261021,README.md,53,最大回退点：128 KiB、16 线程,| publication 持有 | 67.20 s | 267.07 s | 4.0x |
+contiguous-nv-extents-latency-20261021,README.md,54,最大回退点：128 KiB、16 线程,| 异步 data/metadata 完成等待 | 4.50 s | 1.34 s | 更低 |
+contiguous-nv-extents-latency-20261021,README.md,55,最大回退点：128 KiB、16 线程,| 设备 flush | 0.42 s | 0.09 s | 更低 |
+contiguous-nv-extents-latency-20261021,README.md,56,最大回退点：128 KiB、16 线程,| NVPage reclaim | 0.33 s | 0.12 s | 更低 |
+dirty-migration-extents-20261029,README.md,39,Test Configuration,| Item | Value |
+dirty-migration-extents-20261029,README.md,41,Test Configuration,"| Device | `/dev/nvme1n1p1`, 256 GiB, reformatted EXT4 per run |"
+dirty-migration-extents-20261029,README.md,42,Test Configuration,"| VM | 64 vCPU, 8 GiB RAM, KVM |"
+dirty-migration-extents-20261029,README.md,43,Test Configuration,"| I/O | fio 3.39, `psync`, buffered, 2 GiB total |"
+dirty-migration-extents-20261029,README.md,44,Test Configuration,"| rNVPCe | Native mode, rTIO enabled |"
+dirty-migration-extents-20261029,README.md,45,Test Configuration,"| NVDIMM pool | 128 MiB total, 64 MiB metadata reserve |"
+dirty-migration-extents-20261029,README.md,46,Test Configuration,"| Dirty data limit | 64 MiB, low watermark 32 MiB |"
+dirty-migration-extents-20261029,README.md,47,Test Configuration,"| virtio-blk | one queue, depth 1024, request merging disabled |"
+dirty-migration-extents-20261029,README.md,48,Test Configuration,| CPU placement | fio CPUs 0-31; rTIO/virtio isolation enabled |
+dirty-migration-extents-20261029,README.md,52,End-to-End Performance,| Workload | Threads | Bandwidth | fio runtime |
+dirty-migration-extents-20261029,README.md,54,End-to-End Performance,| 4 KiB random write | 1 | 151.58 MiB/s | 13.51 s |
+dirty-migration-extents-20261029,README.md,55,End-to-End Performance,| 4 KiB random write | 16 | 146.31 MiB/s | 14.00 s |
+dirty-migration-extents-20261029,README.md,56,End-to-End Performance,| 128 KiB sequential write | 1 | 62.26 MiB/s | 32.89 s |
+dirty-migration-extents-20261029,README.md,57,End-to-End Performance,| 128 KiB sequential write | 16 | 161.76 MiB/s | 12.66 s |
+dirty-migration-extents-20261029,README.md,72,Diagnostic Decomposition,| Stage | Calls | Pages/bytes represented | Total | Mean/call |
+dirty-migration-extents-20261029,README.md,74,Diagnostic Decomposition,"| Foreground write | 16,384 | 2 GiB | 38.371 s | 2.342 ms |"
+dirty-migration-extents-20261029,README.md,75,Diagnostic Decomposition,"| Foreground persist | 16,384 | 2 GiB | 12.623 s | 770.4 us |"
+dirty-migration-extents-20261029,README.md,76,Diagnostic Decomposition,"| Capacity wait | 257 | 8,224 pages | 0.894 s | 3.479 ms |"
+dirty-migration-extents-20261029,README.md,77,Diagnostic Decomposition,"| Candidate select | 344,139 | 524,288 pages | 1.733 s | 5.0 us |"
+dirty-migration-extents-20261029,README.md,78,Diagnostic Decomposition,"| Target prepare | 11,238 | 524,288 pages | 5.218 s | 464.3 us |"
+dirty-migration-extents-20261029,README.md,79,Diagnostic Decomposition,"| Data submit | 11,238 | 524,288 pages | 1.118 s | 99.5 us |"
+dirty-migration-extents-20261029,README.md,80,Diagnostic Decomposition,"| Completion total | 11,238 | 524,288 pages | 2.157 s | 191.9 us |"
+dirty-migration-extents-20261029,README.md,81,Diagnostic Decomposition,"| Device flush | 11,238 | 524,288 pages | 2.042 s | 181.7 us |"
+dirty-migration-extents-20261029,README.md,82,Diagnostic Decomposition,"| Aggregated baseline prepare | 515 | 524,288 pages | 31.873 s | 61.89 ms |"
+dirty-migration-extents-20261029,README.md,83,Diagnostic Decomposition,"| Reclaim helper / extent publish | 515 | 524,288 pages | 37.362 s | 72.55 ms |"
+ext4-cache-pressure-20261017,README.md,7,实现范围,| 参数 | 默认值 |
+ext4-cache-pressure-20261017,README.md,9,实现范围,| 文件系统缓存帧高水位 | 512 MiB |
+ext4-cache-pressure-20261017,README.md,10,实现范围,| 清洁回收低水位 | 384 MiB |
+ext4-cache-pressure-20261017,README.md,11,实现范围,| 脏页＋在途回写高水位 | 128 MiB |
+ext4-cache-pressure-20261017,README.md,12,实现范围,| 后台回写触发水位 | 64 MiB |
+ext4-cache-pressure-20261017,README.md,13,实现范围,| 单次 buffered I/O 分片 | 至多 256 KiB |
+ext4-cache-pressure-20261017,README.md,14,实现范围,| 每轮回写 | 至多 1024 页 / 4 MiB |
+ext4-cache-pressure-20261017,README.md,15,实现范围,| 每轮回收 | 至多 4096 页 / 16 MiB |
+ext4-cache-pressure-20261017,README.md,16,实现范围,| 忙／空闲轮询间隔 | 10 ms / 1 s |
+ext4-cache-pressure-20261017,README.md,55,最终真实设备结果,| 工作负载 | jobs | 实写 GiB | fio MiB/s | IOPS | 含 sync/卸载 MiB/s | 宿主分区写 MiB/s |
+ext4-cache-pressure-20261017,README.md,57,最终真实设备结果,| 128 KiB 顺序写 | 16 | 16.00 | 284.17 | 2273 | 280.69 | 284.84 |
+ext4-cache-pressure-20261017,README.md,58,最终真实设备结果,| 4 KiB 随机覆盖写 | 16 | 16.00 | 156.67 | 40107 | 155.31 | 157.26 |
+ext4-cache-pressure-20261017,README.md,59,最终真实设备结果,| 128 KiB 顺序写 | 1 | 16.00 | 285.33 | 2283 | 281.61 | 290.83 |
+ext4-cache-pressure-20261017,README.md,60,最终真实设备结果,| 4 KiB 随机覆盖写 | 1 | 16.00 | 239.54 | 61322 | 237.04 | 238.24 |
+ext4-continuous-writeback-20261018,README.md,26,实测带宽,| 工作负载 | 任务 | fio MiB/s | 含最终sync MiB/s | 宿主分区写入MiB/s | sync秒 |
+ext4-continuous-writeback-20261018,README.md,28,实测带宽,| 128KB顺序写 | 1 | 463.1 | 456.6 | 487.7 | 0.17 |
+ext4-continuous-writeback-20261018,README.md,29,实测带宽,| 128KB顺序写 | 16 | 774.9 | 751.2 | 772.8 | 0.08 |
+ext4-continuous-writeback-20261018,README.md,30,实测带宽,| 4KB随机覆盖写 | 1 | 180.8 | 180.0 | 178.2 | 0.13 |
+ext4-continuous-writeback-20261018,README.md,31,实测带宽,| 4KB随机覆盖写 | 16 | 285.1 | 282.1 | 292.9 | 0.23 |
+ext4-continuous-writeback-20261018,README.md,35,同时段旧10 ms策略对照（随机覆盖写）,| 任务 | 旧10 ms含sync MiB/s | 连续回写含sync MiB/s | 单次样本变化 |
+ext4-continuous-writeback-20261018,README.md,37,同时段旧10 ms策略对照（随机覆盖写）,| 1 | 120.4 | 180.0 | +49.5% |
+ext4-continuous-writeback-20261018,README.md,38,同时段旧10 ms策略对照（随机覆盖写）,| 16 | 146.9 | 282.1 | +92.0% |
+ext4-continuous-writeback-20261018,README.md,44,随机写准备阶段（逐文件顺序填充，非随机覆盖阶段）,| 配置 | 文件数 | 填充fio总耗时秒 | 平均填充MiB/s | 单文件最小/最大MiB/s |
+ext4-continuous-writeback-20261018,README.md,46,随机写准备阶段（逐文件顺序填充，非随机覆盖阶段）,| continuous-rand4k-j1-r1 | 1 | 32.98 | 496.8 | 496.8 / 496.8 |
+ext4-continuous-writeback-20261018,README.md,47,随机写准备阶段（逐文件顺序填充，非随机覆盖阶段）,| continuous-rand4k-j16-r1 | 16 | 203.52 | 80.5 | 34.7 / 323.7 |
+ext4-continuous-writeback-20261018,README.md,48,随机写准备阶段（逐文件顺序填充，非随机覆盖阶段）,| control10ms-rand4k-j1-r1 | 1 | 68.41 | 239.5 | 239.5 / 239.5 |
+ext4-continuous-writeback-20261018,README.md,49,随机写准备阶段（逐文件顺序填充，非随机覆盖阶段）,| control10ms-rand4k-j16-r1 | 16 | 66.82 | 245.2 | 168.7 / 318.4 |
+ext4-cpu-isolation-20261018,README.md,7,EXT4基线测试CPU隔离（2026-10-18）,| 角色 | 来宾CPU | 当前接入 |
+ext4-cpu-isolation-20261018,README.md,9,EXT4基线测试CPU隔离（2026-10-18）,| 用户线程（含fio） | 0–7 | POSIX线程创建时设置；fio预填充与测量显式cpus_allowed=0-7、policy=shared |
+ext4-cpu-isolation-20261018,README.md,10,EXT4基线测试CPU隔离（2026-10-18）,| 普通内核线程 | 8–11 | ThreadOptions默认值；明确指定亲和性的idle/启动等线程保留其原有设置 |
+ext4-cpu-isolation-20261018,README.md,11,EXT4基线测试CPU隔离（2026-10-18）,| EXT4 native writeback | 12 | 新增对应历史Flush角色接入 |
+ext4-cpu-isolation-20261018,README.md,12,EXT4基线测试CPU隔离（2026-10-18）,| Completion预留 | 13 | 当前基线未接入独立完成线程，未声称IRQ也隔离到这里 |
+ext4-cpu-isolation-20261018,README.md,13,EXT4基线测试CPU隔离（2026-10-18）,| virtio-blk提交线程 | 14 | 所有virtio块设备提交线程均使用此CPU |
+ext4-cpu-isolation-20261018,README.md,14,EXT4基线测试CPU隔离（2026-10-18）,| EXT4 journal提交线程 | 15 | 对应历史Journal接入 |
+ext4-delalloc-journal-bw-20261017,README.md,5,EXT4 journal + delalloc 带宽实测（2026-10-17）,| 工作负载 | fio 任务数 | fio MiB/s | 包含最终 sync MiB/s | 宿主分区写入 MiB/s | 最终 sync 秒 |
+ext4-delalloc-journal-bw-20261017,README.md,7,EXT4 journal + delalloc 带宽实测（2026-10-17）,| 128KB 顺序写 | 1 | 287.6 | 285.1 | 286.8 | 0.13 |
+ext4-delalloc-journal-bw-20261017,README.md,8,EXT4 journal + delalloc 带宽实测（2026-10-17）,| 128KB 顺序写 | 16 | 284.5 | 282.7 | 281.5 | 0.11 |
+ext4-delalloc-journal-bw-20261017,README.md,9,EXT4 journal + delalloc 带宽实测（2026-10-17）,| 4KB 随机覆盖写 | 1 | 240.8 | 238.6 | 244.8 | 0.27 |
+ext4-delalloc-journal-bw-20261017,README.md,10,EXT4 journal + delalloc 带宽实测（2026-10-17）,| 4KB 随机覆盖写 | 16 | 215.3 | 213.5 | 217.6 | 0.23 |
+ext4-functional-ktests-20261017,README.md,15,分组,| EXT4 文件 | 原场景/入口数 | 合并后入口数 |
+ext4-functional-ktests-20261017,README.md,17,分组,| `allocator/free_space.rs` | 2 | 1 |
+ext4-functional-ktests-20261017,README.md,18,分组,| `allocator/mod.rs` | 4 | 1 |
+ext4-functional-ktests-20261017,README.md,19,分组,| `block_group.rs` | 10 | 2 |
+ext4-functional-ktests-20261017,README.md,20,分组,| `checksum.rs` | 9 | 3 |
+ext4-functional-ktests-20261017,README.md,21,分组,| `fs.rs` | 73 | 16 |
+ext4-functional-ktests-20261017,README.md,22,分组,| `impl_for_vfs/inode.rs` | 3 | 1 |
+ext4-functional-ktests-20261017,README.md,23,分组,| `inode/dir/hash.rs` | 5 | 1 |
+ext4-functional-ktests-20261017,README.md,24,分组,| `inode/dir/htree.rs` | 10 | 1 |
+ext4-functional-ktests-20261017,README.md,25,分组,| `inode/dir/mod.rs` | 44 | 9 |
+ext4-functional-ktests-20261017,README.md,26,分组,| `inode/extent_manager/es.rs` | 6 | 1 |
+ext4-functional-ktests-20261017,README.md,27,分组,| `inode/extent_manager/mod.rs` | 5 | 2 |
+ext4-functional-ktests-20261017,README.md,28,分组,| `inode/extent_manager/node.rs` | 6 | 1 |
+ext4-functional-ktests-20261017,README.md,29,分组,| `inode/extent_manager/tree.rs` | 72 | 11 |
+ext4-functional-ktests-20261017,README.md,30,分组,| `inode/mod.rs` | 111 | 21 |
+ext4-functional-ktests-20261017,README.md,31,分组,| `inode/symlink.rs` | 5 | 1 |
+ext4-functional-ktests-20261017,README.md,32,分组,| `journal/checkpoint.rs` | 15 | 1 |
+ext4-functional-ktests-20261017,README.md,33,分组,| `journal/commit.rs` | 15 | 2 |
+ext4-functional-ktests-20261017,README.md,34,分组,| `journal/format.rs` | 39 | 4 |
+ext4-functional-ktests-20261017,README.md,35,分组,| `journal/mod.rs` | 41 | 11 |
+ext4-functional-ktests-20261017,README.md,36,分组,| `journal/recovery.rs` | 34 | 4 |
+ext4-functional-ktests-20261017,README.md,37,分组,| `journal/revoke.rs` | 3 | 1 |
+ext4-functional-ktests-20261017,README.md,38,分组,| `journal/transaction.rs` | 25 | 5 |
+ext4-functional-ktests-20261017,README.md,39,分组,| `nv_tests.rs` | 5 | 1 |
+ext4-functional-ktests-20261017,README.md,40,分组,| `super_block.rs` | 23 | 5 |
+ext4-functional-ktests-20261017,README.md,41,分组,| `writeback.rs` | 5 | 2 |
+ext4-functional-ktests-20261017,README.md,42,分组,| **合计** | **570** | **108** |
+ext4-group-allocator-20261017,README.md,50,实验配置与吞吐,| 负载 | 每版本样本数 | 旧版 fio MiB/s | 新版 fio MiB/s | 变化 | 旧版含 sync MiB/s | 新版含 sync MiB/s |
+ext4-group-allocator-20261017,README.md,52,实验配置与吞吐,| 128KiB 顺序，1 线程 | 2 | 321.8 | 280.6 | -12.8% | 318.7 | 277.9 |
+ext4-group-allocator-20261017,README.md,53,实验配置与吞吐,| 128KiB 顺序，16 线程 | 2 | 299.8 | 295.2 | -1.5% | 297.4 | 292.3 |
+ext4-group-allocator-20261017,README.md,54,实验配置与吞吐,| 4KiB 随机覆盖，1 线程 | 1 | 227.4 | 260.5 | +14.5% | 226.0 | 258.4 |
+ext4-group-allocator-20261017,README.md,55,实验配置与吞吐,| 4KiB 随机覆盖，16 线程 | 1 | 224.7 | 230.5 | +2.6% | 222.9 | 228.9 |
+ext4-group-allocator-20261017,README.md,63,诊断与数据校验,| 分配阶段 | 旧版平均等待 μs | 新版平均等待 μs | 旧版平均持有 μs | 新版平均持有 μs |
+ext4-group-allocator-20261017,README.md,65,诊断与数据校验,| 超级块：旧版整个分配 / 新版仅计数发布 | 3.432 | 4.868 | 7.954 | 2.676 |
+ext4-group-allocator-20261017,README.md,66,诊断与数据校验,| 组分配：新版 gate；旧版已由超级块串行化 | 不单独计量 | 39.098 | 5.952 | 12.534 |
+ext4-group-allocator-20261017,README.md,67,诊断与数据校验,| 容量授权 mutex | 不存在 | 5.075 | 不存在 | 1.407 |
+ext4-writeback-latency-20261017,README.md,26,带宽、插桩影响和单变量验证,| 工作负载（16任务） | 未插桩10 ms fio / 含sync MiB/s | 插桩10 ms fio / 含sync MiB/s | 插桩1 ms fio / 含sync MiB/s | 1 ms宿主落盘MiB/s |
+ext4-writeback-latency-20261017,README.md,28,带宽、插桩影响和单变量验证,| 128KB顺序写 | 286.6 / 284.4 | 265.4 / 263.8 | 1063.0 / 1026.6 | 1048.6 |
+ext4-writeback-latency-20261017,README.md,29,带宽、插桩影响和单变量验证,| 4KB随机覆盖写 | 209.0 / 207.4 | 220.3 / 218.6 | 424.2 / 418.2 | 427.4 |
+ext4-writeback-latency-20261017,README.md,42,10 ms原始策略：worker时间分解,| 负载/任务数 | fio到sync秒 | worker工作秒 | 忙暂停秒 | 闲暂停秒 | 忙暂停均值ms | 平均worker回写MiB/轮 | 后端平均BIO KiB |
+ext4-writeback-latency-20261017,README.md,44,10 ms原始策略：worker时间分解,| seq128k-j1 | 55.27 | 15.360 | 39.499 | 0.297 | 9.684 | 4.000 | 240.52 |
+ext4-writeback-latency-20261017,README.md,45,10 ms原始策略：worker时间分解,| seq128k-j16 | 62.10 | 22.519 | 39.371 | 0.319 | 9.669 | 4.000 | 228.38 |
+ext4-writeback-latency-20261017,README.md,46,10 ms原始策略：worker时间分解,| rand4k-j1 | 71.45 | 36.815 | 33.857 | 0.921 | 9.580 | 3.999 | 4.16 |
+ext4-writeback-latency-20261017,README.md,47,10 ms原始策略：worker时间分解,| rand4k-j16 | 74.95 | 41.016 | 33.639 | 0.389 | 9.611 | 3.947 | 4.27 |
+ext4-writeback-latency-20261017,README.md,57,profile-seq128k-j16-r1,| 阶段 | 次数 | 累计秒 | 均值μs | P50区间μs | P95区间μs | P99区间μs |
+ext4-writeback-latency-20261017,README.md,59,profile-seq128k-j16-r1,"| 轮间忙暂停 | 4072 | 39.370954 | 9668.702 | (8388.608, 16777.216] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,60,profile-seq128k-j16-r1,"| 整轮工作 | 4073 | 22.519465 | 5528.963 | (4194.304, 8388.608] | (4194.304, 8388.608] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,61,profile-seq128k-j16-r1,"| 后台inode锁等待 | 10189 | 0.046456 | 4.559 | (0.256, 0.512] | (0.256, 0.512] | (0.512, 1.024] |"
+ext4-writeback-latency-20261017,README.md,62,profile-seq128k-j16-r1,"| 后台inode锁持有 | 10189 | 18.694657 | 1834.788 | (1048.576, 2097.152] | (2097.152, 4194.304] | (4194.304, 8388.608] |"
+ext4-writeback-latency-20261017,README.md,63,profile-seq128k-j16-r1,"| 映射准备（含扫描） | 10189 | 4.643159 | 455.703 | (262.144, 524.288] | (1048.576, 2097.152] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,64,profile-seq128k-j16-r1,"| 映射前脏页扫描 | 10205 | 0.212906 | 20.863 | (16.384, 32.768] | (32.768, 65.536] | (32.768, 65.536] |"
+ext4-writeback-latency-20261017,README.md,65,profile-seq128k-j16-r1,"| ensure_allocated_chunk | 67736 | 0.907412 | 13.396 | (8.192, 16.384] | (16.384, 32.768] | (16.384, 32.768] |"
+ext4-writeback-latency-20261017,README.md,66,profile-seq128k-j16-r1,"| written转换 | 67736 | 0.297251 | 4.388 | (4.096, 8.192] | (4.096, 8.192] | (8.192, 16.384] |"
+ext4-writeback-latency-20261017,README.md,67,profile-seq128k-j16-r1,"| 映射事务准入 | 67736 | 0.095604 | 1.411 | (1.024, 2.048] | (2.048, 4.096] | (2.048, 4.096] |"
+ext4-writeback-latency-20261017,README.md,68,profile-seq128k-j16-r1,"| 数据刷新整体 | 10189 | 13.915107 | 1365.699 | (1048.576, 2097.152] | (2097.152, 4194.304] | (2097.152, 4194.304] |"
+ext4-writeback-latency-20261017,README.md,69,profile-seq128k-j16-r1,"| 刷新页表锁等待 | 10189 | 0.001796 | 0.176 | (0.128, 0.256] | (0.128, 0.256] | (0.128, 0.256] |"
+ext4-writeback-latency-20261017,README.md,70,profile-seq128k-j16-r1,"| 刷新脏页扫描 | 10189 | 0.176285 | 17.302 | (8.192, 16.384] | (32.768, 65.536] | (32.768, 65.536] |"
+ext4-writeback-latency-20261017,README.md,71,profile-seq128k-j16-r1,"| 后端准备和提交 | 10189 | 8.153705 | 800.246 | (524.288, 1048.576] | (1048.576, 2097.152] | (2097.152, 4194.304] |"
+ext4-writeback-latency-20261017,README.md,72,profile-seq128k-j16-r1,"| 批量I/O等待 | 10189 | 5.525746 | 542.325 | (262.144, 524.288] | (1048.576, 2097.152] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,73,profile-seq128k-j16-r1,"| 后端run映射识别 | 417850 | 0.501068 | 1.199 | (0.512, 1.024] | (2.048, 4.096] | (2.048, 4.096] |"
+ext4-writeback-latency-20261017,README.md,74,profile-seq128k-j16-r1,"| 后端run DMA快照 | 73466 | 7.176397 | 97.683 | (65.536, 131.072] | (131.072, 262.144] | (131.072, 262.144] |"
+ext4-writeback-latency-20261017,README.md,75,profile-seq128k-j16-r1,"| run BIO提交 | 73466 | 0.459969 | 6.261 | (2.048, 4.096] | (8.192, 16.384] | (16.384, 32.768] |"
+ext4-writeback-latency-20261017,README.md,76,profile-seq128k-j16-r1,"| BIO提交至完成回调 | 73466 | 35.150475 | 478.459 | (262.144, 524.288] | (524.288, 1048.576] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,77,profile-seq128k-j16-r1,"| 页锁获取（抽样） | 65538 | 0.014489 | 0.221 | (0.128, 0.256] | (0.256, 0.512] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,78,profile-seq128k-j16-r1,"| 先前回写等待（抽样） | 65538 | 0.009343 | 0.143 | (0.128, 0.256] | (0.128, 0.256] | (0.128, 0.256] |"
+ext4-writeback-latency-20261017,README.md,79,profile-seq128k-j16-r1,"| 每页DMA分配（抽样） | 65538 | 0.043051 | 0.657 | (0.256, 0.512] | (1.024, 2.048] | (2.048, 4.096] |"
+ext4-writeback-latency-20261017,README.md,80,profile-seq128k-j16-r1,"| 每页拷贝/状态/解锁（抽样） | 65538 | 0.096621 | 1.474 | (1.024, 2.048] | (1.024, 2.048] | (1.024, 2.048] |"
+ext4-writeback-latency-20261017,README.md,81,profile-seq128k-j16-r1,"| 回写末尾inode元数据 | 10189 | 0.122234 | 11.997 | (8.192, 16.384] | (8.192, 16.384] | (16.384, 32.768] |"
+ext4-writeback-latency-20261017,README.md,82,profile-seq128k-j16-r1,"| 清洁页回收 | 10140 | 3.182260 | 313.832 | (262.144, 524.288] | (524.288, 1048.576] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,83,profile-seq128k-j16-r1,"| 组分配锁等待 | 69740 | 0.013200 | 0.189 | (0.128, 0.256] | (0.128, 0.256] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,84,profile-seq128k-j16-r1,"| 组分配锁持有 | 69740 | 0.260844 | 3.740 | (2.048, 4.096] | (4.096, 8.192] | (8.192, 16.384] |"
+ext4-writeback-latency-20261017,README.md,85,profile-seq128k-j16-r1,"| SB发布锁等待 | 67768 | 0.012063 | 0.178 | (0.128, 0.256] | (0.128, 0.256] | (0.128, 0.256] |"
+ext4-writeback-latency-20261017,README.md,86,profile-seq128k-j16-r1,"| SB发布锁持有 | 67768 | 0.048756 | 0.719 | (0.512, 1.024] | (0.512, 1.024] | (2.048, 4.096] |"
+ext4-writeback-latency-20261017,README.md,87,profile-seq128k-j16-r1,"| journal提交（独立上下文） | 13 | 0.504266 | 38789.726 | (33554.432, 67108.864] | (33554.432, 67108.864] | (33554.432, 67108.864] |"
+ext4-writeback-latency-20261017,README.md,88,profile-seq128k-j16-r1,"| journal ordered数据刷新 | 13 | 0.427241 | 32864.689 | (33554.432, 67108.864] | (33554.432, 67108.864] | (33554.432, 67108.864] |"
+ext4-writeback-latency-20261017,README.md,89,profile-seq128k-j16-r1,"| journal日志块写入 | 13 | 0.071465 | 5497.292 | (4194.304, 8388.608] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,90,profile-seq128k-j16-r1,"| journal持久化屏障 | 27 | 0.003090 | 114.438 | (65.536, 131.072] | (262.144, 524.288] | (262.144, 524.288] |"
+ext4-writeback-latency-20261017,README.md,91,profile-seq128k-j16-r1,| checkpoint | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,92,profile-seq128k-j16-r1,"| 前台inode锁等待（抽样） | 65536 | 0.946937 | 14.449 | (0.128, 0.256] | (0.512, 1.024] | (524.288, 1048.576] |"
+ext4-writeback-latency-20261017,README.md,93,profile-seq128k-j16-r1,"| 前台PageCache写（抽样） | 65536 | 5.650042 | 86.213 | (32.768, 65.536] | (131.072, 262.144] | (262.144, 524.288] |"
+ext4-writeback-latency-20261017,README.md,94,profile-seq128k-j16-r1,"| 前台单次背压等待 | 565371 | 910.160735 | 1609.847 | (131.072, 262.144] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,98,profile-rand4k-j16-r1,| 阶段 | 次数 | 累计秒 | 均值μs | P50区间μs | P95区间μs | P99区间μs |
+ext4-writeback-latency-20261017,README.md,100,profile-rand4k-j16-r1,"| 轮间忙暂停 | 3500 | 33.639499 | 9611.286 | (8388.608, 16777.216] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,101,profile-rand4k-j16-r1,"| 整轮工作 | 3501 | 41.015989 | 11715.507 | (8388.608, 16777.216] | (16777.216, 33554.432] | (16777.216, 33554.432] |"
+ext4-writeback-latency-20261017,README.md,102,profile-rand4k-j16-r1,"| 后台inode锁等待 | 5855 | 0.164548 | 28.104 | (0.064, 0.128] | (0.128, 0.256] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,103,profile-rand4k-j16-r1,"| 后台inode锁持有 | 5855 | 39.144012 | 6685.570 | (4194.304, 8388.608] | (8388.608, 16777.216] | (16777.216, 33554.432] |"
+ext4-writeback-latency-20261017,README.md,104,profile-rand4k-j16-r1,"| 映射准备（含扫描） | 5855 | 2.785746 | 475.789 | (524.288, 1048.576] | (524.288, 1048.576] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,105,profile-rand4k-j16-r1,"| 映射前脏页扫描 | 5871 | 1.065161 | 181.428 | (65.536, 131.072] | (524.288, 1048.576] | (524.288, 1048.576] |"
+ext4-writeback-latency-20261017,README.md,106,profile-rand4k-j16-r1,"| ensure_allocated_chunk | 41835 | 0.007278 | 0.174 | (0.128, 0.256] | (0.128, 0.256] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,107,profile-rand4k-j16-r1,"| written转换 | 41835 | 0.005488 | 0.131 | (0.064, 0.128] | (0.128, 0.256] | (0.128, 0.256] |"
+ext4-writeback-latency-20261017,README.md,108,profile-rand4k-j16-r1,"| 映射事务准入 | 41835 | 0.015655 | 0.374 | (0.256, 0.512] | (0.256, 0.512] | (0.512, 1.024] |"
+ext4-writeback-latency-20261017,README.md,109,profile-rand4k-j16-r1,"| 数据刷新整体 | 5855 | 36.335502 | 6205.893 | (4194.304, 8388.608] | (8388.608, 16777.216] | (16777.216, 33554.432] |"
+ext4-writeback-latency-20261017,README.md,110,profile-rand4k-j16-r1,"| 刷新页表锁等待 | 5855 | 0.002291 | 0.391 | (0.032, 0.064] | (0.064, 0.128] | (0.064, 0.128] |"
+ext4-writeback-latency-20261017,README.md,111,profile-rand4k-j16-r1,"| 刷新脏页扫描 | 5855 | 0.538402 | 91.956 | (32.768, 65.536] | (262.144, 524.288] | (524.288, 1048.576] |"
+ext4-writeback-latency-20261017,README.md,112,profile-rand4k-j16-r1,"| 后端准备和提交 | 5855 | 10.001257 | 1708.157 | (1048.576, 2097.152] | (2097.152, 4194.304] | (4194.304, 8388.608] |"
+ext4-writeback-latency-20261017,README.md,113,profile-rand4k-j16-r1,"| 批量I/O等待 | 5855 | 25.440079 | 4345.018 | (2097.152, 4194.304] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+ext4-writeback-latency-20261017,README.md,114,profile-rand4k-j16-r1,"| 后端run映射识别 | 3943514 | 2.697357 | 0.684 | (0.512, 1.024] | (0.512, 1.024] | (1.024, 2.048] |"
+ext4-writeback-latency-20261017,README.md,115,profile-rand4k-j16-r1,"| 后端run DMA快照 | 3943514 | 5.198754 | 1.318 | (0.512, 1.024] | (2.048, 4.096] | (4.096, 8.192] |"
+ext4-writeback-latency-20261017,README.md,116,profile-rand4k-j16-r1,"| run BIO提交 | 3943514 | 1.596826 | 0.405 | (0.128, 0.256] | (0.512, 1.024] | (4.096, 8.192] |"
+ext4-writeback-latency-20261017,README.md,117,profile-rand4k-j16-r1,"| BIO提交至完成回调 | 3943514 | 20217.881051 | 5126.869 | (2097.152, 4194.304] | (16777.216, 33554.432] | (16777.216, 33554.432] |"
+ext4-writeback-latency-20261017,README.md,118,profile-rand4k-j16-r1,"| 页锁获取（抽样） | 65755 | 0.008225 | 0.125 | (0.064, 0.128] | (0.128, 0.256] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,119,profile-rand4k-j16-r1,"| 先前回写等待（抽样） | 65755 | 0.004494 | 0.068 | (0.032, 0.064] | (0.064, 0.128] | (0.128, 0.256] |"
+ext4-writeback-latency-20261017,README.md,120,profile-rand4k-j16-r1,"| 每页DMA分配（抽样） | 65755 | 0.025406 | 0.386 | (0.128, 0.256] | (0.512, 1.024] | (2.048, 4.096] |"
+ext4-writeback-latency-20261017,README.md,121,profile-rand4k-j16-r1,"| 每页拷贝/状态/解锁（抽样） | 65755 | 0.047873 | 0.728 | (0.512, 1.024] | (1.024, 2.048] | (1.024, 2.048] |"
+ext4-writeback-latency-20261017,README.md,122,profile-rand4k-j16-r1,"| 回写末尾inode元数据 | 5855 | 0.020041 | 3.423 | (2.048, 4.096] | (4.096, 8.192] | (8.192, 16.384] |"
+ext4-writeback-latency-20261017,README.md,123,profile-rand4k-j16-r1,"| 清洁页回收 | 3110 | 1.643861 | 528.573 | (131.072, 262.144] | (1048.576, 2097.152] | (1048.576, 2097.152] |"
+ext4-writeback-latency-20261017,README.md,124,profile-rand4k-j16-r1,| 组分配锁等待 | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,125,profile-rand4k-j16-r1,| 组分配锁持有 | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,126,profile-rand4k-j16-r1,| SB发布锁等待 | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,127,profile-rand4k-j16-r1,| SB发布锁持有 | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,128,profile-rand4k-j16-r1,"| journal提交（独立上下文） | 15 | 5.481387 | 365425.828 | (268435.456, 536870.912] | (268435.456, 536870.912] | (268435.456, 536870.912] |"
+ext4-writeback-latency-20261017,README.md,129,profile-rand4k-j16-r1,"| journal ordered数据刷新 | 15 | 5.394636 | 359642.402 | (268435.456, 536870.912] | (268435.456, 536870.912] | (268435.456, 536870.912] |"
+ext4-writeback-latency-20261017,README.md,130,profile-rand4k-j16-r1,"| journal日志块写入 | 15 | 0.075744 | 5049.604 | (4194.304, 8388.608] | (4194.304, 8388.608] | (4194.304, 8388.608] |"
+ext4-writeback-latency-20261017,README.md,131,profile-rand4k-j16-r1,"| journal持久化屏障 | 30 | 0.007282 | 242.746 | (131.072, 262.144] | (524.288, 1048.576] | (524.288, 1048.576] |"
+ext4-writeback-latency-20261017,README.md,132,profile-rand4k-j16-r1,| checkpoint | 0 | 0 | — | — | — | — |
+ext4-writeback-latency-20261017,README.md,133,profile-rand4k-j16-r1,"| 前台inode锁等待（抽样） | 65536 | 0.446915 | 6.819 | (0.032, 0.064] | (0.128, 0.256] | (0.256, 0.512] |"
+ext4-writeback-latency-20261017,README.md,134,profile-rand4k-j16-r1,"| 前台PageCache写（抽样） | 65536 | 0.164867 | 2.516 | (1.024, 2.048] | (2.048, 4.096] | (4.096, 8.192] |"
+ext4-writeback-latency-20261017,README.md,135,profile-rand4k-j16-r1,"| 前台单次背压等待 | 495647 | 809.088132 | 1632.388 | (16.384, 32.768] | (8388.608, 16777.216] | (8388.608, 16777.216] |"
+extent-migration-lease-20261022,README.md,26,真实设备性能,| workload | fio MiB/s | 完整 drain MiB/s | 前一版 fio MiB/s | fio 变化 |
+extent-migration-lease-20261022,README.md,28,真实设备性能,"| 4 KiB randwrite, 1 job | 9.19 | 9.13 | 9.57 | -3.9% |"
+extent-migration-lease-20261022,README.md,29,真实设备性能,"| 4 KiB randwrite, 16 jobs | 33.28 | 32.45 | 34.91 | -4.7% |"
+extent-migration-lease-20261022,README.md,30,真实设备性能,"| 128 KiB write, 1 job | 31.53 | 28.88 | 34.90 | -9.7% |"
+extent-migration-lease-20261022,README.md,31,真实设备性能,"| 128 KiB write, 16 jobs | 183.33 | 122.86 | 57.11 | +221.0% |"
+extent-migration-lease-20261022,README.md,45,延迟分解,| 阶段 | 前一版 | 当前 | 变化 |
+extent-migration-lease-20261022,README.md,47,延迟分解,| foreground total | 543.24 s | 170.02 s | -68.7% |
+extent-migration-lease-20261022,README.md,48,延迟分解,| capacity wait | 468.66 s | 66.13 s | -85.9% |
+extent-migration-lease-20261022,README.md,49,延迟分解,| flush total | 26.88 s | 9.69 s | -64.0% |
+extent-migration-lease-20261022,README.md,50,延迟分解,| candidate select | 12.30 s | 5.76 s | -53.2% |
+extent-migration-lease-20261022,README.md,51,延迟分解,| completion total | 37.38 s | 3.11 s | -91.7% |
+extent-migration-lease-20261022,README.md,52,延迟分解,| extent publish | 37.13 s | 1.53 s | -95.9% |
+extent-migration-lease-20261022,README.md,53,延迟分解,| publication wait | 27.64 s | 2.62 s | -90.5% |
+extent-migration-lease-20261022,README.md,54,延迟分解,| publication hold | 267.07 s | 49.29 s | -81.5% |
+fast-fair-batched-completion-20261027,README.md,19,吞吐结果,| 线程 | 修复前 fio | 修复后 fio | 变化 | 修复前含 drain | 修复后含 drain | 变化 |
+fast-fair-batched-completion-20261027,README.md,21,吞吐结果,| 1 | 36.6 MiB/s | 45.6 MiB/s | +24.7% | 32.3 MiB/s | 41.7 MiB/s | +29.1% |
+fast-fair-batched-completion-20261027,README.md,22,吞吐结果,| 16 | 160.2 MiB/s | 198.5 MiB/s | +23.9% | 98.0 MiB/s | 115.3 MiB/s | +17.6% |
+fast-fair-batched-completion-20261027,README.md,28,整体流水线延迟,| 阶段 | 1线程调用 | 1线程累计 | 1线程平均 | 16线程调用 | 16线程累计 | 16线程平均 |
+fast-fair-batched-completion-20261027,README.md,30,整体流水线延迟,"| 前台 write 总计 | 16,384 | 44.845 s | 2.737 ms | 16,384 | 160.572 s | 9.800 ms |"
+fast-fair-batched-completion-20261027,README.md,31,整体流水线延迟,"| 前台持久化部分 | 16,384 | 15.116 s | 0.923 ms | 16,384 | 32.279 s | 1.970 ms |"
+fast-fair-batched-completion-20261027,README.md,32,整体流水线延迟,"| 容量等待 | 242 | 1.935 s | 7.997 ms | 4,135 | 49.831 s | 12.051 ms |"
+fast-fair-batched-completion-20261027,README.md,33,整体流水线延迟,| flush round 总计 | 512 | 6.409 s | 12.518 ms | 518 | 7.338 s | 14.166 ms |
+fast-fair-batched-completion-20261027,README.md,34,整体流水线延迟,| 候选选择/claim | 514 | 4.183 s | 8.137 ms | 520 | 4.362 s | 8.388 ms |
+fast-fair-batched-completion-20261027,README.md,35,整体流水线延迟,| SSD 目标准备 | 514 | 0.480 s | 0.934 ms | 520 | 0.390 s | 0.750 ms |
+fast-fair-batched-completion-20261027,README.md,36,整体流水线延迟,| data BIO 提交 | 512 | 0.547 s | 1.068 ms | 518 | 0.688 s | 1.327 ms |
+fast-fair-batched-completion-20261027,README.md,37,整体流水线延迟,| metadata BIO 提交 | 512 | 1.194 s | 2.331 ms | 518 | 1.895 s | 3.658 ms |
+fast-fair-batched-completion-20261027,README.md,38,整体流水线延迟,| 异步请求完成等待 | 512 | 1.207 s | 2.358 ms | 518 | 1.924 s | 3.715 ms |
+fast-fair-batched-completion-20261027,README.md,39,整体流水线延迟,| completion queue 等待 | 512 | 0.046 s | 0.089 ms | 518 | 0.138 s | 0.267 ms |
+fast-fair-batched-completion-20261027,README.md,40,整体流水线延迟,| completion 总计 | 512 | 1.503 s | 2.936 ms | 518 | 3.591 s | 6.933 ms |
+fast-fair-batched-completion-20261027,README.md,41,整体流水线延迟,| SSD flush | 512 | 0.074 s | 0.145 ms | 518 | 0.160 s | 0.309 ms |
+fast-fair-batched-completion-20261027,README.md,47,Completion 内部分解,| 阶段 | 1线程调用 | 1线程累计 | 1线程平均 | 16线程调用 | 16线程累计 | 16线程平均 |
+fast-fair-batched-completion-20261027,README.md,49,Completion 内部分解,"| extent publish 总计 | 512 | 1.345 s | 2.627 ms | 7,523 | 3.385 s | 0.450 ms |"
+fast-fair-batched-completion-20261027,README.md,50,Completion 内部分解,"| extent 分组 | 512 | 0.079 s | 0.153 ms | 7,523 | 0.053 s | 7.03 us |"
+fast-fair-batched-completion-20261027,README.md,51,Completion 内部分解,"| update 构造 | 16,384 | 0.025 s | 1.50 us | 16,399 | 0.027 s | 1.63 us |"
+fast-fair-batched-completion-20261027,README.md,52,Completion 内部分解,"| extent member 验证 | 16,384 | 0.113 s | 6.92 us | 16,399 | 0.195 s | 11.88 us |"
+fast-fair-batched-completion-20261027,README.md,53,Completion 内部分解,"| reverse lookup | 16,384 | 0.004 s | 0.24 us | 16,399 | 0.006 s | 0.34 us |"
+fast-fair-batched-completion-20261027,README.md,54,Completion 内部分解,"| leaf lock 等待 | 16,384 | 0.003 s | 0.18 us | 16,399 | 0.041 s | 2.50 us |"
+fast-fair-batched-completion-20261027,README.md,55,Completion 内部分解,"| leaf 读取 | 16,384 | 0.159 s | 9.73 us | 16,399 | 0.343 s | 20.92 us |"
+fast-fair-batched-completion-20261027,README.md,56,Completion 内部分解,"| leaf 验证 | 16,384 | 0.168 s | 10.23 us | 16,382 | 0.338 s | 20.62 us |"
+fast-fair-batched-completion-20261027,README.md,57,Completion 内部分解,"| 8B target persist | 16,384 | 0.011 s | 0.64 us | 16,382 | 0.316 s | 19.31 us |"
+fast-fair-batched-completion-20261027,README.md,58,Completion 内部分解,"| credit 扫描 | 512 | 0.121 s | 0.236 ms | 7,523 | 0.202 s | 26.90 us |"
+fast-fair-batched-completion-20261027,README.md,59,Completion 内部分解,"| credit descriptor 持久化 | 512 | 0.285 s | 0.556 ms | 7,523 | 0.345 s | 45.93 us |"
+fast-fair-batched-completion-20261027,README.md,60,Completion 内部分解,"| outcome 构造 | 512 | 0.107 s | 0.209 ms | 7,523 | 0.049 s | 6.51 us |"
+fast-fair-batched-completion-20261027,README.md,61,Completion 内部分解,"| reservation ledger 更新 | 512 | 0.003 s | 6.25 us | 7,523 | 0.274 s | 36.43 us |"
+fast-fair-batched-completion-20261027,README.md,62,Completion 内部分解,"| result/lease 汇总 | 512 | 0.041 s | 80.97 us | 7,523 | 0.033 s | 4.37 us |"
+fast-fair-batched-completion-20261027,README.md,63,Completion 内部分解,"| NVPage 批量回收 | 512 | 0.180 s | 0.352 ms | 7,523 | 1.058 s | 0.141 ms |"
+fast-fair-batched-completion-20261027,README.md,69,与修复前 FAST-FAIR 对比,| 指标 | 1线程修复前 | 1线程修复后 | 16线程修复前 | 16线程修复后 |
+fast-fair-batched-completion-20261027,README.md,71,与修复前 FAST-FAIR 对比,| candidate select 累计 | 5.181 s | 4.183 s | 4.983 s | 4.362 s |
+fast-fair-batched-completion-20261027,README.md,72,与修复前 FAST-FAIR 对比,"| credit persist 调用 | 16,384 | 512 | 16,383 | 7,523 |"
+fast-fair-batched-completion-20261027,README.md,73,与修复前 FAST-FAIR 对比,| credit persist 累计 | 0.153 s | 0.285 s | 0.241 s | 0.345 s |
+fast-fair-batched-completion-20261027,README.md,74,与修复前 FAST-FAIR 对比,"| ledger 调用 | 16,384 | 512 | 16,383 | 7,523 |"
+fast-fair-batched-completion-20261027,README.md,75,与修复前 FAST-FAIR 对比,| ledger 累计 | 0.055 s | 0.003 s | 0.700 s | 0.274 s |
+fast-fair-batched-completion-20261027,README.md,76,与修复前 FAST-FAIR 对比,"| reclaim 外层调用 | 16,384 | 512 | 16,383 | 7,523 |"
+fast-fair-batched-completion-20261027,README.md,77,与修复前 FAST-FAIR 对比,| reclaim 累计 | 0.116 s | 0.180 s | 1.189 s | 1.058 s |
+fast-fair-inplace-extents-20261020,README.md,19,崩溃点验证,| 操作 | 枚举状态 | 验证结果 |
+fast-fair-inplace-extents-20261020,README.md,21,崩溃点验证,| 8B target 更新 | 写入前、写入持久化后 | 只能读到旧或新 SSD target，无半写 target |
+fast-fair-inplace-extents-20261020,README.md,22,崩溃点验证,| 逻辑 extent split | 12 个阶段（0–11） | 8 个逻辑块始终连续可读；最终阶段 NVPage 内容逐字节一致 |
+fast-fair-inplace-extents-20261020,README.md,23,崩溃点验证,| FAIR 节点 split | 8 个阶段（0–7） | parent route 未完成时由 sibling 到达右节点；恢复后 8 个逻辑块均可读 |
+fast-fair-persist-ablation-20261021,README.md,19,带宽结果,| workload | 线程 | 正常 fio | 空操作 fio | 变化 | 正常含排空 | 空操作含排空 |
+fast-fair-persist-ablation-20261021,README.md,21,带宽结果,| 4 KiB randwrite | 1 | 11.14 | 11.00 | -1.3% | 11.02 | 10.93 |
+fast-fair-persist-ablation-20261021,README.md,22,带宽结果,| 128 KiB write | 1 | 37.86 | 37.97 | +0.3% | 34.51 | 34.50 |
+fast-fair-persist-ablation-20261021,README.md,23,带宽结果,| 128 KiB write | 16 | 256.67 | 260.00 | +1.3% | 157.42 | 162.67 |
+fast-fair-persist-ablation-20261021,README.md,27,带宽结果,| 轮次 | 正常 fio | 空操作 fio | 正常含排空 | 空操作含排空 |
+fast-fair-persist-ablation-20261021,README.md,29,带宽结果,| 1 | 96.60 | 59.87 | 91.35 | 56.83 |
+fast-fair-persist-ablation-20261021,README.md,30,带宽结果,| 2 | 88.26 | 93.70 | 83.05 | 88.70 |
+fast-fair-persist-ablation-20261021,README.md,38,4 KiB 单线程阶段分解,| 阶段 | 正常 | 空操作 | 解释 |
+fast-fair-persist-ablation-20261021,README.md,40,4 KiB 单线程阶段分解,| 前台总计 | 348.35 us/page | 352.76 us/page | 无改善 |
+fast-fair-persist-ablation-20261021,README.md,41,4 KiB 单线程阶段分解,| 前台 body | 226.00 us/page | 229.18 us/page | 无改善 |
+fast-fair-persist-ablation-20261021,README.md,42,4 KiB 单线程阶段分解,| 前台 extent | 159.12 us/page | 161.31 us/page | body 的约 70% |
+fast-fair-persist-ablation-20261021,README.md,43,4 KiB 单线程阶段分解,| 前台 lookup | 57.68 us/page | 58.15 us/page | body 的约 25% |
+fast-fair-persist-ablation-20261021,README.md,44,4 KiB 单线程阶段分解,| 前台 data | 5.22 us/page | 5.63 us/page | 次要 |
+fast-fair-persist-ablation-20261021,README.md,45,4 KiB 单线程阶段分解,| completion leaf total | 74.62 us/call | 74.33 us/call | 无改善 |
+fast-fair-persist-ablation-20261021,README.md,46,4 KiB 单线程阶段分解,| completion leaf update | 51.86 us/call | 51.40 us/call | leaf total 的约 69% |
+fast-fair-persist-ablation-20261021,README.md,47,4 KiB 单线程阶段分解,| completion leaf read | 10.61 us/call | 10.70 us/call | 单次完整节点读取 |
+fast-fair-persist-ablation-20261021,README.md,48,4 KiB 单线程阶段分解,| completion entry scan | 10.03 us/call | 10.14 us/call | 单次 entry 处理 |
+fast-fair-rnvpce-performance-20261020,README.md,30,三轮结果,| 负载 | jobs | round 1 | round 2 | round 3 | fio 中位数 | 含 drain 中位数 | mean latency | p99 latency |
+fast-fair-rnvpce-performance-20261020,README.md,32,三轮结果,| 4 KiB randwrite | 1 | 13.22 | 13.91 | 13.55 | 13.55 MiB/s | 13.47 MiB/s | 287.74 us | 464.90 us |
+fast-fair-rnvpce-performance-20261020,README.md,33,三轮结果,| 4 KiB randwrite | 16 | 113.41 | 101.64 | 104.26 | 104.26 MiB/s | 99.66 MiB/s | 578.28 us | 634.88 us |
+fast-fair-rnvpce-performance-20261020,README.md,34,三轮结果,| 128 KiB write | 1 | 39.35 | 39.14 | 29.25 | 39.14 MiB/s | 35.82 MiB/s | 3192.03 us | 5013.50 us |
+fast-fair-rnvpce-performance-20261020,README.md,35,三轮结果,| 128 KiB write | 16 | 274.94 | 322.42 | 188.76 | 274.94 MiB/s | 167.59 MiB/s | 6480.87 us | 147849.22 us |
+foreground-ssd-baseline-performance-20261029,README.md,20,Results,| Workload | Jobs | fio bandwidth | Drain bandwidth | IOPS | Mean clat | P99 clat |
+foreground-ssd-baseline-performance-20261029,README.md,22,Results,| 4 KiB randwrite | 1 | 156.43 MiB/s | 148.08 MiB/s | 40.05k | 24.59 us | 35.58 us |
+foreground-ssd-baseline-performance-20261029,README.md,23,Results,| 4 KiB randwrite | 16 | 137.14 MiB/s | 130.53 MiB/s | 35.11k | 446.38 us | 9.24 ms |
+foreground-ssd-baseline-performance-20261029,README.md,24,Results,| 128 KiB write | 1 | 110.88 MiB/s | 86.23 MiB/s | 887 | 1.13 ms | 20.84 ms |
+foreground-ssd-baseline-performance-20261029,README.md,25,Results,| 128 KiB write | 16 | 113.60 MiB/s | 92.75 MiB/s | 909 | 16.86 ms | 127.40 ms |
+nv-allocation-writeback-performance-20261028,README.md,30,Release Throughput,| Workload | Jobs | fio MiB/s | With drain MiB/s | fio time | Post-fio drain/sync |
+nv-allocation-writeback-performance-20261028,README.md,32,Release Throughput,| 4 KiB random write | 1 | 165.21 | 155.27 | 12.396 s | 0.794 s |
+nv-allocation-writeback-performance-20261028,README.md,33,Release Throughput,| 4 KiB random write | 16 | 125.01 | 118.04 | 16.383 s | 0.967 s |
+nv-allocation-writeback-performance-20261028,README.md,34,Release Throughput,| 128 KiB sequential write | 1 | 212.36 | 141.93 | 9.644 s | 4.786 s |
+nv-allocation-writeback-performance-20261028,README.md,35,Release Throughput,| 128 KiB sequential write | 16 | 86.98 | 73.56 | 23.545 s | 4.295 s |
+nv-allocation-writeback-performance-20261028,README.md,46,Pipeline Breakdown,| Stage | 4K/j1 total / average | 4K/j16 total / average | 128K/j1 total / average | 128K/j16 total / average |
+nv-allocation-writeback-performance-20261028,README.md,48,Pipeline Breakdown,| Foreground write | 11.862 s / 22.6 us | 213.667 s / 407.5 us | 10.673 s / 651 us | 332.572 s / 20.30 ms |
+nv-allocation-writeback-performance-20261028,README.md,49,Pipeline Breakdown,| Foreground persist | 4.882 s / 9.31 us | 46.782 s / 89.2 us | 2.168 s / 132 us | 12.179 s / 743 us |
+nv-allocation-writeback-performance-20261028,README.md,50,Pipeline Breakdown,| Capacity wait | 3.767 s / 7.85 ms | 83.516 s / 6.67 ms | 6.597 s / 13.35 ms | 199.042 s / 2.94 ms |
+nv-allocation-writeback-performance-20261028,README.md,51,Pipeline Breakdown,| Flush round | 8.658 s / 16.91 ms | 9.817 s / 19.17 ms | 10.281 s / 20.08 ms | 9.994 s / 19.52 ms |
+nv-allocation-writeback-performance-20261028,README.md,52,Pipeline Breakdown,| Candidate select | 7.677 s / 13.73 ms | 10.998 s / 14.28 ms | 9.708 s / 18.21 ms | 21.709 s / 14.55 ms |
+nv-allocation-writeback-performance-20261028,README.md,53,Pipeline Breakdown,| Target prepare | 0.422 s / 0.822 ms | 0.498 s / 0.969 ms | 0.349 s / 0.679 ms | 0.357 s / 0.695 ms |
+nv-allocation-writeback-performance-20261028,README.md,54,Pipeline Breakdown,| Data BIO submit | 1.025 s / 2.00 ms | 0.896 s / 1.75 ms | 0.352 s / 0.687 ms | 0.532 s / 1.04 ms |
+nv-allocation-writeback-performance-20261028,README.md,55,Pipeline Breakdown,| Async data-ready wait | 5.212 s / 10.18 ms | 4.829 s / 9.43 ms | 0.678 s / 1.32 ms | 0.674 s / 1.32 ms |
+nv-allocation-writeback-performance-20261028,README.md,56,Pipeline Breakdown,| Completion total | 2.055 s / 4.01 ms | 4.793 s / 9.36 ms | 3.399 s / 6.64 ms | 17.650 s / 34.47 ms |
+nv-allocation-writeback-performance-20261028,README.md,57,Pipeline Breakdown,| SSD baseline publish | 1.899 s / 3.71 ms | 4.592 s / 0.640 ms | 3.284 s / 6.41 ms | 17.537 s / 3.59 ms |
+nv-allocation-writeback-performance-20261028,README.md,58,Pipeline Breakdown,| Device flush | 0.067 s / 0.130 ms | 0.067 s / 0.131 ms | 0.085 s / 0.166 ms | 0.072 s / 0.141 ms |
+nvpage-batch-20261018,README.md,31,性能配置,| 工作负载 | 线程 | 009 fio | 010 fio | 变化 | 009含sync | 010含sync | 变化 |
+nvpage-batch-20261018,README.md,33,性能配置,| 4KiB随机写 | 1 | 130.8 | 124.7 | -4.6% | 123.2 | 119.0 | -3.4% |
+nvpage-batch-20261018,README.md,34,性能配置,| 4KiB随机写 | 16 | 110.7 | 105.9 | -4.3% | 105.6 | 101.5 | -3.9% |
+nvpage-batch-20261018,README.md,35,性能配置,| 128KiB顺序写 | 1 | 153.5 | 155.7 | +1.5% | 117.4 | 117.4 | +0.0% |
+nvpage-batch-20261018,README.md,36,性能配置,| 128KiB顺序写 | 16 | 107.8 | 111.5 | +3.4% | 85.6 | 88.5 | +3.4% |
+nvpage-batch-20261018,README.md,44,独立诊断：调用次数,| 工作负载 | 线程 | 分配调用 | 新分配页 | 叶发布调用 | data persist调用 | control persist调用 | fence调用 |
+nvpage-batch-20261018,README.md,46,独立诊断：调用次数,"| 4KiB随机写 | 1 | 0→0 | 0→0 | 459,529→459,799 | 4,658,847→4,659,088 | 4,725,206→4,725,228 | 7,808,783→7,296,731 |"
+nvpage-batch-20261018,README.md,47,独立诊断：调用次数,"| 4KiB随机写 | 16 | 0→0 | 0→0 | 489,553→485,566 | 4,689,134→4,684,920 | 4,726,887→4,726,535 | 7,840,093→7,430,549 |"
+nvpage-batch-20261018,README.md,48,独立诊断：调用次数,"| 128KiB顺序写 | 1 | 524,288→10,632 | 524,288→524,288 | 21,667→21,643 | 3,831,646→2,783,000 | 6,911,811→6,911,811 | 8,087,082→5,526,571 |"
+nvpage-batch-20261018,README.md,49,独立诊断：调用次数,"| 128KiB顺序写 | 16 | 524,288→26,657 | 524,288→524,288 | 38,466→37,321 | 3,865,118→2,814,372 | 6,911,080→6,911,311 | 8,120,066→5,603,336 |"
+nvpage-batch-20261018,README.md,55,独立诊断：阶段时间,| 工作负载 | 线程 | 目标分配 | 分配持久化屏障 | 目标描述符发布 | 数据完成屏障 | 叶发布 | 额度提交 | NV回收 |
+nvpage-batch-20261018,README.md,57,独立诊断：阶段时间,| 4KiB随机写 | 1 | 0.000→0.000 | 0.000→0.000 | 0.000→0.003 | 5.234→4.455 | 3.540→2.462 | 0.000→0.001 | 0.588→0.301 |
+nvpage-batch-20261018,README.md,58,独立诊断：阶段时间,| 4KiB随机写 | 16 | 0.000→0.000 | 0.000→0.000 | 0.000→0.101 | 4.344→4.121 | 4.561→4.047 | 0.000→0.060 | 0.785→0.750 |
+nvpage-batch-20261018,README.md,59,独立诊断：阶段时间,| 128KiB顺序写 | 1 | 1.634→0.024 | 10.550→10.593 | 0.476→0.533 | 10.920→9.702 | 0.171→0.189 | 0.317→0.541 | 0.354→0.383 |
+nvpage-batch-20261018,README.md,60,独立诊断：阶段时间,| 128KiB顺序写 | 16 | 1.681→0.076 | 11.460→10.608 | 2.267→1.736 | 8.601→6.643 | 0.518→0.548 | 0.765→1.655 | 1.241→1.063 |
+nvpage-parallel-reclaim-20261028,README.md,32,Throughput,| Workload | Jobs | Before MiB/s | Parallel reclaim MiB/s | Change |
+nvpage-parallel-reclaim-20261028,README.md,34,Throughput,| 4 KiB random write | 1 | 165.21 | 112.04 | -32.2% |
+nvpage-parallel-reclaim-20261028,README.md,35,Throughput,| 4 KiB random write | 16 | 125.01 | 107.85 | -13.7% |
+nvpage-parallel-reclaim-20261028,README.md,36,Throughput,| 128 KiB sequential write | 1 | 212.36 | 160.56 | -24.4% |
+nvpage-parallel-reclaim-20261028,README.md,37,Throughput,| 128 KiB sequential write | 16 | 86.98 | 91.93 | +5.7% |
+nvpage-parallel-reclaim-20261028,README.md,46,128 KiB / 16-job Breakdown,| Stage | Calls | Total | Average |
+nvpage-parallel-reclaim-20261028,README.md,48,128 KiB / 16-job Breakdown,"| Capacity wait | 10,891 | 320.519 s | 29.43 ms |"
+nvpage-parallel-reclaim-20261028,README.md,49,128 KiB / 16-job Breakdown,| Flush round | 512 | 20.795 s | 40.62 ms |
+nvpage-parallel-reclaim-20261028,README.md,50,128 KiB / 16-job Breakdown,| Candidate select | 698 | 23.826 s | 34.13 ms |
+nvpage-parallel-reclaim-20261028,README.md,51,128 KiB / 16-job Breakdown,| Completion total | 512 | 1.295 s | 2.53 ms |
+nvpage-parallel-reclaim-20261028,README.md,52,128 KiB / 16-job Breakdown,| Device flush | 512 | 0.089 s | 0.174 ms |
+nvpage-parallel-reclaim-20261028,README.md,53,128 KiB / 16-job Breakdown,"| SSD baseline publish and reclaim | 5,287 | 103.354 s | 19.55 ms |"
+nvpage-parallel-reclaim-20261028,README.md,54,128 KiB / 16-job Breakdown,"| Reclaim-ready queue wait | 5,287 | 0.503 s | 95.06 us |"
+nvpage-parallel-reclaim-20261028,README.md,55,128 KiB / 16-job Breakdown,"| Reclaim helper | 5,287 | 103.355 s | 19.55 ms |"
+nvpage-parallel-reclaim-20261028,README.md,89,Latest-Code Rerun (2026-10-29),| Stage | Calls | Total | Average | Previous average | Change |
+nvpage-parallel-reclaim-20261028,README.md,91,Latest-Code Rerun (2026-10-29),"| Foreground write | 16,384 | 256.796 s | 15.674 ms | 23.005 ms | -31.9% |"
+nvpage-parallel-reclaim-20261028,README.md,92,Latest-Code Rerun (2026-10-29),"| Foreground persist | 16,384 | 15.457 s | 0.943 ms | 1.083 ms | -12.9% |"
+nvpage-parallel-reclaim-20261028,README.md,93,Latest-Code Rerun (2026-10-29),"| Capacity wait | 12,039 | 201.127 s | 16.706 ms | 29.430 ms | -43.2% |"
+nvpage-parallel-reclaim-20261028,README.md,94,Latest-Code Rerun (2026-10-29),| Flush round | 512 | 13.776 s | 26.906 ms | 40.616 ms | -33.8% |
+nvpage-parallel-reclaim-20261028,README.md,95,Latest-Code Rerun (2026-10-29),| Candidate select | 637 | 16.004 s | 25.124 ms | 34.134 ms | -26.4% |
+nvpage-parallel-reclaim-20261028,README.md,96,Latest-Code Rerun (2026-10-29),| Target prepare | 514 | 0.419 s | 0.815 ms | 0.873 ms | -6.7% |
+nvpage-parallel-reclaim-20261028,README.md,97,Latest-Code Rerun (2026-10-29),| Data submit | 512 | 0.471 s | 0.919 ms | 1.028 ms | -10.6% |
+nvpage-parallel-reclaim-20261028,README.md,98,Latest-Code Rerun (2026-10-29),| Async I/O ready wait | 512 | 0.731 s | 1.428 ms | 1.623 ms | -12.0% |
+nvpage-parallel-reclaim-20261028,README.md,99,Latest-Code Rerun (2026-10-29),| Completion queue wait | 512 | 0.014 s | 0.028 ms | 0.023 ms | +20.9% |
+nvpage-parallel-reclaim-20261028,README.md,100,Latest-Code Rerun (2026-10-29),| Completion total | 512 | 0.203 s | 0.397 ms | 2.530 ms | -84.3% |
+nvpage-parallel-reclaim-20261028,README.md,101,Latest-Code Rerun (2026-10-29),| Device flush | 512 | 0.088 s | 0.172 ms | 0.174 ms | -0.9% |
+nvpage-parallel-reclaim-20261028,README.md,102,Latest-Code Rerun (2026-10-29),"| SSD baseline publish and reclaim | 5,895 | 117.548 s | 19.940 ms | 19.549 ms | +2.0% |"
+nvpage-parallel-reclaim-20261028,README.md,103,Latest-Code Rerun (2026-10-29),"| Reclaim-ready queue wait | 5,895 | 1.044 s | 0.177 ms | 0.095 ms | +86.3% |"
+nvpage-parallel-reclaim-20261028,README.md,104,Latest-Code Rerun (2026-10-29),"| Reclaim helper | 5,895 | 117.549 s | 19.940 ms | 19.549 ms | +2.0% |"
+optimistic-extent-migration-20261022,README.md,33,正确性验证,| 检查 | 结果 |
+optimistic-extent-migration-20261022,README.md,35,正确性验证,| `cargo fmt --all -- --check` | 通过 |
+optimistic-extent-migration-20261022,README.md,36,正确性验证,| `git diff --check` | 通过 |
+optimistic-extent-migration-20261022,README.md,37,正确性验证,| Docker 内 `make kernel` | 通过 |
+optimistic-extent-migration-20261022,README.md,38,正确性验证,| `cargo osdk test rnvpce_` | 通过 |
+optimistic-extent-migration-20261022,README.md,39,正确性验证,| 单独 `ext4_research_routes` | 通过 |
+optimistic-extent-migration-20261022,README.md,40,正确性验证,| 不带 filter 的 kernel `cargo osdk test` | 退出码 0 |
+optimistic-extent-migration-20261022,README.md,55,真实 NVMe 性能,| workload | fio MiB/s | 含最终 drain MiB/s | lease 版 fio MiB/s | fio 变化 | lease 版 drain MiB/s | drain 变化 |
+optimistic-extent-migration-20261022,README.md,57,真实 NVMe 性能,"| 4 KiB randwrite, 1 job | 10.26 | 10.16 | 9.19 | +11.6% | 9.13 | +11.3% |"
+optimistic-extent-migration-20261022,README.md,58,真实 NVMe 性能,"| 4 KiB randwrite, 16 jobs | 37.38 | 36.04 | 33.28 | +12.3% | 32.45 | +11.1% |"
+optimistic-extent-migration-20261022,README.md,59,真实 NVMe 性能,"| 128 KiB write, 1 job | 44.32 | 40.35 | 31.53 | +40.6% | 28.88 | +39.7% |"
+optimistic-extent-migration-20261022,README.md,60,真实 NVMe 性能,"| 128 KiB write, 16 jobs | 165.48 | 116.10 | 183.33 | -9.7% | 122.86 | -5.5% |"
+orderless-migration-20261019,README.md,29,独立诊断：当前 rTIO 调用次数,| 负载 | 线程 | 批次 | 平均页/批 | 分配调用/页 | 目标发布调用/页 | 叶发布调用 | 额度提交调用/页 | 回收调用/页 |
+orderless-migration-20261019,README.md,31,独立诊断：当前 rTIO 调用次数,"| 4KiB随机写 | 1 | 4,096 | 128.0 | 0 / 0 | 4,098 / 0 | 455,895 | 4,096 / 0 | 4,096 / 524,288 |"
+orderless-migration-20261019,README.md,32,独立诊断：当前 rTIO 调用次数,"| 4KiB随机写 | 16 | 5,189 | 101.0 | 0 / 0 | 5,191 / 0 | 473,249 | 66,227 / 0 | 66,227 / 524,288 |"
+orderless-migration-20261019,README.md,33,独立诊断：当前 rTIO 调用次数,"| 128KiB顺序写 | 1 | 4,096 | 128.0 | 4,096 / 524,288 | 4,098 / 524,288 | 12,622 | 4,096 / 524,288 | 4,096 / 524,288 |"
+orderless-migration-20261019,README.md,34,独立诊断：当前 rTIO 调用次数,"| 128KiB顺序写 | 16 | 4,096 | 128.0 | 16,436 / 524,288 | 4,098 / 524,288 | 24,739 | 16,436 / 524,288 | 16,436 / 524,288 |"
+orderless-migration-20261019,README.md,40,独立诊断：当前 rTIO 调用次数,| 负载 | 线程 | data persist | control persist | fence |
+orderless-migration-20261019,README.md,42,独立诊断：当前 rTIO 调用次数,"| 4KiB随机写 | 1 | 4,655,244 / 8.879 | 4,725,239 / 9.013 | 7,285,009 / 13.895 |"
+orderless-migration-20261019,README.md,43,独立诊断：当前 rTIO 调用次数,"| 4KiB随机写 | 16 | 4,672,913 / 8.913 | 4,727,080 / 9.016 | 7,365,936 / 14.049 |"
+orderless-migration-20261019,README.md,44,独立诊断：当前 rTIO 调用次数,"| 128KiB顺序写 | 1 | 2,764,830 / 5.273 | 6,911,811 / 13.183 | 5,467,882 / 10.429 |"
+orderless-migration-20261019,README.md,45,独立诊断：当前 rTIO 调用次数,"| 128KiB顺序写 | 16 | 2,788,898 / 5.319 | 6,911,168 / 13.182 | 5,528,538 / 10.545 |"
+orderless-migration-20261019,README.md,51,独立诊断：当前 rTIO 阶段时间,| 负载 | 线程 | 目标分配 | 分配持久化屏障 | 目标描述符发布 | 数据完成屏障 | 叶发布 | 额度提交 | NV回收 |
+orderless-migration-20261019,README.md,53,独立诊断：当前 rTIO 阶段时间,| 4KiB随机写 | 1 | 0 | 0 | 0.001 (-68.3%) | 0.561 (-87.4%) | 2.045 (-16.9%) | 0.0004 (-65.9%) | 0.218 (-27.5%) |
+orderless-migration-20261019,README.md,54,独立诊断：当前 rTIO 阶段时间,| 4KiB随机写 | 16 | 0 | 0 | 0.075 (-26.0%) | 0.964 (-76.6%) | 4.552 (+12.5%) | 0.012 (-80.5%) | 0.338 (-55.0%) |
+orderless-migration-20261019,README.md,55,独立诊断：当前 rTIO 阶段时间,| 128KiB顺序写 | 1 | 0.021 (-12.2%) | 0 (-100%) | 1.220 (+128.8%) | 0.713 (-92.7%) | 0.174 (-8.2%) | 0.779 (+43.9%) | 0.566 (+47.8%) |
+orderless-migration-20261019,README.md,56,独立诊断：当前 rTIO 阶段时间,| 128KiB顺序写 | 16 | 0.019 (-74.4%) | 0 (-100%) | 1.532 (-11.7%) | 0.541 (-91.9%) | 0.333 (-39.2%) | 1.054 (-36.3%) | 0.774 (-27.2%) |
+orderless-migration-20261019,README.md,66,性能结果,| 负载 | 线程 | 010 fio MiB/s | 012 fio MiB/s | 变化 | 010 含drain | 012 含drain | 变化 |
+orderless-migration-20261019,README.md,68,性能结果,| 4KiB随机写 | 1 | 123.63 | 129.01 | +4.4% | 119.14 | 122.41 | +2.7% |
+orderless-migration-20261019,README.md,69,性能结果,| 4KiB随机写 | 16 | 103.07 | 91.29 | -11.4% | 99.08 | 88.01 | -11.2% |
+orderless-migration-20261019,README.md,70,性能结果,| 128KiB顺序写 | 1 | 165.55 | 164.06 | -0.9% | 123.37 | 122.49 | -0.7% |
+orderless-migration-20261019,README.md,71,性能结果,| 128KiB顺序写 | 16 | 118.33 | 140.66 | +18.9% | 94.95 | 106.39 | +12.1% |
+page-descriptor-redirection-20261027,README.md,40,初始吞吐矩阵,| 工作负载 | 线程 | fio MiB/s | 含 drain MiB/s | 结果 |
+page-descriptor-redirection-20261027,README.md,42,初始吞吐矩阵,| 4 KiB randwrite | 1 | 174.46 | 162.03 | clean |
+page-descriptor-redirection-20261027,README.md,43,初始吞吐矩阵,| 4 KiB randwrite | 16 | 219.30 | 201.77 | clean |
+page-descriptor-redirection-20261027,README.md,44,初始吞吐矩阵,| 128 KiB write | 1 | 25.90 | 24.54 | clean |
+page-descriptor-redirection-20261027,README.md,45,初始吞吐矩阵,| 128 KiB write | 16 | 35.99 | 33.14 | clean |
+page-descriptor-redirection-20261027,README.md,53,最终审查修复后测点,| 工作负载 | 线程 | fio MiB/s | 含 drain MiB/s | 结果 |
+page-descriptor-redirection-20261027,README.md,55,最终审查修复后测点,| 128 KiB write | 1 | 251.84 | 158.76 | fio error=0；sync/卸载成功；e2fsck clean |
+page-descriptor-redirection-20261027,README.md,72,Native 粒度,| 指标 | 1 线程 | 16 线程 |
+page-descriptor-redirection-20261027,README.md,74,Native 粒度,"| redirect 发布页/批 | 524,288 / 16,384 | 524,288 / 16,384 |"
+page-descriptor-redirection-20261027,README.md,75,Native 粒度,"| candidate 范围/页 | 16,387 / 524,384 | 78,191 / 663,904 |"
+page-descriptor-redirection-20261027,README.md,76,Native 粒度,"| completion 比较 | 524,384 | 663,904 |"
+page-descriptor-redirection-20261027,README.md,77,Native 粒度,"| descriptor clear 批 | 14,911 | 15,000 |"
+page-descriptor-redirection-20261027,README.md,78,Native 粒度,"| 回收页/物理连续段 | 524,288 / 16,665 | 524,288 / 60,211 |"
+page-descriptor-redirection-20261027,README.md,79,Native 粒度,"| SSD baseline 结构发布 | 14,485 | 14,847 |"
+page-descriptor-redirection-20261027,README.md,89,阶段延迟,| 阶段 | 1线程 调用/累计/平均 | 16线程 调用/累计/平均 |
+page-descriptor-redirection-20261027,README.md,91,阶段延迟,"| 前台 write | 16,384 / 80.44 s / 4.91 ms | 16,384 / 918.29 s / 56.05 ms |"
+page-descriptor-redirection-20261027,README.md,92,阶段延迟,"| 前台持久化 | 16,384 / 20.42 s / 1.25 ms | 16,384 / 21.63 s / 1.32 ms |"
+page-descriptor-redirection-20261027,README.md,93,阶段延迟,"| 容量等待 | 12,146 / 2.26 s / 186 us | 184,238 / 383.81 s / 2.08 ms |"
+page-descriptor-redirection-20261027,README.md,94,阶段延迟,"| redirect descriptor 发布 | 16,384 / 0.69 s / 42.4 us | 16,384 / 1.33 s / 81.1 us |"
+page-descriptor-redirection-20261027,README.md,95,阶段延迟,"| range claim | 16,387 / 1.43 s / 87.0 us | 78,191 / 3.57 s / 45.6 us |"
+page-descriptor-redirection-20261027,README.md,96,阶段延迟,"| flush round | 14,488 / 22.50 s / 1.55 ms | 16,740 / 28.19 s / 1.68 ms |"
+page-descriptor-redirection-20261027,README.md,97,阶段延迟,"| metadata BIO 提交 | 14,488 / 18.53 s / 1.28 ms | 16,740 / 20.79 s / 1.24 ms |"
+page-descriptor-redirection-20261027,README.md,98,阶段延迟,"| completion 总计 | 14,488 / 78.78 s / 5.44 ms | 16,740 / 59.77 s / 3.57 ms |"
+page-descriptor-redirection-20261027,README.md,99,阶段延迟,"| completion descriptor 比较 | 14,488 / 2.15 s / 149 us | 19,209 / 1.11 s / 58.0 us |"
+page-descriptor-redirection-20261027,README.md,100,阶段延迟,"| descriptor clear | 14,911 / 0.44 s / 29.4 us | 15,000 / 0.73 s / 48.4 us |"
+page-descriptor-redirection-20261027,README.md,101,阶段延迟,"| SSD baseline 结构发布 | 14,485 / 73.35 s / 5.06 ms | 14,847 / 31.77 s / 2.14 ms |"
+pipeline-latency-20261019,README.md,29,总体结果,| workload | EXT4 fio MiB/s | rNVPCe fio MiB/s | rNVPCe/EXT4 | EXT4 drain MiB/s | rNVPCe drain MiB/s |
+pipeline-latency-20261019,README.md,31,总体结果,"| 4K randwrite, 1 thread | 428.0 | 137.5 | 32.1% | 390.8 | 131.6 |"
+pipeline-latency-20261019,README.md,32,总体结果,"| 4K randwrite, 16 threads | 372.2 | 136.1 | 36.6% | 340.2 | 129.4 |"
+pipeline-latency-20261019,README.md,33,总体结果,"| 128K write, 1 thread | 1654.3 | 166.5 | 10.1% | 1144.1 | 120.5 |"
+pipeline-latency-20261019,README.md,34,总体结果,"| 128K write, 16 threads | 2043.9 | 206.8 | 10.1% | 1356.3 | 137.0 |"
+pipeline-latency-20261019,README.md,44,三阶段对比,| workload | EXT4 前台总计 us/call | rNVPCe 前台总计 us/call | EXT4 flush us/page | rTIO flush us/page | EXT4 I/O completion us/page | rTIO completion us/page | rTIO queue us/page |
+pipeline-latency-20261019,README.md,46,三阶段对比,"| 4K randwrite, 1 thread | 8.29 | 27.35 | 6.87 | 7.87 | 3.40 | 7.00 | 4.58 |"
+pipeline-latency-20261019,README.md,47,三阶段对比,"| 4K randwrite, 16 threads | 164.93 | 454.97 | 10.88 | 9.12 | 4.05 | 18.93 | 88.64 |"
+pipeline-latency-20261019,README.md,48,三阶段对比,"| 128K write, 1 thread | 73.24 | 748.22 | 2.39 | 8.06 | 0.13 | 5.43 | 0.13 |"
+pipeline-latency-20261019,README.md,49,三阶段对比,"| 128K write, 16 threads | 886.41 | 9558.57 | 1.94 | 18.51 | 0.31 | 11.70 | 0.02 |"
+pipeline-latency-20261019,README.md,53,前台 write,| workload | EXT4 PageCache body us/call | rNVPCe persist body us/call | EXT4 capacity wait total s | rNVPCe capacity wait total s |
+pipeline-latency-20261019,README.md,55,前台 write,"| 4K randwrite, 1 thread | 8.06 | 18.92 | 0.00 | 0.66 |"
+pipeline-latency-20261019,README.md,56,前台 write,"| 4K randwrite, 16 threads | 17.48 | 236.13 | 43.82 | 56.05 |"
+pipeline-latency-20261019,README.md,57,前台 write,"| 128K write, 1 thread | 58.50 | 573.02 | 0.24 | 0.00 |"
+pipeline-latency-20261019,README.md,58,前台 write,"| 128K write, 16 threads | 98.03 | 6485.03 | 12.62 | 15.11 |"
+pipeline-latency-20261019,README.md,67,rTIO flush 与 completion,| workload | candidate select us/page | target prepare us/page | data submit us/page | metadata submit us/page | async ready us/page | device flush us/page | extent publish us/page | reclaim us/page |
+pipeline-latency-20261019,README.md,69,rTIO flush 与 completion,"| 4K randwrite, 1 thread | 1.52 | 0.27 | 6.05 | 0.02 | 11.64 | 2.32 | 3.90 | 0.58 |"
+pipeline-latency-20261019,README.md,70,rTIO flush 与 completion,"| 4K randwrite, 16 threads | 3.76 | 0.13 | 5.21 | 0.02 | 35.27 | 6.57 | 10.35 | 1.81 |"
+pipeline-latency-20261019,README.md,71,rTIO flush 与 completion,"| 128K write, 1 thread | 1.91 | 1.57 | 1.89 | 2.68 | 2.72 | 0.14 | 4.00 | 1.12 |"
+pipeline-latency-20261019,README.md,72,rTIO flush 与 completion,"| 128K write, 16 threads | 10.17 | 4.59 | 1.37 | 2.38 | 2.40 | 0.15 | 9.85 | 1.61 |"
+repair-vs-page-redirection-4k-20261029,README.md,30,完整结果,| jobs | repair fio MiB/s | repair drain MiB/s | repair mean us | repair P99 us | 当前结果 | 当前 fio MiB/s | 当前写入 MiB | 当前 mean us | 当前 P99 us |
+repair-vs-page-redirection-4k-20261029,README.md,32,完整结果,| 1 | 133.50 | 97.06 | 28.94 | 79.36 | complete | 22.62 | 2048.00 | 172.34 | 183.30 |
+repair-vs-page-redirection-4k-20261029,README.md,33,完整结果,| 2 | 118.90 | 84.11 | 65.08 | 138.24 | ENOSPC | 23.80 | 1654.57 | 261.53 | 460.80 |
+repair-vs-page-redirection-4k-20261029,README.md,34,完整结果,| 4 | 137.96 | 93.26 | 112.01 | 211.97 | ENOSPC | 49.87 | 1781.77 | 247.51 | 1138.69 |
+repair-vs-page-redirection-4k-20261029,README.md,35,完整结果,| 8 | 158.11 | 106.06 | 195.57 | 423.94 | ENOSPC | 56.87 | 1741.79 | 434.85 | 880.64 |
+repair-vs-page-redirection-4k-20261029,README.md,36,完整结果,| 16 | 133.75 | 91.92 | 462.81 | 962.56 | ENOSPC | 81.26 | 1747.09 | 644.94 | 1875.97 |
+rnvpce-128k-breakdown-20261029,README.md,38,端到端结果,| jobs | fio 时间 | 诊断 fio 带宽 | sync 后总时间 | 诊断 drain 带宽 | fio 后排空 |
+rnvpce-128k-breakdown-20261029,README.md,40,端到端结果,| 1 | 20.77 s | 98.60 MiB/s | 26.42 s | 77.52 MiB/s | 5.65 s |
+rnvpce-128k-breakdown-20261029,README.md,41,端到端结果,| 16 | 18.66 s | 109.75 MiB/s | 22.56 s | 90.78 MiB/s | 3.90 s |
+rnvpce-128k-breakdown-20261029,README.md,52,前台分解,| 阶段 | j1 us/write | j16 us/write | j16/j1 |
+rnvpce-128k-breakdown-20261029,README.md,54,前台分解,"| foreground total | 1,236.95 | 16,794.78 | 13.58x |"
+rnvpce-128k-breakdown-20261029,README.md,55,前台分解,"| capacity wait | 68.09 | 11,395.34 | 167.36x |"
+rnvpce-128k-breakdown-20261029,README.md,56,前台分解,| SSD allocation（含失败尝试） | 193.65 | 690.13 | 3.56x |
+rnvpce-128k-breakdown-20261029,README.md,57,前台分解,| group select/reserve | 145.20 | 258.62 | 1.78x |
+rnvpce-128k-breakdown-20261029,README.md,58,前台分解,| block bitmap allocation | 0.80 | 1.49 | 1.87x |
+rnvpce-128k-breakdown-20261029,README.md,59,前台分解,| NVM allocation metadata publish | 46.57 | 427.19 | 9.17x |
+rnvpce-128k-breakdown-20261029,README.md,60,前台分解,"| persistent transaction | 216.78 | 1,451.17 | 6.69x |"
+rnvpce-128k-breakdown-20261029,README.md,61,前台分解,"| data init/register/copy body | 159.38 | 1,212.18 | 7.61x |"
+rnvpce-128k-breakdown-20261029,README.md,62,前台分解,| extent tree update | 1.95 | 6.62 | 3.39x |
+rnvpce-128k-breakdown-20261029,README.md,63,前台分解,| inode publish（含 ownership record 回收） | 3.85 | 131.41 | 34.13x |
+rnvpce-128k-breakdown-20261029,README.md,71,rTIO 与回收分解,| 阶段 | j1 | j16 | 说明 |
+rnvpce-128k-breakdown-20261029,README.md,73,rTIO 与回收分解,"| 成功 flush rounds | 513 | 513 | 平均约 1,022 页/round，批次是满的 |"
+rnvpce-128k-breakdown-20261029,README.md,74,rTIO 与回收分解,| flush total | 7.13 us/page | 3.29 us/page | 只统计成功 round |
+rnvpce-128k-breakdown-20261029,README.md,75,rTIO 与回收分解,| target prepare | 0.29 us/page | 0.95 us/page | 不是主项 |
+rnvpce-128k-breakdown-20261029,README.md,76,rTIO 与回收分解,| data BIO submit | 0.78 us/page | 0.93 us/page | 不存在毫秒级提交开销 |
+rnvpce-128k-breakdown-20261029,README.md,77,rTIO 与回收分解,| async I/O ready wait | 1.46 us/page | 1.10 us/page | 设备侧不是上限 |
+rnvpce-128k-breakdown-20261029,README.md,78,rTIO 与回收分解,| completion worker | 0.27 us/page | 0.33 us/page | 只生成回收工作项，足够快 |
+rnvpce-128k-breakdown-20261029,README.md,79,rTIO 与回收分解,| device flush | 0.17 us/page | 0.14 us/page | 513 个批量 flush |
+rnvpce-128k-breakdown-20261029,README.md,80,rTIO 与回收分解,| completion compare | 18.88 us/page | 291.35 us/page | 当前主瓶颈 |
+rnvpce-128k-breakdown-20261029,README.md,81,rTIO 与回收分解,| descriptor clear | 0.83 us/page | 5.13 us/page | 次要共享状态竞争 |
+rnvpce-128k-breakdown-20261029,README.md,82,rTIO 与回收分解,| reclaim helper total | 20.80 us/page | 307.73 us/page | 几乎全部由 compare 解释 |
+rnvpce-128k-breakdown-20261029,README.md,110,2. 候选页被反复 claim/requeue,| 指标 | j1 | j16 |
+rnvpce-128k-breakdown-20261029,README.md,112,2. 候选页被反复 claim/requeue,"| candidate attempts | 2,059 | 3,003 |"
+rnvpce-128k-breakdown-20261029,README.md,113,2. 候选页被反复 claim/requeue,| 成功 flush rounds | 513 | 513 |
+rnvpce-128k-breakdown-20261029,README.md,114,2. 候选页被反复 claim/requeue,| candidate pages / actual pages | 4.02x | 5.86x |
+rnvpce-128k-breakdown-20261029,README.md,115,2. 候选页被反复 claim/requeue,| candidate 累计时间 / actual page | 19.35 us | 16.24 us |
+rnvpce-128k-breakdown-20261029,README.md,116,2. 候选页被反复 claim/requeue,"| 前台 group-reserve attempts | 20,378 | 30,012 |"
+rnvpce-128k-breakdown-20261029,README.md,117,2. 候选页被反复 claim/requeue,"| 实际 writes | 16,384 | 16,384 |"
+rnvpce-128k-breakdown-20261029,README.md,118,2. 候选页被反复 claim/requeue,| group-reserve 额外尝试率 | 24.4% | 83.2% |
+rnvpce-128k-pipeline-20261029,README.md,29,顶层阶段,| 阶段 | 调用次数 | 累计时间 | 平均每次 | P50 上界 | P99 上界 |
+rnvpce-128k-pipeline-20261029,README.md,31,顶层阶段,"| 前台 write 总计 | 16,384 | 15.968 s | 974.6 us | 1.049 ms | 4.194 ms |"
+rnvpce-128k-pipeline-20261029,README.md,32,顶层阶段,"| 前台持久化事务 | 16,384 | 3.589 s | 219.0 us | 262 us | 2.097 ms |"
+rnvpce-128k-pipeline-20261029,README.md,33,顶层阶段,| 容量等待 | 57 | 0.270 s | 4.740 ms | 4.194 ms | 67.109 ms |
+rnvpce-128k-pipeline-20261029,README.md,34,顶层阶段,"| flush round | 3,884 | 4.021 s | 1.035 ms | 524 us | 8.389 ms |"
+rnvpce-128k-pipeline-20261029,README.md,35,顶层阶段,"| 异步数据就绪等待 | 3,884 | 1.112 s | 286.4 us | 262 us | 2.097 ms |"
+rnvpce-128k-pipeline-20261029,README.md,36,顶层阶段,"| completion queue 等待 | 3,884 | 0.087 s | 22.3 us | 32.8 us | 65.5 us |"
+rnvpce-128k-pipeline-20261029,README.md,37,顶层阶段,"| completion 总计 | 3,884 | 0.627 s | 161.3 us | 262 us | 524 us |"
+rnvpce-128k-pipeline-20261029,README.md,38,顶层阶段,"| 设备 flush | 3,884 | 0.538 s | 138.5 us | 262 us | 262 us |"
+rnvpce-128k-pipeline-20261029,README.md,39,顶层阶段,| SSD baseline extent 发布 | 509 | 15.447 s | 30.347 ms | 16.777 ms | 268.435 ms |
+rnvpce-128k-pipeline-20261029,README.md,46,前台 write 分解,| 阶段 | 调用次数 | 累计时间 | 平均延迟 |
+rnvpce-128k-pipeline-20261029,README.md,48,前台 write 分解,"| write transaction body | 16,384 | 2.846 s | 173.7 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,49,前台 write 分解,"| NVPage 初始化与数据登记 | 16,384 | 1.681 s | 102.6 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,50,前台 write 分解,"| redirect 批量登记 | 16,384 | 0.929 s | 56.7 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,51,前台 write 分解,"| NVPage 清零 | 524,288 | 0.390 s | 0.744 us/page |"
+rnvpce-128k-pipeline-20261029,README.md,52,前台 write 分解,"| 用户数据复制 | 524,288 | 0.136 s | 0.259 us/page |"
+rnvpce-128k-pipeline-20261029,README.md,53,前台 write 分解,"| SSD 容量预留 | 16,384 | 0.076 s | 4.63 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,54,前台 write 分解,"| inode 发布 | 16,384 | 0.045 s | 2.77 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,55,前台 write 分解,"| extent 更新 | 16,384 | 0.017 s | 1.02 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,56,前台 write 分解,"| inode 读取 | 16,384 | 0.023 s | 1.41 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,57,前台 write 分解,"| extent lookup | 16,384 | 0.0037 s | 0.223 us/request |"
+rnvpce-128k-pipeline-20261029,README.md,69,flush 与发布分解,| 阶段 | 调用次数 | 累计时间 | 平均延迟 | 平均处理页数 |
+rnvpce-128k-pipeline-20261029,README.md,71,flush 与发布分解,"| 候选选择 | 28,586 | 1.645 s | 57.5 us/attempt | 18.3 页/attempt |"
+rnvpce-128k-pipeline-20261029,README.md,72,flush 与发布分解,"| SSD target 准备 | 3,884 | 1.548 s | 398.6 us/round | 135.0 页/round |"
+rnvpce-128k-pipeline-20261029,README.md,73,flush 与发布分解,"| data BIO 提交 | 3,884 | 0.634 s | 163.3 us/round | 135.0 页/round |"
+rnvpce-128k-pipeline-20261029,README.md,74,flush 与发布分解,"| completion 比较 | 9,851 | 4.250 s | 431.4 us/range | 53.2 页/range |"
+rnvpce-128k-pipeline-20261029,README.md,75,flush 与发布分解,"| descriptor 清理 | 9,851 | 0.577 s | 58.6 us/range | 53.2 页/range |"
+rnvpce-128k-pipeline-20261029,README.md,76,flush 与发布分解,"| baseline 结构更新 | 509 | 9.963 s | 19.574 ms/session | 1,030 页/session |"
+rnvpce-128k-pipeline-20261029,README.md,77,flush 与发布分解,"| 完整 extent 发布 | 509 | 15.447 s | 30.347 ms/session | 1,030 页/session |"
+rnvpce-128k-pipeline-20261029,README.md,84,与修复前诊断对比,| 指标 | 连续分配修复后、查树修复前 | 当前 | 变化 |
+rnvpce-128k-pipeline-20261029,README.md,86,与修复前诊断对比,| 前台 write 累计 | 32.538 s | 15.968 s | -50.9% |
+rnvpce-128k-pipeline-20261029,README.md,87,与修复前诊断对比,| 前台持久化事务 | 12.725 s | 3.589 s | -71.8% |
+rnvpce-128k-pipeline-20261029,README.md,88,与修复前诊断对比,| 前台 extent lookup | 8.293 s | 0.0037 s | -99.96% |
+rnvpce-128k-pipeline-20261029,README.md,89,与修复前诊断对比,| 容量等待 | 0.615 s | 0.270 s | -56.1% |
+rnvpce-128k-pipeline-20261029,README.md,90,与修复前诊断对比,| flush round | 4.516 s | 4.021 s | -11.0% |
+rnvpce-128k-pipeline-20261029,README.md,91,与修复前诊断对比,| baseline 结构更新 | 6.562 s | 9.963 s | +51.8% |
+rnvpce-128k-pipeline-20261029,README.md,92,与修复前诊断对比,| publication guard 等待 | 6.530 s | 9.879 s | +51.3% |
+rnvpce-128k-pipeline-20261029,README.md,93,与修复前诊断对比,| 完整 extent 发布 | 13.991 s | 15.447 s | +10.4% |
+rnvpce-128k-pipeline-20261029,README.md,118,flush 频率与并发窗口实验,| 实验 | fio 带宽 | 相对对照 | 排空带宽 | 相对对照 | 结论 |
+rnvpce-128k-pipeline-20261029,README.md,120,flush 频率与并发窗口实验,"| completion 就绪批次共用一次设备 flush | 136.752 MiB/s | +0.7% | 96.286 MiB/s | -2.5% | 3,165 批只有 10 次屏障可合并，无实际收益，已回退 |"
+rnvpce-128k-pipeline-20261029,README.md,121,flush 频率与并发窗口实验,| 迁移高水位从 64 MiB 提前到 48 MiB | 124.817 MiB/s | -8.1% | 92.838 MiB/s | -6.0% | 增加前后台 publication 重叠与争用，已回退 |
+rnvpce-128k-pipeline-20261029,README.md,122,flush 频率与并发窗口实验,| 同批逻辑/物理连续 baseline 预合并 | 129.604 MiB/s | -4.6% | 93.388 MiB/s | -5.5% | 字段更新次数减少，但 publication 临界区未解除，已回退 |
+rnvpce-4k-thread-sweep-20261105,README.md,34,测试结果,| job | fio MiB/s | 含 sync MiB/s | IOPS | 平均延迟 us | p99 us | 相对 1-job 吞吐 |
+rnvpce-4k-thread-sweep-20261105,README.md,36,测试结果,"| 1 | 200.04 | 190.16 | 51,210 | 19.18 | 26.50 | 1.000 |"
+rnvpce-4k-thread-sweep-20261105,README.md,37,测试结果,"| 2 | 107.86 | 105.73 | 27,612 | 71.59 | 87.55 | 0.539 |"
+rnvpce-4k-thread-sweep-20261105,README.md,38,测试结果,"| 4 | 180.15 | 173.41 | 46,120 | 85.23 | 160.77 | 0.901 |"
+rnvpce-4k-thread-sweep-20261105,README.md,39,测试结果,"| 8 | 187.39 | 178.86 | 47,972 | 163.31 | 536.58 | 0.937 |"
+rnvpce-4k-thread-sweep-20261105,README.md,40,测试结果,"| 16 | 183.35 | 176.25 | 46,937 | 326.43 | 11,993.09 | 0.917 |"
+rnvpce-4k-thread-sweep-20261105,README.md,50,与旧结果对比,| job | 旧 MiB/s | 当前 MiB/s | 带宽变化 | 旧平均延迟 us | 当前平均延迟 us |
+rnvpce-4k-thread-sweep-20261105,README.md,52,与旧结果对比,| 1 | 205.95 | 200.04 | -2.9% | 18.63 | 19.18 |
+rnvpce-4k-thread-sweep-20261105,README.md,53,与旧结果对比,| 2 | 57.49 | 107.86 | +87.6% | 133.34 | 71.59 |
+rnvpce-4k-thread-sweep-20261105,README.md,54,与旧结果对比,| 4 | 116.05 | 180.15 | +55.2% | 132.72 | 85.23 |
+rnvpce-4k-thread-sweep-20261105,README.md,55,与旧结果对比,| 8 | 202.89 | 187.39 | -7.6% | 147.17 | 163.31 |
+rnvpce-4k-thread-sweep-20261105,README.md,56,与旧结果对比,| 16 | 260.83 | 183.35 | -29.7% | 176.90 | 326.43 |
+rnvpce-4k-thread-sweep-20261105,README.md,64,队列分布与正确性,| job | hctx 0 占比 | 活跃 hctx 数 | runner 状态 | fio/sync/umount | e2fsck |
+rnvpce-4k-thread-sweep-20261105,README.md,66,队列分布与正确性,| 1 | 95.61% | 6 | 3 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-20261105,README.md,67,队列分布与正确性,| 2 | 97.34% | 6 | 3 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-20261105,README.md,68,队列分布与正确性,| 4 | 96.21% | 6 | 3 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-20261105,README.md,69,队列分布与正确性,| 8 | 96.30% | 6 | 3 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-20261105,README.md,70,队列分布与正确性,| 16 | 96.29% | 6 | 3 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,46,测试结果,| job | fio MiB/s | 含 sync MiB/s | IOPS | 平均延迟 us | p99 us | 最大 hctx 占比 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,48,测试结果,"| 1 | 176.75 | 170.10 | 45,248 | 21.74 | 42.75 | 47.81% |"
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,49,测试结果,"| 2 | 99.53 | 97.90 | 25,479 | 76.43 | 113.15 | 26.22% |"
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,50,测试结果,"| 4 | 187.08 | 179.02 | 47,893 | 80.95 | 126.46 | 25.10% |"
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,51,测试结果,"| 8 | 295.10 | 276.01 | 75,546 | 100.23 | 220.16 | 42.74% |"
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,52,测试结果,"| 16 | 348.89 | 328.73 | 89,317 | 132.53 | 618.50 | 30.86% |"
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,58,与单 worker 基线对比,| job | 单 worker MiB/s | 四 worker MiB/s | fio 变化 | 单 worker 含 sync | 四 worker 含 sync | 含 sync 变化 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,60,与单 worker 基线对比,| 1 | 200.04 | 176.75 | -11.6% | 190.16 | 170.10 | -10.5% |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,61,与单 worker 基线对比,| 2 | 107.86 | 99.53 | -7.7% | 105.73 | 97.90 | -7.4% |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,62,与单 worker 基线对比,| 4 | 180.15 | 187.08 | +3.8% | 173.41 | 179.02 | +3.2% |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,63,与单 worker 基线对比,| 8 | 187.39 | 295.10 | +57.5% | 178.86 | 276.01 | +54.3% |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,64,与单 worker 基线对比,| 16 | 183.35 | 348.89 | +90.3% | 176.25 | 328.73 | +86.5% |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,68,队列分布与正确性,| job | 活跃 hctx 数 | 最大 hctx 占比 | 分布验收 | runner | fio/sync/umount | e2fsck |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,70,队列分布与正确性,| 1 | 6 | 47.81% | 通过 | 0 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,71,队列分布与正确性,| 2 | 6 | 26.22% | 通过 | 0 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,72,队列分布与正确性,| 4 | 6 | 25.10% | 通过 | 0 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,73,队列分布与正确性,| 8 | 6 | 42.74% | 通过 | 0 | 0 / 0 / 0 | 0 |
+rnvpce-4k-thread-sweep-4workers-20261105,README.md,74,队列分布与正确性,| 16 | 6 | 30.86% | 通过 | 0 | 0 / 0 / 0 | 0 |
+rnvpce-authority-hotpath-20261111,README.md,11,结论,| fio 线程 | 优化前 MiB/s | 优化后 MiB/s | 带宽变化 | 优化前平均延迟 | 优化后平均延迟 | 延迟变化 |
+rnvpce-authority-hotpath-20261111,README.md,13,结论,| 4 | 512.31 | 911.30 | +77.9% | 30.13 us | 16.66 us | -44.7% |
+rnvpce-authority-hotpath-20261111,README.md,14,结论,| 16 | 607.90 | 735.41 | +21.0% | 100.53 us | 83.60 us | -16.8% |
+rnvpce-authority-hotpath-20261111,README.md,15,结论,| 32 | 384.47 | 413.12 | +7.5% | 308.41 us | 286.38 us | -7.1% |
+rnvpce-authority-hotpath-20261111,README.md,39,无插桩性能,| 线程 | 第 1 轮 | 第 2 轮 | 第 3 轮 | 均值 | 最小值 | 最大值 |
+rnvpce-authority-hotpath-20261111,README.md,41,无插桩性能,| 4 | 932.18 | 893.93 | 907.80 | 911.30 | 893.93 | 932.18 |
+rnvpce-authority-hotpath-20261111,README.md,42,无插桩性能,| 16 | 745.27 | 686.10 | 774.88 | 735.41 | 686.10 | 774.88 |
+rnvpce-authority-hotpath-20261111,README.md,43,无插桩性能,| 32 | 399.69 | 432.52 | 407.16 | 413.12 | 399.69 | 432.52 |
+rnvpce-authority-hotpath-20261111,README.md,55,阶段诊断,| 阶段，us/4 KiB | 4 线程 | 16 线程 | 32 线程 |
+rnvpce-authority-hotpath-20261111,README.md,57,阶段诊断,| foreground total | 26.40 | 72.34 | 241.65 |
+rnvpce-authority-hotpath-20261111,README.md,58,阶段诊断,| pre guard | 0.58 | 1.71 | 2.60 |
+rnvpce-authority-hotpath-20261111,README.md,59,阶段诊断,| publication acquire | 0.58 | 1.68 | 1.07 |
+rnvpce-authority-hotpath-20261111,README.md,60,阶段诊断,| guarded authority | 0.88 | 2.10 | 1.36 |
+rnvpce-authority-hotpath-20261111,README.md,61,阶段诊断,| plan inode | 0.00 | 0.00 | 0.00 |
+rnvpce-authority-hotpath-20261111,README.md,62,阶段诊断,| plan total | 4.44 | 13.46 | 12.01 |
+rnvpce-authority-hotpath-20261111,README.md,63,阶段诊断,| span prepare | 3.80 | 10.93 | 9.17 |
+rnvpce-authority-hotpath-20261111,README.md,64,阶段诊断,| data reserve | 1.32 | 2.64 | 3.66 |
+rnvpce-authority-hotpath-20261111,README.md,65,阶段诊断,| post commit | 3.71 | 11.22 | 97.33 |
+rnvpce-authority-hotpath-20261111,README.md,66,阶段诊断,| persist | 8.66 | 19.43 | 110.25 |
+rnvpce-authority-hotpath-20261111,README.md,106,A：取消 fast 模拟器全局持久化计数,| 阶段，us/4 KiB | 原始 4 线程 | A 4 线程 | 原始 16 线程 | A 16 线程 | 原始 32 线程 | A 32 线程 |
+rnvpce-authority-hotpath-20261111,README.md,108,A：取消 fast 模拟器全局持久化计数,| foreground total | 26.40 | 18.77 | 72.34 | 72.47 | 241.65 | 231.53 |
+rnvpce-authority-hotpath-20261111,README.md,109,A：取消 fast 模拟器全局持久化计数,| post commit | 3.71 | 2.86 | 11.22 | 13.13 | 97.33 | 78.14 |
+rnvpce-authority-hotpath-20261111,README.md,110,A：取消 fast 模拟器全局持久化计数,| persist | 8.66 | 5.79 | 19.43 | 18.11 | 110.25 | 106.00 |
+rnvpce-authority-hotpath-20261111,README.md,120,B：按 inode owner 定向通知并合并重复唤醒,| 阶段，us/4 KiB | 原始 4 线程 | B 4 线程 | 原始 16 线程 | B 16 线程 | 原始 32 线程 | B 32 线程 |
+rnvpce-authority-hotpath-20261111,README.md,122,B：按 inode owner 定向通知并合并重复唤醒,| foreground total | 26.40 | 24.99 | 72.34 | 73.62 | 241.65 | 215.03 |
+rnvpce-authority-hotpath-20261111,README.md,123,B：按 inode owner 定向通知并合并重复唤醒,| post commit | 3.71 | 3.11 | 11.22 | 13.82 | 97.33 | 80.98 |
+rnvpce-authority-hotpath-20261111,README.md,124,B：按 inode owner 定向通知并合并重复唤醒,| persist | 8.66 | 6.50 | 19.43 | 20.65 | 110.25 | 96.07 |
+rnvpce-authority-hotpath-20261111,README.md,129,B：按 inode owner 定向通知并合并重复唤醒,| 线程 | 原实现 MiB/s | B 三轮 MiB/s | B 均值 MiB/s | 原实现平均延迟 | B 平均延迟 |
+rnvpce-authority-hotpath-20261111,README.md,131,B：按 inode owner 定向通知并合并重复唤醒,| 4 | 911.30 | 608.62 / 645.24 / 681.30 | 645.05 | 16.66 us | 22.03 us |
+rnvpce-authority-hotpath-20261111,README.md,132,B：按 inode owner 定向通知并合并重复唤醒,| 16 | 735.41 | 726.24 / 657.89 / 615.94 | 666.69 | 83.60 us | 92.02 us |
+rnvpce-authority-hotpath-20261111,README.md,133,B：按 inode owner 定向通知并合并重复唤醒,| 32 | 413.12 | 394.07 / 381.88 / 430.52 | 402.16 | 286.38 us | 297.25 us |
+rnvpce-authority-hotpath-20261111,README.md,158,调用形态,| 阶段，us/4 KiB | 4 线程 | 16 线程 | 32 线程 |
+rnvpce-authority-hotpath-20261111,README.md,160,调用形态,| commit prepare | 0.27 | 1.52 | 3.03 |
+rnvpce-authority-hotpath-20261111,README.md,161,调用形态,| fast validate | 0.27 | 1.52 | 3.05 |
+rnvpce-authority-hotpath-20261111,README.md,162,调用形态,| mutation begin | 0.27 | 1.52 | 3.03 |
+rnvpce-authority-hotpath-20261111,README.md,163,调用形态,| data stage | 0.98 | 2.70 | 4.16 |
+rnvpce-authority-hotpath-20261111,README.md,164,调用形态,| root handling | 0.99 | 2.30 | 3.95 |
+rnvpce-authority-hotpath-20261111,README.md,165,调用形态,| redirect entry extend | 5.06 | 8.63 | 22.08 |
+rnvpce-authority-hotpath-20261111,README.md,166,调用形态,| publish fallback | 0.59 | 6.25 | 3.20 |
+rnvpce-authority-hotpath-20261111,README.md,167,调用形态,| activate | 0.29 | 1.54 | 3.24 |
+rnvpce-authority-hotpath-20261111,README.md,172,调用形态,| redirect index 完成阶段，us/4 KiB | 4 线程 | 16 线程 | 32 线程 |
+rnvpce-authority-hotpath-20261111,README.md,174,调用形态,| inode map 查找 | 0.63 | 2.03 | 3.56 |
+rnvpce-authority-hotpath-20261111,README.md,175,调用形态,| entry 状态提交 | 0.38 | 1.76 | 3.12 |
+rnvpce-authority-hotpath-20261111,README.md,176,调用形态,| migration worker 集合查找 | 4.75 | 7.33 | 15.81 |
+rnvpce-authority-hotpath-20261111,README.md,177,调用形态,| worker dirty-page 记账 | 0.58 | 1.88 | 3.31 |
+rnvpce-authority-hotpath-20261111,README.md,178,调用形态,| index finish 总计 | 8.55 | 21.85 | 41.68 |
+rnvpce-authority-hotpath-20261111,README.md,189,全局 worker 表锁 A/B,| 插桩指标，us/4 KiB | 原始 4T | 缓存 4T | 原始 16T | 缓存 16T | 原始 32T | 缓存 32T |
+rnvpce-authority-hotpath-20261111,README.md,191,全局 worker 表锁 A/B,| worker lookup | 4.75 | 3.88 | 7.33 | 6.14 | 15.81 | 13.89 |
+rnvpce-authority-hotpath-20261111,README.md,192,全局 worker 表锁 A/B,| redirect extend finish | 10.35 | 10.77 | 28.96 | 26.14 | 54.41 | 51.25 |
+rnvpce-authority-hotpath-20261111,README.md,193,全局 worker 表锁 A/B,| foreground persist | 23.56 | 26.44 | 76.62 | 70.71 | 137.44 | 132.30 |
+rnvpce-authority-hotpath-20261111,README.md,194,全局 worker 表锁 A/B,| foreground total | 42.36 | 47.47 | 134.85 | 124.07 | 243.01 | 233.60 |
+rnvpce-authority-hotpath-20261111,README.md,198,全局 worker 表锁 A/B,| 线程 | 原实现 MiB/s | per-inode 缓存 MiB/s | 变化 |
+rnvpce-authority-hotpath-20261111,README.md,200,全局 worker 表锁 A/B,| 4 | 309.93 | 330.11 | +6.5% |
+rnvpce-authority-hotpath-20261111,README.md,201,全局 worker 表锁 A/B,| 16 | 402.36 | 458.06 | +13.8% |
+rnvpce-authority-hotpath-20261111,README.md,202,全局 worker 表锁 A/B,| 32 | 433.62 | 409.52 | -5.6% |
+rnvpce-authority-hotpath-20261111,README.md,243,无插桩性能,| 线程 | 当前干净基线 | 候选三轮 MiB/s | 候选均值 | 相对变化 |
+rnvpce-authority-hotpath-20261111,README.md,245,无插桩性能,| 4 | 309.93 | 367.16 / 491.36 / 317.27 | 391.93 | +26.5% |
+rnvpce-authority-hotpath-20261111,README.md,246,无插桩性能,| 16 | 402.36 | 438.17 / 454.40 / 445.22 | 445.93 | +10.8% |
+rnvpce-authority-hotpath-20261111,README.md,247,无插桩性能,| 32 | 433.62 | 442.24 / 440.05 / 424.02 | 435.44 | +0.4% |
+rnvpce-authority-hotpath-20261111,README.md,306,EXT4 EST write plan 路由复用（2026-11-12）,| 线程 | EST 三轮 MiB/s | EST 均值 | EST 中位数 | 前一候选均值 | 均值变化 |
+rnvpce-authority-hotpath-20261111,README.md,308,EXT4 EST write plan 路由复用（2026-11-12）,| 4 | 744.73 / 715.08 / 803.45 | 754.42 | 744.73 | 391.93 | +92.5% |
+rnvpce-authority-hotpath-20261111,README.md,309,EXT4 EST write plan 路由复用（2026-11-12）,| 16 | 459.81 / 524.72 / 765.04 | 583.19 | 524.72 | 445.93 | +30.8% |
+rnvpce-authority-hotpath-20261111,README.md,310,EXT4 EST write plan 路由复用（2026-11-12）,| 32 | 404.74 / 407.00 / 378.84 | 396.86 | 404.74 | 435.44 | -8.9% |
+rnvpce-background-only-reclaim-spike-20261116,README.md,32,性能结果,| 线程 | 原策略 MiB/s | 仅后台 MiB/s | 变化 | 仅后台 mean us | 仅后台 p99 us |
+rnvpce-background-only-reclaim-spike-20261116,README.md,34,性能结果,| 4 | 535.99 | 549.21 | +2.5% | 27.89 | 185.34 |
+rnvpce-background-only-reclaim-spike-20261116,README.md,35,性能结果,"| 16 | 634.45 | 186.47 | -70.6% | 327.66 | 3,653.63 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,36,性能结果,"| 20 | 494.07 | 53.65 | -89.1% | 1,386.44 | 21,102.59 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,37,性能结果,"| 24 | 258.82 | 189.08 | -26.9% | 461.09 | 4,046.85 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,38,性能结果,"| 28 | 204.87 | 46.47 | -77.3% | 2,344.79 | 9,502.72 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,39,性能结果,"| 32 | 268.20 | 39.12 | -85.4% | 3,165.32 | 11,075.58 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,46,回收和迁移粒度,| 线程 | 原策略 reclaim调用 | 仅后台 reclaim调用 | 仅后台 reclaim总秒 | 仅后台候选轮次 | 平均迁移页/轮 |
+rnvpce-background-only-reclaim-spike-20261116,README.md,48,回收和迁移粒度,"| 4 | 2,195 | 663 | 2.99 | 527 | 994.85 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,49,回收和迁移粒度,"| 16 | 54,545 | 539 | 10.26 | 135,371 | 3.87 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,50,回收和迁移粒度,"| 20 | 149,430 | 1,092 | 33.60 | 106,726 | 4.89 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,51,回收和迁移粒度,"| 24 | 399,500 | 517 | 10.00 | 94,687 | 5.52 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,52,回收和迁移粒度,"| 28 | 427,674 | 523 | 41.79 | 452,807 | 1.16 |"
+rnvpce-background-only-reclaim-spike-20261116,README.md,53,回收和迁移粒度,"| 32 | 356,988 | 517 | 50.41 | 480,676 | 1.09 |"
+rnvpce-buffer-fix-20261018,README.md,23,最终性能复测,| 工作负载 | 线程 | EXT4 buffered | rNVPCe | rNVPCe / EXT4 |
+rnvpce-buffer-fix-20261018,README.md,25,最终性能复测,| 4KiB随机写 | 1 | 303.7 | 121.6 | 40.0% |
+rnvpce-buffer-fix-20261018,README.md,26,最终性能复测,| 4KiB随机写 | 16 | 354.7 | 126.4 | 35.6% |
+rnvpce-buffer-fix-20261018,README.md,27,最终性能复测,| 128KiB顺序写 | 1 | 1423.2 | 125.2 | 8.8% |
+rnvpce-buffer-fix-20261018,README.md,28,最终性能复测,| 128KiB顺序写 | 16 | 1688.4 | 96.1 | 5.7% |
+rnvpce-buffer-fix-20261018,README.md,32,最终性能复测,| 工作负载 | 线程 | EXT4 | rNVPCe |
+rnvpce-buffer-fix-20261018,README.md,34,最终性能复测,| 4KiB随机写 | 1 | 288.9 | 111.6 |
+rnvpce-buffer-fix-20261018,README.md,35,最终性能复测,| 4KiB随机写 | 16 | 328.7 | 116.1 |
+rnvpce-buffer-fix-20261018,README.md,36,最终性能复测,| 128KiB顺序写 | 1 | 1137.8 | 108.2 |
+rnvpce-buffer-fix-20261018,README.md,37,最终性能复测,| 128KiB顺序写 | 16 | 1219.0 | 82.0 |
+rnvpce-buffer-fix-20261018,performance-report.md,23,主测试：总量2GiB,| 工作负载 | 线程 | EXT4 fio | EXT4 含最终sync | rNVPCe |
+rnvpce-buffer-fix-20261018,performance-report.md,25,主测试：总量2GiB,| 4KiB随机写 | 1 | 215.5 | 207.1 | EAGAIN，完成64.00MiB后终止 |
+rnvpce-buffer-fix-20261018,performance-report.md,26,主测试：总量2GiB,| 4KiB随机写 | 16 | 360.4 | 323.5 | EAGAIN，完成64.25MiB后终止 |
+rnvpce-buffer-fix-20261018,performance-report.md,27,主测试：总量2GiB,| 128KiB顺序写 | 1 | 577.2 | 515.9 | EAGAIN，完成64.00MiB后终止，卸载EINVAL |
+rnvpce-buffer-fix-20261018,performance-report.md,28,主测试：总量2GiB,| 128KiB顺序写 | 16 | 1304.5 | 1050.3 | EAGAIN，完成64.00MiB后终止，卸载EINVAL |
+rnvpce-buffer-fix-20261018,performance-report.md,34,诊断：总量32MiB,| 工作负载 | 线程 | EXT4 fio MiB/s | rNVPCe fio MiB/s | rNVPCe / EXT4 | rNVPCe生命周期状态 |
+rnvpce-buffer-fix-20261018,performance-report.md,36,诊断：总量32MiB,| 4KiB随机写 | 1 | 1280.0 | 164.1 | 12.8% | 写满，卸载正常 |
+rnvpce-buffer-fix-20261018,performance-report.md,37,诊断：总量32MiB,| 4KiB随机写 | 16 | 680.9 | 250.0 | 36.7% | 写满，卸载正常 |
+rnvpce-buffer-fix-20261018,performance-report.md,38,诊断：总量32MiB,| 128KiB顺序写 | 1 | 1000.0 | 271.2 | 27.1% | fio写满，但卸载EINVAL |
+rnvpce-buffer-fix-20261018,performance-report.md,39,诊断：总量32MiB,| 128KiB顺序写 | 16 | 10666.7 | 323.2 | 3.0% | fio写满，但卸载EINVAL |
+rnvpce-candidate-state-trend-20261116,README.md,47,性能与候选批次,| 前台线程 | fio MiB/s | mean us | p99 us | 候选轮次 | 平均 claim 页/轮 | 压力轮次占比 |
+rnvpce-candidate-state-trend-20261116,README.md,49,性能与候选批次,| 4 | 535.99 | 27.95 | 87.55 | 529 | 991.09 | 4.35% |
+rnvpce-candidate-state-trend-20261116,README.md,50,性能与候选批次,| 8 | 530.57 | 57.97 | 259.07 | 613 | 855.28 | 39.97% |
+rnvpce-candidate-state-trend-20261116,README.md,51,性能与候选批次,| 12 | 516.85 | 88.68 | 708.61 | 655 | 797.31 | 59.85% |
+rnvpce-candidate-state-trend-20261116,README.md,52,性能与候选批次,| 16 | 634.45 | 94.65 | 995.33 | 540 | 970.90 | 30.19% |
+rnvpce-candidate-state-trend-20261116,README.md,53,性能与候选批次,"| 20 | 494.07 | 148.02 | 1,269.76 | 1,629 | 320.59 | 91.71% |"
+rnvpce-candidate-state-trend-20261116,README.md,54,性能与候选批次,"| 24 | 258.82 | 351.03 | 1,744.90 | 40,014 | 13.05 | 99.72% |"
+rnvpce-candidate-state-trend-20261116,README.md,55,性能与候选批次,"| 28 | 204.87 | 517.35 | 2,801.66 | 33,603 | 15.57 | 99.78% |"
+rnvpce-candidate-state-trend-20261116,README.md,56,性能与候选批次,"| 32 | 268.20 | 412.15 | 2,703.36 | 39,986 | 13.11 | 99.69% |"
+rnvpce-candidate-state-trend-20261116,README.md,66,每轮 claim 前的状态采样,| 前台线程 | worker queued | worker in-flight | worker completion-pending | mount reclaim-pending |
+rnvpce-candidate-state-trend-20261116,README.md,68,每轮 claim 前的状态采样,"| 4 | 2,623.62 | 463.48 | 760.82 | 1,655.76 |"
+rnvpce-candidate-state-trend-20261116,README.md,69,每轮 claim 前的状态采样,"| 8 | 2,526.69 | 446.75 | 617.38 | 1,592.81 |"
+rnvpce-candidate-state-trend-20261116,README.md,70,每轮 claim 前的状态采样,"| 12 | 2,220.70 | 439.85 | 710.06 | 1,903.74 |"
+rnvpce-candidate-state-trend-20261116,README.md,71,每轮 claim 前的状态采样,"| 16 | 2,185.93 | 581.88 | 1,108.37 | 3,805.67 |"
+rnvpce-candidate-state-trend-20261116,README.md,72,每轮 claim 前的状态采样,"| 20 | 849.66 | 306.65 | 1,575.91 | 5,953.58 |"
+rnvpce-candidate-state-trend-20261116,README.md,73,每轮 claim 前的状态采样,"| 24 | 20.15 | 145.50 | 3,673.31 | 15,637.02 |"
+rnvpce-candidate-state-trend-20261116,README.md,74,每轮 claim 前的状态采样,"| 28 | 26.44 | 1,102.90 | 2,898.59 | 12,161.07 |"
+rnvpce-candidate-state-trend-20261116,README.md,75,每轮 claim 前的状态采样,"| 32 | 17.80 | 146.79 | 3,725.78 | 15,724.99 |"
+rnvpce-candidate-state-trend-20261116,README.md,89,队列有效性与阶段时间,| 线程 | ready 出队 | 空队列 | 失效节点 | entry 冲突 | capacity wait 次数/总秒 | candidate 总秒 | completion 总秒 | reclaim-help 次数/总秒 |
+rnvpce-candidate-state-trend-20261116,README.md,91,队列有效性与阶段时间,"| 4 | 516 | 30 | 0 | 1 | 1,538 / 1.36 | 0.70 | 0.45 | 2,195 / 1.74 |"
+rnvpce-candidate-state-trend-20261116,README.md,92,队列有效性与阶段时间,"| 8 | 1,206 | 228 | 0 | 0 | 24,099 / 11.51 | 0.78 | 0.60 | 18,222 / 2.18 |"
+rnvpce-candidate-state-trend-20261116,README.md,93,队列有效性与阶段时间,"| 12 | 1,370 | 213 | 0 | 1 | 71,208 / 16.82 | 0.94 | 0.76 | 58,444 / 4.01 |"
+rnvpce-candidate-state-trend-20261116,README.md,94,队列有效性与阶段时间,"| 16 | 1,417 | 61 | 0 | 3 | 56,031 / 4.75 | 1.60 | 0.75 | 54,545 / 5.03 |"
+rnvpce-candidate-state-trend-20261116,README.md,95,队列有效性与阶段时间,"| 20 | 6,346 | 1,250 | 0 | 0 | 147,872 / 21.50 | 2.25 | 0.88 | 149,430 / 16.82 |"
+rnvpce-candidate-state-trend-20261116,README.md,96,队列有效性与阶段时间,"| 24 | 150,185 | 39,847 | 0 | 13 | 380,900 / 84.34 | 15.02 | 0.82 | 399,500 / 79.66 |"
+rnvpce-candidate-state-trend-20261116,README.md,97,队列有效性与阶段时间,"| 28 | 122,562 | 33,386 | 0 | 140 | 390,884 / 138.47 | 18.35 | 0.70 | 427,674 / 114.90 |"
+rnvpce-candidate-state-trend-20261116,README.md,98,队列有效性与阶段时间,"| 32 | 169,049 | 39,891 | 0 | 130 | 315,315 / 99.44 | 17.83 | 0.53 | 356,988 / 100.26 |"
+rnvpce-dirty-entry-index-20261115,README.md,35,测试驱动证据,| 测试 | 旧实现 | 新实现 |
+rnvpce-dirty-entry-index-20261115,README.md,37,测试驱动证据,| `rnvpce_worker_claim_visits_only_ready_entries` | 失败：访问 33 个 entry | 通过：访问 1 个 entry |
+rnvpce-dirty-entry-index-20261115,README.md,38,测试驱动证据,"| `rnvpce_dirty_index_claims_entries_in_logical_order` | FIFO 原型失败：`[4, 0, 2]` | 通过：`[0, 2, 4]` |"
+rnvpce-dirty-entry-index-20261115,README.md,39,测试驱动证据,| `rnvpce_stale_worker_yields_after_inode_owner_turnover` | 不适用 | 通过 |
+rnvpce-dirty-entry-index-20261115,README.md,50,最终性能验证,| 轮次 | 4线程 MiB/s | 16线程 MiB/s | 32线程 MiB/s |
+rnvpce-dirty-entry-index-20261115,README.md,52,最终性能验证,| final-v3 | 194.23 | 320.85 | 292.45 |
+rnvpce-dirty-entry-index-20261115,README.md,53,最终性能验证,| final-v4 | 450.70 | 342.36 | 141.46 |
+rnvpce-foreground-batch-20261019,README.md,34,诊断矩阵,| BS | jobs | 旧 MiB/s | 新 MiB/s | 变化 | 旧 mean us | 新 mean us |
+rnvpce-foreground-batch-20261019,README.md,36,诊断矩阵,| 4K | 1 | 117.74 | 115.21 | -2.2% | 32.84 | 33.58 |
+rnvpce-foreground-batch-20261019,README.md,37,诊断矩阵,| 16K | 1 | 144.61 | 213.62 | +47.7% | 107.71 | 72.82 |
+rnvpce-foreground-batch-20261019,README.md,38,诊断矩阵,| 64K | 1 | 156.90 | 296.77 | +89.1% | 397.69 | 209.98 |
+rnvpce-foreground-batch-20261019,README.md,39,诊断矩阵,| 128K | 1 | 157.87 | 298.72 | +89.2% | 790.55 | 417.26 |
+rnvpce-foreground-batch-20261019,README.md,40,诊断矩阵,| 4K | 4 | 179.49 | 165.01 | -8.1% | 86.41 | 93.40 |
+rnvpce-foreground-batch-20261019,README.md,41,诊断矩阵,| 128K | 4 | 194.88 | 398.60 | +104.5% | 2500.82 | 1248.60 |
+rnvpce-foreground-batch-20261019,README.md,42,诊断矩阵,| 4K | 16 | 121.41 | 125.35 | +3.3% | 502.61 | 491.29 |
+rnvpce-foreground-batch-20261019,README.md,43,诊断矩阵,| 128K | 16 | 209.36 | 366.83 | +75.2% | 9436.42 | 5144.72 |
+rnvpce-foreground-batch-20261019,README.md,47,诊断矩阵,| jobs | body | extent | data register | enqueue |
+rnvpce-foreground-batch-20261019,README.md,49,诊断矩阵,| 1 | 19.25 -> 7.24 | 14.52 -> 2.30 | 1.10 -> 1.07 | 0.48 -> 0.49 |
+rnvpce-foreground-batch-20261019,README.md,50,诊断矩阵,| 4 | 59.76 -> 18.35 | 45.32 -> 5.43 | 4.94 -> 2.21 | 1.35 -> 0.67 |
+rnvpce-foreground-batch-20261019,README.md,51,诊断矩阵,| 16 | 201.74 -> 49.00 | 128.37 -> 14.84 | 46.12 -> 6.91 | 10.66 -> 1.10 |
+rnvpce-foreground-batch-20261019,README.md,59,默认构建抽查,| BS | jobs | 旧 MiB/s | 新 MiB/s | 变化 |
+rnvpce-foreground-batch-20261019,README.md,61,默认构建抽查,| 4K | 1 | 113.30 | 133.18 | +17.5% |
+rnvpce-foreground-batch-20261019,README.md,62,默认构建抽查,| 128K | 1 | 150.25 | 289.14 | +92.4% |
+rnvpce-foreground-batch-20261019,README.md,63,默认构建抽查,| 128K | 16 | 206.81 | 304.26 | +47.1% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,28,结果,| 前台线程 | 原策略 MiB/s | 32 页策略 MiB/s | 变化 |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,30,结果,| 4 | 535.99 | 555.77 | +3.7% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,31,结果,| 16 | 634.45 | 386.82（三轮均值：423.05 / 368.74 / 368.68） | -39.0% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,32,结果,| 20 | 494.07 | 334.92 | -32.2% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,33,结果,| 24 | 258.82 | 352.68（三轮均值：353.55 / 327.55 / 376.94） | +36.3% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,34,结果,| 28 | 204.87 | 179.41 | -12.4% |
+rnvpce-foreground-reclaim-batch32-spike-20261116,README.md,35,结果,| 32 | 268.20 | 162.60（三轮均值：176.69 / 162.48 / 148.62） | -39.4% |
+rnvpce-inode-worker-cache-20261116,README.md,37,结果,| 线程 | 最近基线 MiB/s | 候选第1轮 | 候选第2轮 | 候选均值 | 均值变化 | 基线平均延迟 us | 候选平均延迟 us |
+rnvpce-inode-worker-cache-20261116,README.md,39,结果,| 4 | 577.88 | 621.55 | 586.99 | 604.27 | +4.6% | 26.21 | 24.55 |
+rnvpce-inode-worker-cache-20261116,README.md,40,结果,| 16 | 537.39 | 612.26 | 647.69 | 629.97 | +17.2% | 110.51 | 93.06 |
+rnvpce-inode-worker-cache-20261116,README.md,41,结果,| 32 | 434.73 | 524.32 | 657.89 | 591.10 | +36.0% | 265.31 | 192.91 |
+rnvpce-nojournal-20261018,README.md,32,真实NVMe测试,| 工作负载 | 线程 | fio带宽 | 含最终sync带宽 |
+rnvpce-nojournal-20261018,README.md,34,真实NVMe测试,| 4KiB随机写 | 1 | 137.9 | 131.4 |
+rnvpce-nojournal-20261018,README.md,35,真实NVMe测试,| 4KiB随机写 | 16 | 111.5 | 105.6 |
+rnvpce-nojournal-20261018,README.md,36,真实NVMe测试,| 128KiB顺序写 | 1 | 142.7 | 112.0 |
+rnvpce-nojournal-20261018,README.md,37,真实NVMe测试,| 128KiB顺序写 | 16 | 102.5 | 83.0 |
+rnvpce-nojournal-performance-20261018,README.md,15,带宽,| 工作负载 | 线程 | EXT4 fio | rNVPCe fio | rNVPCe/EXT4 | EXT4含sync | rNVPCe含sync | rNVPCe/EXT4（含sync） |
+rnvpce-nojournal-performance-20261018,README.md,17,带宽,| 4KiB随机写 | 1 | 367.0 | 132.0 | 36.0% | 340.8 | 125.4 | 36.8% |
+rnvpce-nojournal-performance-20261018,README.md,18,带宽,| 4KiB随机写 | 16 | 395.8 | 124.9 | 31.6% | 359.9 | 119.7 | 33.3% |
+rnvpce-nojournal-performance-20261018,README.md,19,带宽,| 128KiB顺序写 | 1 | 531.4 | 154.6 | 29.1% | 487.6 | 116.4 | 23.9% |
+rnvpce-nojournal-performance-20261018,README.md,20,带宽,| 128KiB顺序写 | 16 | 598.7 | 105.8 | 17.7% | 517.2 | 84.6 | 16.4% |
+rnvpce-nojournal-performance-20261018,README.md,26,三轮范围与延迟,| 工作负载 | 线程 | 模式 | fio范围 MiB/s | 含sync范围 MiB/s | 平均延迟 μs | p99延迟 μs |
+rnvpce-nojournal-performance-20261018,README.md,28,三轮范围与延迟,| 4KiB随机写 | 1 | ext4 | 338.3–370.2 | 316.0–343.6 | 10.28 | 6.75 |
+rnvpce-nojournal-performance-20261018,README.md,29,三轮范围与延迟,| 4KiB随机写 | 1 | rnvpce | 126.7–132.8 | 120.3–126.6 | 29.18 | 65.28 |
+rnvpce-nojournal-performance-20261018,README.md,30,三轮范围与延迟,| 4KiB随机写 | 16 | ext4 | 393.4–431.6 | 356.8–392.3 | 156.57 | 2703.36 |
+rnvpce-nojournal-performance-20261018,README.md,31,三轮范围与延迟,| 4KiB随机写 | 16 | rnvpce | 120.7–125.3 | 114.5–119.8 | 494.22 | 2801.66 |
+rnvpce-nojournal-performance-20261018,README.md,32,三轮范围与延迟,| 128KiB顺序写 | 1 | ext4 | 413.2–602.5 | 384.2–537.5 | 232.78 | 6651.90 |
+rnvpce-nojournal-performance-20261018,README.md,33,三轮范围与延迟,| 128KiB顺序写 | 1 | rnvpce | 135.5–155.6 | 107.2–117.8 | 807.02 | 2113.54 |
+rnvpce-nojournal-performance-20261018,README.md,34,三轮范围与延迟,| 128KiB顺序写 | 16 | ext4 | 558.5–602.5 | 486.5–517.2 | 3147.95 | 14745.60 |
+rnvpce-nojournal-performance-20261018,README.md,35,三轮范围与延迟,| 128KiB顺序写 | 16 | rnvpce | 99.8–108.3 | 80.7–86.4 | 17750.96 | 143654.91 |
+rnvpce-open-redirect-extents-20261109,README.md,31,3. 正确性验证,| 测试 | 覆盖内容 |
+rnvpce-open-redirect-extents-20261109,README.md,33,3. 正确性验证,| `rnvpce_adjacent_overwrite_syscalls_extend_one_redirect_entry` | 相邻 4 KiB 系统调用形成一个 redirect entry |
+rnvpce-open-redirect-extents-20261109,README.md,34,3. 正确性验证,| `rnvpce_redirect_extent_runtime_extension_keeps_one_entry` | `Dirty -> Extending -> Dirty`、范围所有权和队列计数 |
+rnvpce-open-redirect-extents-20261109,README.md,35,3. 正确性验证,| `rnvpce_aborted_redirect_extension_restores_migration_readiness` | worker 在扩展期间消费旧 ready 项后，中止扩展会恢复调度 |
+rnvpce-open-redirect-extents-20261109,README.md,36,3. 正确性验证,| `rnvpce_redirect_extent_extension_recovery_boundaries` | 头部发布前后两个掉电恢复边界 |
+rnvpce-open-redirect-extents-20261109,README.md,37,3. 正确性验证,| `rnvpce_existing_baseline_overwrite_uses_no_extent_update_session` | 纯覆盖写复用 inode 引用和 generation，并可恢复读取 |
+rnvpce-open-redirect-extents-20261109,README.md,38,3. 正确性验证,| `rnvpce_slot_allocator` | 精确尾部预留及跨分配域退化 |
+rnvpce-open-redirect-extents-20261109,README.md,97,5. 结果,| 工作负载 | 修改前 fio 带宽 | 修改后 fio 带宽 | 带宽变化 | 修改前平均延迟 | 修改后平均延迟 | 修改前 p99 | 修改后 p99 |
+rnvpce-open-redirect-extents-20261109,README.md,99,5. 结果,| 4 KiB 顺序覆盖写 | 183.69 MiB/s | 630.80 MiB/s | +243.4% | 21.00 us | 5.96 us | 40.70 us | 13.56 us |
+rnvpce-open-redirect-extents-20261109,README.md,100,5. 结果,| 4 KiB 随机覆盖写 | 182.06 MiB/s | 189.22 MiB/s | +3.9% | 21.12 us | 20.32 us | 40.70 us | 38.55 us |
+rnvpce-range-transaction-sweep-20261101,README.md,46,Thread Sweep (4 KiB),| Jobs | fio MiB/s | sync-after MiB/s | Mean latency (us) | P99 (us) |
+rnvpce-range-transaction-sweep-20261101,README.md,48,Thread Sweep (4 KiB),| 1 | 317.08 | 288.45 | 11.92 | 22.14 |
+rnvpce-range-transaction-sweep-20261101,README.md,49,Thread Sweep (4 KiB),| 4 | 106.91 | 102.55 | 142.85 | 166.91 |
+rnvpce-range-transaction-sweep-20261101,README.md,50,Thread Sweep (4 KiB),| 8 | 198.95 | 186.01 | 153.32 | 226.30 |
+rnvpce-range-transaction-sweep-20261101,README.md,51,Thread Sweep (4 KiB),| 12 | 268.56 | 248.48 | 171.51 | 264.19 |
+rnvpce-range-transaction-sweep-20261101,README.md,52,Thread Sweep (4 KiB),| 16 | 322.47 | 288.05 | 189.30 | 272.38 |
+rnvpce-range-transaction-sweep-20261101,README.md,53,Thread Sweep (4 KiB),| 20 | 323.55 | 288.54 | 238.99 | 593.92 |
+rnvpce-range-transaction-sweep-20261101,README.md,54,Thread Sweep (4 KiB),| 24 | 333.17 | 294.37 | 272.13 | 1302.53 |
+rnvpce-range-transaction-sweep-20261101,README.md,55,Thread Sweep (4 KiB),| 28 | 309.04 | 275.47 | 321.43 | 1892.35 |
+rnvpce-range-transaction-sweep-20261101,README.md,56,Thread Sweep (4 KiB),| 32 | 295.10 | 256.32 | 392.99 | 1581.06 |
+rnvpce-range-transaction-sweep-20261101,README.md,60,Block-size Sweep (1 Job),| BS | fio MiB/s | sync-after MiB/s | Mean latency (us) | P99 (us) |
+rnvpce-range-transaction-sweep-20261101,README.md,62,Block-size Sweep (1 Job),| 4 KiB | 317.22 | 284.44 | 11.93 | 23.42 |
+rnvpce-range-transaction-sweep-20261101,README.md,63,Block-size Sweep (1 Job),| 8 KiB | 680.17 | 576.90 | 11.11 | 18.56 |
+rnvpce-range-transaction-sweep-20261101,README.md,64,Block-size Sweep (1 Job),| 16 KiB | 1187.25 | 878.97 | 12.79 | 23.17 |
+rnvpce-range-transaction-sweep-20261101,README.md,65,Block-size Sweep (1 Job),| 32 KiB | 1443.27 | 966.04 | 21.18 | 74.24 |
+rnvpce-range-transaction-sweep-20261101,README.md,66,Block-size Sweep (1 Job),| 64 KiB | 1596.26 | 1107.03 | 38.42 | 1253.38 |
+rnvpce-range-transaction-sweep-20261101,README.md,67,Block-size Sweep (1 Job),| 128 KiB | 2677.12 | 1452.48 | 45.48 | 806.91 |
+rnvpce-range-transaction-sweep-20261101,README.md,68,Block-size Sweep (1 Job),| 256 KiB | 1959.81 | 1233.73 | 125.13 | 2572.29 |
+rnvpce-range-transaction-sweep-20261101,README.md,69,Block-size Sweep (1 Job),| 512 KiB | 3287.32 | 1665.04 | 146.15 | 1056.77 |
+rnvpce-range-transaction-sweep-20261101,README.md,70,Block-size Sweep (1 Job),| 1024 KiB | 2160.34 | 1462.86 | 446.87 | 3129.34 |
+rnvpce-range-transaction-sweep-20261101,README.md,76,Thread Sweep (4 KiB),| Jobs | fio MiB/s | sync-after MiB/s | Mean latency (us) | P99 (us) |
+rnvpce-range-transaction-sweep-20261101,README.md,78,Thread Sweep (4 KiB),| 1 | 210.98 | 133.42 | 18.20 | 35.58 |
+rnvpce-range-transaction-sweep-20261101,README.md,79,Thread Sweep (4 KiB),| 4 | 137.12 | 96.97 | 87.27 | 175.10 |
+rnvpce-range-transaction-sweep-20261101,README.md,80,Thread Sweep (4 KiB),| 8 | 233.68 | 132.64 | 120.64 | 205.82 |
+rnvpce-range-transaction-sweep-20261101,README.md,81,Thread Sweep (4 KiB),| 12 | 281.92 | 148.91 | 156.04 | 261.12 |
+rnvpce-range-transaction-sweep-20261101,README.md,82,Thread Sweep (4 KiB),| 16 | 218.22 | 138.85 | 275.45 | 485.38 |
+rnvpce-range-transaction-sweep-20261101,README.md,83,Thread Sweep (4 KiB),| 20 | 189.08 | 138.49 | 400.95 | 733.18 |
+rnvpce-range-transaction-sweep-20261101,README.md,84,Thread Sweep (4 KiB),| 24 | 171.67 | 129.36 | 530.03 | 1056.77 |
+rnvpce-range-transaction-sweep-20261101,README.md,85,Thread Sweep (4 KiB),| 28 | 147.38 | 116.47 | 692.12 | 1761.28 |
+rnvpce-range-transaction-sweep-20261101,README.md,86,Thread Sweep (4 KiB),| 32 | 130.70 | 103.85 | 935.55 | 1974.27 |
+rnvpce-range-transaction-sweep-20261101,README.md,90,Block-size Sweep (1 Job),| BS | fio MiB/s | sync-after MiB/s | Mean latency (us) | P99 (us) |
+rnvpce-range-transaction-sweep-20261101,README.md,92,Block-size Sweep (1 Job),| 4 KiB | 221.81 | 138.01 | 17.30 | 29.31 |
+rnvpce-range-transaction-sweep-20261101,README.md,93,Block-size Sweep (1 Job),| 8 KiB | 443.39 | 197.87 | 17.32 | 25.22 |
+rnvpce-range-transaction-sweep-20261101,README.md,94,Block-size Sweep (1 Job),| 16 KiB | 754.05 | 236.76 | 20.40 | 38.14 |
+rnvpce-range-transaction-sweep-20261101,README.md,95,Block-size Sweep (1 Job),| 32 KiB | 1268.11 | 289.27 | 24.25 | 52.99 |
+rnvpce-range-transaction-sweep-20261101,README.md,96,Block-size Sweep (1 Job),| 64 KiB | 1660.99 | 322.52 | 37.00 | 58.11 |
+rnvpce-range-transaction-sweep-20261101,README.md,97,Block-size Sweep (1 Job),| 128 KiB | 2293.39 | 333.01 | 53.33 | 112.13 |
+rnvpce-range-transaction-sweep-20261101,README.md,98,Block-size Sweep (1 Job),| 256 KiB | 2467.47 | 340.20 | 99.04 | 864.26 |
+rnvpce-range-transaction-sweep-20261101,README.md,99,Block-size Sweep (1 Job),| 512 KiB | 2760.11 | 371.69 | 176.23 | 1204.22 |
+rnvpce-range-transaction-sweep-20261101,README.md,100,Block-size Sweep (1 Job),| 1024 KiB | 2275.56 | 313.63 | 427.43 | 3391.49 |
+rnvpce-range-write-20261031,README.md,74,Release Performance,| jobs | fio samples (MiB/s) | fio median | durable samples (MiB/s) | durable median |
+rnvpce-range-write-20261031,README.md,76,Release Performance,"| 1 | 3531.03, 3250.79, 2412.25 | 3250.79 | 1932.08, 1551.52, 1312.82 | 1551.52 |"
+rnvpce-range-write-20261031,README.md,77,Release Performance,"| 16 | 1928.44, 1944.92, 2560.00 | 1944.92 | 1163.64, 1183.82, 1393.20 | 1183.82 |"
+rnvpce-range-write-20261031,README.md,92,Earlier Structural Diagnostic (`fa7af3d8c`),| stage | calls | units | mean pages/call | total time |
+rnvpce-range-write-20261031,README.md,94,Earlier Structural Diagnostic (`fa7af3d8c`),"| foreground range writes | 16,384 | 2,147,483,648 bytes | 32 pages/request | 602.62 ms |"
+rnvpce-range-write-20261031,README.md,95,Earlier Structural Diagnostic (`fa7af3d8c`),"| capacity waits | 209 | 6,688 pages | 32.0 | 89.23 ms |"
+rnvpce-range-write-20261031,README.md,96,Earlier Structural Diagnostic (`fa7af3d8c`),"| candidate select | 590 | 524,288 pages | 888.6 | 4.66 ms |"
+rnvpce-range-write-20261031,README.md,97,Earlier Structural Diagnostic (`fa7af3d8c`),"| flush/data submit | 571 | 524,288 pages | 918.2 | 576.35 / 571.48 ms |"
+rnvpce-range-write-20261031,README.md,98,Earlier Structural Diagnostic (`fa7af3d8c`),"| completion | 571 | 524,288 pages | 918.2 | 140.60 ms |"
+rnvpce-range-write-20261031,README.md,99,Earlier Structural Diagnostic (`fa7af3d8c`),"| device flush | 571 | 524,288 pages | 918.2 | 132.56 ms |"
+rnvpce-range-write-20261031,README.md,100,Earlier Structural Diagnostic (`fa7af3d8c`),"| extent publish/reclaim help | 555 | 524,288 pages | 944.7 | 123.10 / 123.17 ms |"
+rnvpce-ready-queue-coalescing-20261114,README.md,28,实现,| 事件 | 转换 | 是否入队 |
+rnvpce-ready-queue-coalescing-20261114,README.md,30,实现,| idle inode 产生 dirty work | `IDLE -> QUEUED` | 是 |
+rnvpce-ready-queue-coalescing-20261114,README.md,31,实现,| worker 出队 | `QUEUED -> RUNNING` | 否 |
+rnvpce-ready-queue-coalescing-20261114,README.md,32,实现,| 运行期间新增 dirty work | `RUNNING -> RERUN` | 否 |
+rnvpce-ready-queue-coalescing-20261114,README.md,33,实现,| worker 收尾且需再运行 | `RUNNING/RERUN -> QUEUED` | 一次 |
+rnvpce-ready-queue-coalescing-20261114,README.md,34,实现,| worker 收尾且无后续工作 | `RUNNING -> IDLE` | 否 |
+rnvpce-sync-range-export-20261102,README.md,17,Conclusion,| BS | Version | fio MiB/s | sync-after MiB/s | Post-fio sync |
+rnvpce-sync-range-export-20261102,README.md,19,Conclusion,| 128 KiB | Per-page export | 2293.39 | 333.01 | 4.93 s |
+rnvpce-sync-range-export-20261102,README.md,20,Conclusion,| 128 KiB | Range export | 1865.21 | 1264.20 | 0.10 s |
+rnvpce-sync-range-export-20261102,README.md,21,Conclusion,| 512 KiB | Per-page export | 2760.11 | 371.69 | 4.50 s |
+rnvpce-sync-range-export-20261102,README.md,22,Conclusion,| 512 KiB | Range export | 3070.46 | 1932.08 | 0.09 s |
+rnvpce-worker-local-batching-20261115,README.md,16,结论,| 线程 | 修改前均值 MiB/s | 本轮均值 MiB/s | 变化 | 本轮中位数 | 本轮标准差 |
+rnvpce-worker-local-batching-20261115,README.md,18,结论,| 4 | 588.80 | 584.67 | -0.7% | 636.02 | 129.53 |
+rnvpce-worker-local-batching-20261115,README.md,19,结论,| 16 | 382.42 | 375.47 | -1.8% | 388.25 | 38.04 |
+rnvpce-worker-local-batching-20261115,README.md,20,结论,| 32 | 222.35 | 213.97 | -3.8% | 199.53 | 25.26 |
+rnvpce-worker-local-batching-20261115,README.md,77,五轮数据,| 轮次 | 4线程 MiB/s | 16线程 MiB/s | 32线程 MiB/s |
+rnvpce-worker-local-batching-20261115,README.md,79,五轮数据,| 1 | 636.02 | 404.42 | 199.53 |
+rnvpce-worker-local-batching-20261115,README.md,80,五轮数据,| 2 | 677.02 | 388.25 | 247.67 |
+rnvpce-worker-local-batching-20261115,README.md,81,五轮数据,| 3 | 638.01 | 373.18 | 191.80 |
+rnvpce-worker-local-batching-20261115,README.md,82,五轮数据,| 4 | 615.94 | 311.01 | 234.30 |
+rnvpce-worker-local-batching-20261115,README.md,83,五轮数据,| 5 | 356.36 | 400.47 | 196.56 |
+rnvpce-worker-local-batching-20261115,README.md,89,小批次诊断,| 线程 | completion batches | 平均页/批 | durability epochs | ready-inode dequeues |
+rnvpce-worker-local-batching-20261115,README.md,91,小批次诊断,| 4 | 526 | 996.7 | 372 | 527 |
+rnvpce-worker-local-batching-20261115,README.md,92,小批次诊断,"| 16 | 542 | 967.3 | 362 | 1,620 |"
+rnvpce-worker-local-batching-20261115,README.md,93,小批次诊断,"| 32 | 27,132 | 19.3 | 445 | 144,503 |"
+rnvpce-worker-local-batching-20261115,README.md,112,被否决的 stale 队列连续清理,| 线程 | 均值 MiB/s | 相对修改前基线 |
+rnvpce-worker-local-batching-20261115,README.md,114,被否决的 stale 队列连续清理,| 4 | 515.48 | -12.5% |
+rnvpce-worker-local-batching-20261115,README.md,115,被否决的 stale 队列连续清理,| 16 | 370.75 | -3.1% |
+rnvpce-worker-local-batching-20261115,README.md,116,被否决的 stale 队列连续清理,| 32 | 194.91 | -12.3% |
+rnvpce-worker-path-profile-20261114,README.md,25,分解结果,| 指标 | 4线程 | 32线程 | 变化 |
+rnvpce-worker-path-profile-20261114,README.md,27,分解结果,"| 总迁移页 | 524,288 | 524,288 | 相同 |"
+rnvpce-worker-path-profile-20261114,README.md,28,分解结果,"| productive rounds | 3,652 | 44,114 | 12.1x |"
+rnvpce-worker-path-profile-20261114,README.md,29,分解结果,| 平均页/round | 143.56 | 11.89 | 降低91.7% |
+rnvpce-worker-path-profile-20261114,README.md,30,分解结果,"| 检查entry数 | 2,095,771 | 109,909,785 | 52.4x |"
+rnvpce-worker-path-profile-20261114,README.md,31,分解结果,"| 成功认领entry数 | 523,716 | 522,494 | 相近 |"
+rnvpce-worker-path-profile-20261114,README.md,32,分解结果,| 检查/认领 | 4.00 | 210.36 | 52.6x |
+rnvpce-worker-path-profile-20261114,README.md,33,分解结果,| candidate累计时间 | 0.602 s | 21.292 s | 35.4x |
+rnvpce-worker-path-profile-20261114,README.md,34,分解结果,| candidate时间/页 | 1.15 us | 40.61 us | 35.4x |
+rnvpce-worker-path-profile-20261114,README.md,35,分解结果,| BIO构建和提交/页 | 24.78 us | 21.12 us | 未恶化 |
+rnvpce-worker-path-profile-20261114,README.md,36,分解结果,| owner completion/页 | 0.94 us | 0.64 us | 未恶化 |
+rnvpce-worker-path-profile-20261114,README.md,37,分解结果,"| 最大NV在途页 | 7,117 | 13,271 | 1.86x |"
+rnvpce-worker-path-profile-20261114,README.md,38,分解结果,"| durability leader尝试/成功 | 435/391 | 7,340/456 | 协调放大 |"
+rtio-durability-epoch-coalescing-20261103,README.md,46,环境,| 镜像 | SHA-256 |
+rtio-durability-epoch-coalescing-20261103,README.md,48,环境,| 1 worker | `459e0c8e30097a5fdd9e7605c4841f55acf999919b1e52f2247cb24f665cbcfb` |
+rtio-durability-epoch-coalescing-20261103,README.md,49,环境,| 4 worker | `40886cab091e385f6a298e4224d9f7e5882bd7516ff961e8446ff9c5e54701de` |
+rtio-durability-epoch-coalescing-20261103,README.md,55,最终结果,| 工作负载 | worker | fio MiB/s | 含 sync MiB/s | 平均延迟 us | P99 us | epoch/FLUSH |
+rtio-durability-epoch-coalescing-20261103,README.md,57,最终结果,"| 4 KiB randwrite, 1 job | 1 | 186.49 | 174.00 | 20.6 | 27.8 | 524 |"
+rtio-durability-epoch-coalescing-20261103,README.md,58,最终结果,"| 4 KiB randwrite, 16 job | 1 | 179.01 | 168.14 | 345.6 | 10027.0 | 512 |"
+rtio-durability-epoch-coalescing-20261103,README.md,59,最终结果,"| 128 KiB write, 1 job | 1 | 1680.07 | 1055.67 | 74.1 | 113.2 | 541 |"
+rtio-durability-epoch-coalescing-20261103,README.md,60,最终结果,"| 128 KiB write, 16 job | 1 | 1196.26 | 882.76 | 1617.0 | 5275.6 | 605 |"
+rtio-durability-epoch-coalescing-20261103,README.md,61,最终结果,"| 4 KiB randwrite, 1 job | 4 | 200.78 | 187.72 | 19.1 | 27.8 | 568 |"
+rtio-durability-epoch-coalescing-20261103,README.md,62,最终结果,"| 4 KiB randwrite, 16 job | 4 | 353.41 | 320.50 | 168.8 | 268.3 | 1791 |"
+rtio-durability-epoch-coalescing-20261103,README.md,63,最终结果,"| 128 KiB write, 1 job | 4 | 1773.16 | 1170.29 | 70.2 | 148.5 | 672 |"
+rtio-durability-epoch-coalescing-20261103,README.md,64,最终结果,"| 128 KiB write, 16 job | 4 | 1272.05 | 842.80 | 1510.7 | 5210.1 | 2549 |"
+rtio-durability-epoch-coalescing-20261103,README.md,68,与 022 对比,| 四 worker 工作负载 | fio 变化 | 含 sync 变化 | epoch 变化 |
+rtio-durability-epoch-coalescing-20261103,README.md,70,与 022 对比,"| 4 KiB randwrite, 1 job | -0.2% | +1.4% | -26.4% |"
+rtio-durability-epoch-coalescing-20261103,README.md,71,与 022 对比,"| 4 KiB randwrite, 16 job | +4.2% | +3.6% | -97.5% |"
+rtio-durability-epoch-coalescing-20261103,README.md,72,与 022 对比,"| 128 KiB write, 1 job | -3.6% | -7.4% | +5.8% |"
+rtio-durability-epoch-coalescing-20261103,README.md,73,与 022 对比,"| 128 KiB write, 16 job | +0.9% | -11.5% | -82.2% |"
+rtio-flusher-batch-gating-20261104,README.md,25,真实设备结果,| 版本 | 线程 | fio MiB/s | 含 sync MiB/s | 平均延迟 us | P99 us |
+rtio-flusher-batch-gating-20261104,README.md,27,真实设备结果,| 修改前诊断镜像 | 1 | 195.89 | - | 19.53 | 34.56 |
+rtio-flusher-batch-gating-20261104,README.md,28,真实设备结果,| 修改前诊断镜像 | 2 | 56.19 | 55.34 | 136.54 | 160.77 |
+rtio-flusher-batch-gating-20261104,README.md,29,真实设备结果,| 修改后 release | 1 | 208.68 | 202.37 | 18.36 | 28.54 |
+rtio-flusher-batch-gating-20261104,README.md,30,真实设备结果,| 修改后 release | 2 | 57.23 | 56.50 | 132.22 | 156.67 |
+rtio-flusher-batch-gating-20261104,README.md,40,双线程迁移粒度,| 指标 | 修改前 | 修改后 | 修改后平均粒度 |
+rtio-flusher-batch-gating-20261104,README.md,42,双线程迁移粒度,"| migration batch | 521,443 | 1,013 | 517.6 页/批 |"
+rtio-flusher-batch-gating-20261104,README.md,43,双线程迁移粒度,"| candidate select | 3,809,397 | 约 1,020 | 约 514 页/次 |"
+rtio-flusher-batch-gating-20261104,README.md,44,双线程迁移粒度,"| 设备 FLUSH | 221,394 | 509 | 1,030 页/FLUSH |"
+rtio-flusher-batch-gating-20261104,README.md,45,双线程迁移粒度,| capacity wait | 0 | 0 | 不适用 |
+rtio-inflight-128k-20261019,README.md,28,性能结果,| 负载 | 线程 | 012 fio MiB/s | 128K fio MiB/s | 变化 | 012 含 drain | 128K 含 drain | 变化 |
+rtio-inflight-128k-20261019,README.md,30,性能结果,| 4 KiB 随机写 | 1 | 129.01 | 121.25 | -6.0% | 122.41 | 117.10 | -4.3% |
+rtio-inflight-128k-20261019,README.md,31,性能结果,| 4 KiB 随机写 | 16 | 91.29 | 128.38 | +40.6% | 88.01 | 123.82 | +40.7% |
+rtio-inflight-128k-20261019,README.md,32,性能结果,| 128 KiB 顺序写 | 1 | 164.06 | 185.04 | +12.8% | 122.49 | 129.13 | +5.4% |
+rtio-inflight-128k-20261019,README.md,33,性能结果,| 128 KiB 顺序写 | 16 | 140.66 | 211.46 | +50.3% | 106.39 | 140.08 | +31.7% |
+rtio-inode-owned-flushers-20261103,README.md,32,环境与方法,| 镜像 | SHA-256 |
+rtio-inode-owned-flushers-20261103,README.md,34,环境与方法,| 1 worker | `7a2a4261ff4eb504df7829c27ab140d466377934f3c0eb85aca402302a90b92c` |
+rtio-inode-owned-flushers-20261103,README.md,35,环境与方法,| 4 worker | `3e00216b1dee7cb98d895aaf7f33418cf2dafde1ef6b8935eea1fe7d42ff8d1c` |
+rtio-inode-owned-flushers-20261103,README.md,39,性能结果,| 工作负载 | worker | fio MiB/s | 含 sync MiB/s | 平均延迟 us | P99 us |
+rtio-inode-owned-flushers-20261103,README.md,41,性能结果,"| 4 KiB randwrite, 1 job | 1 | 184.50 | 173.12 | 20.8 | 27.8 |"
+rtio-inode-owned-flushers-20261103,README.md,42,性能结果,"| 4 KiB randwrite, 1 job | 4 | 201.26 | 185.17 | 19.1 | 29.1 |"
+rtio-inode-owned-flushers-20261103,README.md,43,性能结果,"| 4 KiB randwrite, 16 job | 1 | 184.75 | 173.85 | 335.8 | 9240.6 |"
+rtio-inode-owned-flushers-20261103,README.md,44,性能结果,"| 4 KiB randwrite, 16 job | 4 | 339.30 | 309.37 | 180.3 | 252.9 |"
+rtio-inode-owned-flushers-20261103,README.md,45,性能结果,"| 128 KiB write, 1 job | 1 | 1986.42 | 1170.29 | 62.6 | 129.5 |"
+rtio-inode-owned-flushers-20261103,README.md,46,性能结果,"| 128 KiB write, 1 job | 4 | 1840.07 | 1264.20 | 67.6 | 166.9 |"
+rtio-inode-owned-flushers-20261103,README.md,47,性能结果,"| 128 KiB write, 16 job | 1 | 1186.56 | 832.52 | 1644.3 | 5472.3 |"
+rtio-inode-owned-flushers-20261103,README.md,48,性能结果,"| 128 KiB write, 16 job | 4 | 1261.08 | 952.56 | 1501.5 | 5144.6 |"
+rtio-inode-owned-flushers-20261103,README.md,52,性能结果,| 工作负载 | fio 变化 | 含 sync 变化 | 平均延迟变化 | P99 变化 |
+rtio-inode-owned-flushers-20261103,README.md,54,性能结果,"| 4 KiB randwrite, 1 job | +9.1% | +7.0% | -8.5% | +4.6% |"
+rtio-inode-owned-flushers-20261103,README.md,55,性能结果,"| 4 KiB randwrite, 16 job | +83.6% | +77.9% | -46.3% | -97.3% |"
+rtio-inode-owned-flushers-20261103,README.md,56,性能结果,"| 128 KiB write, 1 job | -7.4% | +8.0% | +8.0% | +28.9% |"
+rtio-inode-owned-flushers-20261103,README.md,57,性能结果,"| 128 KiB write, 16 job | +6.3% | +14.4% | -8.7% | -6.0% |"
+rtio-inode-owned-flushers-20261103,README.md,66,owner 与完成队列,| 工作负载 | worker 0 | worker 1 | worker 2 | worker 3 | 最大/最小 |
+rtio-inode-owned-flushers-20261103,README.md,68,owner 与完成队列,"| 4 KiB randwrite | 127,991 | 129,569 | 142,586 | 124,142 | 1.15 |"
+rtio-inode-owned-flushers-20261103,README.md,69,owner 与完成队列,"| 128 KiB write | 136,544 | 131,968 | 129,568 | 126,208 | 1.08 |"
+rtio-inode-owned-flushers-20261103,README.md,85,durability 与容量等待,| 工作负载 | worker | epoch | epoch batch | device FLUSH | 最大 in-flight 页 | capacity wait 总计 |
+rtio-inode-owned-flushers-20261103,README.md,87,durability 与容量等待,"| 4 KiB randwrite, 1 job | 1 | 520 | 524 | 520 | 2048 | 4.09 s |"
+rtio-inode-owned-flushers-20261103,README.md,88,durability 与容量等待,"| 4 KiB randwrite, 1 job | 4 | 772 | 776 | 772 | 2048 | 2.52 s |"
+rtio-inode-owned-flushers-20261103,README.md,89,durability 与容量等待,"| 4 KiB randwrite, 16 job | 1 | 520 | 520 | 520 | 2048 | 71.83 s |"
+rtio-inode-owned-flushers-20261103,README.md,90,durability 与容量等待,"| 4 KiB randwrite, 16 job | 4 | 70,790 | 171,492 | 70,790 | 612 | 0 s |"
+rtio-inode-owned-flushers-20261103,README.md,91,durability 与容量等待,"| 128 KiB write, 1 job | 1 | 1735 | 1742 | 1735 | 2048 | 0 s |"
+rtio-inode-owned-flushers-20261103,README.md,92,durability 与容量等待,"| 128 KiB write, 1 job | 4 | 635 | 662 | 635 | 8864 | 0 s |"
+rtio-inode-owned-flushers-20261103,README.md,93,durability 与容量等待,"| 128 KiB write, 16 job | 1 | 10,479 | 11,039 | 10,479 | 1600 | 0 s |"
+rtio-inode-owned-flushers-20261103,README.md,94,durability 与容量等待,"| 128 KiB write, 16 job | 4 | 14,307 | 15,779 | 14,307 | 2432 | 0 s |"
+rtio-multi-worker-20261102,README.md,32,Release Performance,| Workload | Jobs | 1 worker fio | 4 workers fio | 1 worker including sync | 4 workers including sync |
+rtio-multi-worker-20261102,README.md,34,Release Performance,| 4 KiB random write | 1 | 298.37 | 33.37 | 273.80 | 33.21 |
+rtio-multi-worker-20261102,README.md,35,Release Performance,| 4 KiB random write | 16 | 307.83 | 225.01 | 283.26 | 210.92 |
+rtio-multi-worker-20261102,README.md,36,Release Performance,| 128 KiB sequential write | 1 | 2602.29 | 1257.99 | 1402.74 | 989.37 |
+rtio-multi-worker-20261102,README.md,37,Release Performance,| 128 KiB sequential write | 16 | 870.38 | 562.17 | 731.43 | 479.63 |
+rtio-multi-worker-20261102,README.md,43,Diagnostic Comparison,| Metric | 1 worker | 4 workers | Interpretation |
+rtio-multi-worker-20261102,README.md,45,Diagnostic Comparison,| Peak active migration workers | 1 | 4 | Parallel admission is real |
+rtio-multi-worker-20261102,README.md,46,Diagnostic Comparison,| Productive migration batches | 533 | 1530 | Four workers fragment ready work into smaller rounds |
+rtio-multi-worker-20261102,README.md,47,Diagnostic Comparison,| Candidate-selection calls | 542 | 4884 | Empty/racing scans increase about 9x |
+rtio-multi-worker-20261102,README.md,48,Diagnostic Comparison,| Candidate-selection total | 7.44 ms | 117.12 ms | Index contention is measurable but not dominant |
+rtio-multi-worker-20261102,README.md,49,Diagnostic Comparison,| BIO submission total | 0.89 s | 4.74 s | Dominant regression: concurrent producers contend on one queue |
+rtio-multi-worker-20261102,README.md,50,Diagnostic Comparison,| Durability epochs / flushes | 487 | 207 | Epoch coalescing works; flush count decreases |
+rtio-multi-worker-20261102,README.md,51,Diagnostic Comparison,| Batches per epoch | 1.09 | 7.39 | Ready batches share a flush |
+rtio-multi-worker-20261102,README.md,52,Diagnostic Comparison,"| Maximum in-flight pages | 10,368 | 16,384 | Parallelism increases queue pressure |"
+rtio-multi-worker-20261102,README.md,53,Diagnostic Comparison,| Capacity-wait calls | 698 | 1261 | More foreground stalls |
+rtio-multi-worker-20261102,README.md,54,Diagnostic Comparison,| Capacity-wait cumulative time | 1.26 s | 18.16 s | Submission contention delays capacity release |
+scalable-nvpage-pool-20261031,README.md,83,Performance,| Round | Jobs | fio MiB/s | Including final sync MiB/s | fio s | sync s |
+scalable-nvpage-pool-20261031,README.md,85,Performance,| 1 | 1 | 520.19 | 439.48 | 4.45 | 0.21 |
+scalable-nvpage-pool-20261031,README.md,86,Performance,| 2 | 1 | 518.48 | 436.67 | 4.45 | 0.24 |
+scalable-nvpage-pool-20261031,README.md,87,Performance,| 3 | 1 | 604.66 | 522.45 | 3.69 | 0.23 |
+scalable-nvpage-pool-20261031,README.md,88,Performance,| 1 | 16 | 288.25 | 259.57 | 7.47 | 0.42 |
+scalable-nvpage-pool-20261031,README.md,89,Performance,| 2 | 16 | 292.24 | 258.59 | 7.53 | 0.39 |
+scalable-nvpage-pool-20261031,README.md,90,Performance,| 3 | 16 | 272.99 | 247.04 | 7.92 | 0.37 |
+scalable-nvpage-pool-20261031,README.md,92,Performance,| Jobs | Same-semantics pre-change median MiB/s | New median MiB/s | Change | New durable median MiB/s |
+scalable-nvpage-pool-20261031,README.md,94,Performance,| 1 | 438.38 | 520.19 | +18.7% | 439.48 |
+scalable-nvpage-pool-20261031,README.md,95,Performance,| 16 | 226.21 | 288.25 | +27.4% | 258.59 |
+scalable-rnvpce-allocation-20261030,README.md,38,Results,| Block size | Jobs | fio MiB/s | Drained MiB/s | Mean latency | P99 latency | e2fsck |
+scalable-rnvpce-allocation-20261030,README.md,40,Results,| 4 KiB | 1 | 65.39 | 54.74 | 59.39 us | 140.29 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,41,Results,| 4 KiB | 2 | 105.55 | 79.41 | 71.03 us | 136.19 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,42,Results,| 4 KiB | 4 | 164.70 | 113.02 | 79.42 us | 173.06 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,43,Results,| 4 KiB | 8 | 189.37 | 117.70 | 161.13 us | 230.40 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,44,Results,| 4 KiB | 16 | 164.00 | 87.15 | 368.94 us | 765.95 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,45,Results,| 128 KiB | 1 | 267.64 | 137.45 | 465.81 us | 1269.76 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,46,Results,| 128 KiB | 16 | 341.50 | 169.54 | 5780.44 us | 9109.50 us | pass |
+scalable-rnvpce-allocation-20261030,README.md,82,Allocator Diagnostics,| Metric | 4 KiB/jobs=1 | 4 KiB/jobs=16 | Interpretation |
+scalable-rnvpce-allocation-20261030,README.md,84,Allocator Diagnostics,"| Allocation/group visits | 37,043 / 37,043 | 44,515 / 44,515 | exactly 1 group per allocation |"
+scalable-rnvpce-allocation-20261030,README.md,85,Allocator Diagnostics,"| Home candidates | 37,035 | 44,447 | normal CPU-local selection |"
+scalable-rnvpce-allocation-20261030,README.md,86,Allocator Diagnostics,| Steal candidates | 0 | 0 | no global fallback needed |
+scalable-rnvpce-allocation-20261030,README.md,87,Allocator Diagnostics,| Group-busy retries | 6 (0.016%) | 57 (0.128%) | rare lease conflict |
+scalable-rnvpce-allocation-20261030,README.md,88,Allocator Diagnostics,| Summary false positives | 0 | 0 | atomic summary agreed with the locked index |
+scalable-rnvpce-allocation-20261030,README.md,89,Allocator Diagnostics,"| Bitmap persist calls | 37,029 | 44,390 | range persistence invocations |"
+scalable-rnvpce-allocation-20261030,README.md,90,Allocator Diagnostics,"| Hot 64-bit bitmap updates | 37,022 | 44,317 | one word per ordinary allocation |"
+scalable-rnvpce-allocation-20261030,README.md,91,Allocator Diagnostics,| Full 512-word chunk writes | 7 | 73 | group metadata admission/writeback only |
