@@ -91,11 +91,7 @@ pub(crate) trait RtioFilesystemOps: Send + Sync + Sized + 'static {
         return_errno_with_message!(Errno::ENOSYS, "rTIO mapping commit is not installed")
     }
 
-    fn submit_data(
-        &self,
-        _submission: RtioSubmission,
-        _completion: RtioCompletion,
-    ) -> Result<()> {
+    fn submit_data(&self, _submission: RtioSubmission, _completion: RtioCompletion) -> Result<()> {
         return_errno_with_message!(Errno::ENOSYS, "rTIO data submission is not installed")
     }
 

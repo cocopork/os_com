@@ -243,12 +243,7 @@ mod tests {
             })
         }
 
-        fn make_worker_runtime(
-            &self,
-            _worker_id: usize,
-            _trigger: Arc<ostd::sync::WaitQueue>,
-        ) {
-        }
+        fn make_worker_runtime(&self, _worker_id: usize, _trigger: Arc<ostd::sync::WaitQueue>) {}
 
         fn make_durability(&self) {}
         fn make_completion_queue(&self) {}

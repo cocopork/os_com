@@ -173,6 +173,10 @@ struct NodeCacheInner {
     victim: usize,
     /// Current nojournal after-images, independent of cache eviction.
     pending: BTreeMap<Ext4Bid, Box<[u8; BLOCK_SIZE]>>,
+    /// Old-node after-images that may be published only after an inline-root
+    /// update has reached the native inode-table image. Until then the old SSD
+    /// tree remains complete and fresh split nodes are unreachable orphans.
+    deferred_native_updates: BTreeMap<Ext4Bid, Box<[u8; BLOCK_SIZE]>>,
     batching: bool,
 }
 
@@ -184,6 +188,7 @@ impl NodeCache {
                 slots: [const { None }; NODE_CACHE_SLOTS],
                 victim: 0,
                 pending: BTreeMap::new(),
+                deferred_native_updates: BTreeMap::new(),
                 batching: false,
             }),
             hits: AtomicU64::new(0),
@@ -198,8 +203,11 @@ impl NodeCache {
     /// lock is dropped before the caller reconstructs the node, so it is never
     /// held across a device read.
     fn get(&self, bid: Ext4Bid) -> Option<Box<[u8; BLOCK_SIZE]>> {
-        if let Some(bytes) = self.inner.lock().pending.get(&bid) {
-            return Some(bytes.clone());
+        {
+            let inner = self.inner.lock();
+            if let Some(bytes) = inner.deferred_native_updates.get(&bid).or_else(|| inner.pending.get(&bid)) {
+                return Some(bytes.clone());
+            }
         }
         if !node_cache_enabled() {
             self.bypasses.fetch_add(1, Ordering::Relaxed);
@@ -258,6 +266,12 @@ impl NodeCache {
 
     pub(super) fn defer_write(&self, bid: Ext4Bid, bytes: &[u8; BLOCK_SIZE]) -> bool {
         let mut inner = self.inner.lock();
+        // A second insertion before inode publication must update the
+        // shortened node, without publishing its old half prematurely.
+        if let Some(image) = inner.deferred_native_updates.get_mut(&bid) {
+            image.copy_from_slice(bytes);
+            return true;
+        }
         if !inner.batching {
             return false;
         }
@@ -297,7 +311,8 @@ impl NodeCache {
     }
 
     fn is_pending(&self, bid: Ext4Bid) -> bool {
-        self.inner.lock().pending.contains_key(&bid)
+        let inner = self.inner.lock();
+        inner.pending.contains_key(&bid) || inner.deferred_native_updates.contains_key(&bid)
     }
 
     /// Drops every slot — the conservative invalidation any node free or
@@ -398,10 +413,6 @@ pub(in crate::fs::fs_impls::ext4::inode) struct ExtentTree {
     /// manager) can record its visited extents and probe its no-hole fast
     /// path (Q3) — via [`Self::es_cache`], the field itself stays private.
     es_cache: EsCache,
-    /// Old-node after-images that may be published only after an inline-root
-    /// update has reached the native inode-table image. Until then the old SSD
-    /// tree remains complete and fresh split nodes are unreachable orphans.
-    deferred_native_updates: BTreeMap<Ext4Bid, Box<[u8; BLOCK_SIZE]>>,
     #[cfg(ktest)]
     native_split_fault: Option<NativeSplitFault>,
     pub(super) delayed_owner: Option<u64>,
@@ -435,7 +446,6 @@ impl ExtentTree {
             dirty: false,
             node_cache: NodeCache::new(),
             es_cache: EsCache::new(),
-            deferred_native_updates: BTreeMap::new(),
             #[cfg(ktest)]
             native_split_fault: None,
             delayed_owner: None,
@@ -457,7 +467,6 @@ impl ExtentTree {
             dirty: false,
             node_cache: NodeCache::new(),
             es_cache: EsCache::new(),
-            deferred_native_updates: BTreeMap::new(),
             #[cfg(ktest)]
             native_split_fault: None,
             delayed_owner: None,
@@ -745,7 +754,7 @@ impl ExtentTree {
     /// exposes their split siblings is durable in NVM.
     pub(super) fn flush_deferred_native_updates(&mut self, fs: &Ext4) -> Result<()> {
         loop {
-            let Some((bid, bytes)) = self
+            let Some((bid, bytes)) = self.node_cache.inner.lock()
                 .deferred_native_updates
                 .first_key_value()
                 .map(|(&bid, bytes)| (bid, bytes.clone()))
@@ -758,7 +767,7 @@ impl ExtentTree {
                 bytes.as_ref(),
             )?;
             self.node_cache.store(bid, bytes.as_ref());
-            self.deferred_native_updates.remove(&bid);
+            self.node_cache.inner.lock().deferred_native_updates.remove(&bid);
         }
     }
 
@@ -1266,8 +1275,11 @@ impl ExtentTree {
                 self.inject_native_split_fault(NativeSplitFault::RoutingPointerPersisted)?;
                 for level in top..=leaf_level {
                     let node = &path.levels[level].node;
-                    self.deferred_native_updates
-                        .insert(node.bid(), boxed_block(node.bytes()));
+                    let mut bytes = boxed_block(node.bytes());
+                    if let Some(seed) = csum_seed {
+                        stamp_extent_tail(bytes.as_mut(), seed);
+                    }
+                    self.node_cache.inner.lock().deferred_native_updates.insert(node.bid(), bytes);
                 }
             } else {
                 let landing = &mut path.levels[top - 1];
@@ -1299,7 +1311,7 @@ impl ExtentTree {
                         Some(&self.node_cache),
                     ) {
                         warn!("deferred native extent split cleanup after publication: {error:?}");
-                        self.deferred_native_updates
+                        self.node_cache.inner.lock().deferred_native_updates
                             .insert(node.bid(), boxed_block(node.bytes()));
                     }
                 }

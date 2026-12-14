@@ -46,7 +46,7 @@ use super::{
     fs::{Ext4, InodeCaptureOutcome, OrphanLink, SpliceEpoch},
     journal,
     journal::Tid,
-    operation_log::{FileCheckpointBatch, FileOperationLog},
+    operation_log::{FileCheckpointBatch, FileCheckpointQueue, FileOperationLog},
     pipeline_profile as pp,
     prelude::*,
     stats::{LATENCY_STATS, read_ns},
@@ -1004,6 +1004,14 @@ struct RnvpceSpanPreparation {
     )>,
 }
 
+/// Keep FIFO publication order independent of the logical offset index.
+/// Overwriting a pending page does not enqueue a duplicate.
+#[derive(Default)]
+struct StagedPages {
+    order: VecDeque<usize>,
+    by_offset: BTreeMap<usize, (crate::fs::rnvpc::frame::ForegroundStagedPage, Option<usize>)>,
+}
+
 /// A single ext4 inode: shared metadata plus type-specific payload.
 pub struct Inode {
     ino: Ext4Ino,
@@ -1028,9 +1036,14 @@ pub struct Inode {
     /// page copy, persistence, I/O, and waiting happen after that lock is dropped.
     rnvpce_page_cache: RnvpcePageCache,
     /// Ordered file operations waiting for the delayed NVM/SSD checkpoint path.
+    async_pages: RwMutex<StagedPages>,
+    async_claimed: RwMutex<Vec<usize>>,
+    async_drain: RwMutex<()>,
+    pub(super) drain_owner: spin::Once<usize>,
+    async_write_queued: AtomicBool,
     file_operation_log: SpinLock<FileOperationLog>,
     /// Checkpoint batches sealed by fsync and waiting for rTIO consumption.
-    file_checkpoint_batches: SpinLock<Vec<FileCheckpointBatch>>,
+    file_checkpoint_batches: SpinLock<FileCheckpointQueue>,
     /// Ensures this inode enters the filesystem cache-work registry at most once.
     cache_work_registered: AtomicBool,
     /// The VFS extension slot (flock, POSIX locks, inotify); must exist from
@@ -1096,15 +1109,31 @@ impl Inode {
         };
         if should_checkpoint {
             self.append_file_checkpoint();
-            if let Ok(fs) = self.fs() {
-                fs.request_nv_migration_for_inode(u64::from(self.ino));
-            }
         }
     }
 
-    /// Takes sealed file batches for the rTIO checkpoint worker.
-    pub(super) fn take_file_checkpoint_batches(&self) -> Vec<FileCheckpointBatch> {
-        core::mem::take(&mut *self.file_checkpoint_batches.lock())
+    /// Claims the oldest batch without removing it from inode ownership.
+    pub(super) fn claim_file_checkpoint_batch(&self) -> Option<FileCheckpointBatch> {
+        self.file_checkpoint_batches.lock().claim()
+    }
+
+    pub(super) fn checkpoint_data_version(&self) -> u64 {
+        self.file_operation_log.lock().data_version()
+    }
+
+    /// Samples mutations while the consumer owns the oldest batch. Callers
+    /// needing stable bytes for I/O must separately hold a data lease.
+    pub(super) fn checkpoint_range_updated_since(&self, range: &Range<u64>, version: u64) -> bool {
+        let log = self.file_operation_log.lock();
+        let batches = self.file_checkpoint_batches.lock();
+        log.range_updated_since(range, version) || batches.range_updated_since(range, version)
+    }
+
+    /// Confirm only after all effects succeed; failure leaves the batch retryable.
+    pub(super) fn finish_file_checkpoint_batch(&self, sequence: u64, success: bool) -> bool {
+        self.file_checkpoint_batches
+            .lock()
+            .finish(sequence, success)
     }
 
     /// Builds a live inode; fails if a data-backed extent root does not parse
@@ -1156,8 +1185,13 @@ impl Inode {
             pipe,
             ra: SpinLock::new(RaState::cold()),
             rnvpce_page_cache: RnvpcePageCache::new(),
+            async_pages: RwMutex::new(StagedPages::default()),
+            async_claimed: RwMutex::new(Vec::new()),
+            async_drain: RwMutex::new(()),
+            drain_owner: spin::Once::new(),
+            async_write_queued: AtomicBool::new(false),
             file_operation_log: SpinLock::new(FileOperationLog::default()),
-            file_checkpoint_batches: SpinLock::new(Vec::new()),
+            file_checkpoint_batches: SpinLock::new(FileCheckpointQueue::default()),
             cache_work_registered: AtomicBool::new(false),
             extension: Extension::new(),
         });
@@ -1803,7 +1837,272 @@ impl Inode {
         Ok(self.rnvpce_page_cache.retire_clean_nv(operations))
     }
 
-    fn read_rnvpce_at(
+    /// Serializes the volatile latest view with checkpoint publication.
+    fn read_rnvpce_at(&self, fs: &Arc<Ext4>, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+        if let Some(pool) = crate::fs::rnvpc::pool() {
+            pool.ensure_publication_certain()?;
+        }
+        let pages = loop {
+            let pages = self.async_pages.read();
+            let end = offset.saturating_add(writer.avail());
+            if self.async_claimed.read().iter().any(|start| *start < end && start.saturating_add(PAGE_SIZE) > offset) {
+                drop(pages);
+                drop(self.async_drain.read());
+                continue;
+            }
+            break pages;
+        };
+        let size = self.inner.read().file_size();
+        let end = offset.saturating_add(writer.avail()).min(size);
+        let mut position = offset;
+        while position < end {
+            let base = position / PAGE_SIZE * PAGE_SIZE;
+            let next_staged = pages.by_offset.range((base + 1)..).next().map_or(end, |(&start, _)| start);
+            let staged = pages.by_offset.get(&base);
+            let amount = if staged.is_some() { (end - position).min(PAGE_SIZE - position % PAGE_SIZE) } else { end.min(next_staged) - position };
+            let copied = if let Some((page, _)) = staged {
+                page.copy_to_writer(position - base, writer, amount)?
+            } else {
+                let mut chunk = writer.clone_exclusive();
+                chunk.limit(amount);
+                let copied = self.read_rnvpce_native_at(fs, position, &mut chunk)?;
+                drop(chunk);
+                writer.skip(copied);
+                copied
+            };
+            position += copied;
+            if copied < amount { break; }
+        }
+        Ok(position - offset)
+    }
+
+    pub(super) fn mark_async_write_queued(&self) -> bool {
+        !self.async_write_queued.swap(true, Ordering::AcqRel)
+    }
+
+    pub(super) fn clear_async_write_queued(&self) {
+        self.async_write_queued.store(false, Ordering::Release);
+    }
+
+    pub(super) fn has_async_writes(&self) -> bool {
+        !self.async_pages.read().order.is_empty()
+    }
+
+    pub(super) fn drain_async_batch(&self) -> Result<()> {
+        let _drain = self.async_drain.write();
+        self.publish_staged_batch(&self.fs()?, super::async_drain::BATCH_PAGES)?;
+        Ok(())
+    }
+
+    pub(super) fn drain_async_writes(&self) -> Result<()> {
+        let fs = self.fs()?;
+        // Serialize with a worker before taking the sync cut. New pages join
+        // the tail and cannot keep fsync waiting indefinitely.
+        let _drain = self.async_drain.write();
+        let mut remaining = self.async_pages.read().order.len();
+        while remaining != 0 {
+            remaining -= self.publish_staged_batch(&fs, remaining.min(super::async_drain::BATCH_PAGES))?;
+        }
+        Ok(())
+    }
+
+    fn publish_staged_batch(&self, fs: &Arc<Ext4>, limit: usize) -> Result<usize> {
+        let mut claimed = {
+            let mut pages = self.async_pages.write();
+            let mut batch = Vec::with_capacity(limit.min(pages.order.len()));
+            while batch.len() < limit {
+                let Some(offset) = pages.order.pop_front() else { break; };
+                let (page, metadata) = pages.by_offset.remove(&offset).unwrap();
+                batch.push((offset, page, metadata));
+            }
+            *self.async_claimed.write() = batch.iter().map(|(offset, _, _)| *offset).collect();
+            batch
+        };
+        let count = claimed.len();
+        let result: Result<()> = (|| {
+            while !claimed.is_empty() {
+                let done = self.publish_nv_mappings(fs, &mut claimed)?;
+                claimed.drain(..done);
+            }
+            Ok(())
+        })();
+        let mut pages = self.async_pages.write();
+        // Overlapping writers waited on the drain gate, so restoring failed
+        // pages cannot overwrite a newer foreground version.
+        fs.drains.retired(self, count - claimed.len());
+        for (offset, page, metadata) in claimed.into_iter().rev() {
+            pages.order.push_front(offset);
+            pages.by_offset.insert(offset, (page, metadata));
+        }
+        self.async_claimed.write().clear();
+        if result.is_ok() && pages.order.is_empty() {
+            self.file_operation_log.lock().retire_durable_view();
+            *self.file_checkpoint_batches.lock() = FileCheckpointQueue::default();
+        }
+        result?;
+        Ok(count)
+    }
+
+    /// Drain one FIFO prefix. Only rTIO resolves native SSD addresses.
+    fn publish_nv_mappings(
+        &self,
+        fs: &Arc<Ext4>,
+        pages: &mut [(usize, crate::fs::rnvpc::frame::ForegroundStagedPage, Option<usize>)],
+    ) -> Result<usize> {
+        use crate::fs::rnvpc::{frame::ForegroundStagedPage, index::PageKey, redirect_index::NvExtentEntryState};
+        let pool = crate::fs::rnvpc::pool().ok_or_else(|| Error::new(Errno::EINVAL))?;
+        let ordered = pages.iter().any(|(_, _, end)| end.is_some());
+        // Keep EOF updates in FIFO order. For pure overwrites move busy
+        // entries to the tail so one migration cannot stall unrelated pages.
+        let (guards, owners) = loop {
+            pool.ensure_publication_certain()?;
+            let mut guards = BTreeMap::new();
+            let mut owners = Vec::with_capacity(pages.len());
+            let mut conflict = None;
+            for index in 0..pages.len() {
+                let key = PageKey::new(fs.rnvpc_fs_id(), self.ino as u64, (pages[index].0 / PAGE_SIZE) as u64);
+                let mut owner = None;
+                if let Some(entry) = pool.lookup_dirty_nv_entry(key) {
+                    let start = entry.logical_start();
+                    if let alloc::collections::btree_map::Entry::Vacant(slot) = guards.entry(start) {
+                        match entry.try_write() {
+                            Ok(guard) => { slot.insert(guard); }
+                            Err(error) if error.error() == Errno::EBUSY => {
+                                conflict = Some(entry);
+                                if ordered { break; }
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    owner = Some(start);
+                }
+                pages.swap(owners.len(), index);
+                owners.push((key, owner));
+            }
+            if !owners.is_empty() {
+                break (guards, owners);
+            }
+            drop(guards);
+            let entry = conflict.ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+            let state = entry.state();
+            if state != NvExtentEntryState::Dirty {
+                fs.wait_for_nv_entry_progress(&entry, state)?;
+            }
+        };
+        let pages = &mut pages[..owners.len()];
+        let eof = pages.iter().filter_map(|(_, _, end)| *end).max();
+        let inner = self.inner.read();
+        let mut resident = Vec::new();
+        let mut fresh = Vec::new();
+        for ((offset, page, _), (key, owner)) in pages.iter_mut().zip(owners) {
+            inner.page_cache()?.invalidate_range(*offset..*offset + PAGE_SIZE)?;
+            if let Some(start) = owner {
+                resident.push((&*page, key.page_index, &guards[&start]));
+            } else {
+                fresh.push((page, key));
+            }
+        }
+        let credit = if fresh.is_empty() { None } else {
+            Some(fs.reserve_delayed_ssd_space(fresh.len() as u64)?)
+        };
+        ForegroundStagedPage::overwrite_batch(&resident)?;
+        ForegroundStagedPage::publish_batch(&mut fresh, || {
+            if let Some(credit) = credit { let _ = credit.transfer(); }
+            if let Some(end) = eof {
+                let (block, offset, length) = fs.rnvpce_native_inode_slot(self.ino)?;
+                let mut desc = inner.capturable_desc();
+                desc.set_size(end as u64);
+                let root = inner.extent_manager()?.root_snapshot();
+                pool.mutate_native_metadata_slot_with_loader(
+                    fs.rnvpc_fs_id(), block, crate::fs::rnvpc::native_metadata::NativeMetadataKind::InodeTable,
+                    offset, length,
+                    |baseline| fs.block_device().read_bytes(Bid::new(block).to_offset(), baseline)
+                        .map_err(|_| Error::new(Errno::EIO)),
+                    |slot| fs.patch_rnvpce_native_inode(self.ino, &desc, &root, slot),
+                )?;
+            }
+            Ok(())
+        })?;
+        for (offset, _, _) in pages.iter() {
+            let logical = (*offset / PAGE_SIZE) as u64;
+            self.rnvpce_page_cache.invalidate_range(logical..logical + 1);
+        }
+        drop(inner);
+        drop(guards);
+        fs.request_nv_migration_for_inode(self.ino as u64);
+        Ok(pages.len())
+    }
+
+    fn write_rnvpce_at(&self, fs: &Arc<Ext4>, offset: usize, reader: &mut VmReader) -> Result<usize> {
+        let control = self.prepare_rnvpce_write(fs, offset, reader)?;
+        let amount = control.range.write_len.min(PAGE_SIZE - offset % PAGE_SIZE);
+        let base = offset / PAGE_SIZE * PAGE_SIZE;
+        let mut input = [0u8; PAGE_SIZE];
+        let mut probe = reader.clone();
+        let copied = match probe.read_fallible(&mut VmWriter::from(&mut input[..amount])) {
+            Ok(copied) => copied,
+            Err((_, copied)) if copied != 0 => copied,
+            Err((error, _)) => return Err(error.into()),
+        };
+        if copied == 0 { return Ok(0); }
+        loop {
+            let mut pages = self.async_pages.write();
+            if self.async_claimed.read().contains(&base) {
+                drop(pages);
+                drop(self.async_drain.read());
+                continue;
+            }
+            if !pages.by_offset.contains_key(&base) {
+                let mut page = match control.pool.stage_foreground_page() {
+                    Ok(page) => page,
+                    Err(error) if error.error() == Errno::EAGAIN => {
+                        // Publication releases staging quota. Only rTIO can
+                        // free the NV slots already adopted by redirects.
+                        drop(pages);
+                        fs.drains.request_progress()?;
+                        if fs.is_shutdown() {
+                            return_errno!(Errno::EIO);
+                        }
+                        if !control.pool.can_reserve_data_pages(1) {
+                            fs.wait_for_nv_capacity(1)?;
+                        } else {
+                            control.pool.wait_for_staging_slot()?;
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let mut bytes = [0u8; PAGE_SIZE];
+                let mut baseline = VmWriter::from(bytes.as_mut_slice()).to_fallible();
+                if offset != base || copied != PAGE_SIZE {
+                    self.read_rnvpce_native_at(fs, base, &mut baseline)?;
+                }
+                page.write_all(&bytes)?;
+                pages.order.push_back(base);
+                pages.by_offset.insert(base, (page, None));
+                fs.drains.added(self);
+            }
+            let (page, metadata) = pages.by_offset.get_mut(&base).unwrap();
+            let mut input_reader = VmReader::from(&input[..copied]).to_fallible();
+            page.copy_from_reader(offset - base, &mut input_reader, copied)?;
+            let end = offset + copied;
+            if end > self.inner.read().file_size() {
+                let mut inner = self.inner.write();
+                if end > inner.file_size() {
+                    *metadata = Some(end);
+                    inner.set_file_size(end);
+                }
+            }
+            reader.skip(copied);
+            self.record_file_write(offset as u64..(offset + copied) as u64);
+            drop(pages);
+            fs.schedule_async_write(self);
+            return Ok(copied);
+        }
+    }
+
+    fn read_rnvpce_native_at(
         &self,
         fs: &Arc<Ext4>,
         offset: usize,
@@ -2018,6 +2317,36 @@ impl Inode {
         }
         inner.desc.mark_dirty();
         inner.write_back_inode_desc_forced(fs, self.ino, op.get())
+    }
+
+    /// Resolve only the leased logical range. A hole consumes a new SSD block,
+    /// whereas an unwritten extent needs conversion at its existing address.
+    pub(super) fn resolve_migration_blocks(
+        &self,
+        range: Range<u64>,
+    ) -> Result<(Vec<Option<Ext4Bid>>, bool)> {
+        let inner = self.inner.read();
+        let manager = inner.extent_manager()?;
+        let mut blocks = Vec::with_capacity((range.end - range.start) as usize);
+        let mut written = true;
+        let mut logical = range.start;
+        while logical < range.end {
+            let index = Iblock::try_from(logical).map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            match manager.map_blocks(index)? {
+                extent_manager::Mapping::Mapped { pblock, len, written: initialized } => {
+                    let count = u64::from(len).min(range.end - logical);
+                    blocks.extend((pblock..pblock + count).map(Some));
+                    written &= initialized;
+                    logical += count;
+                }
+                extent_manager::Mapping::Hole { .. } => {
+                    blocks.push(None);
+                    written = false;
+                    logical += 1;
+                }
+            }
+        }
+        Ok((blocks, written))
     }
 
     pub(super) fn rnvpce_native_ssd_mappings(
@@ -2298,7 +2627,7 @@ impl Inode {
             control.offset as u64..control.range.end as u64,
             old_size as u64,
             Vec::new(),
-            new_size > old_size,
+            true,
         )?;
         pp::NV_COMMIT_PREPARE.record_since(prepare_started, control.range.write_len);
 
@@ -2351,6 +2680,11 @@ impl Inode {
         }
         pp::NV_COMMIT_CACHE_INVALIDATE
             .record_since(cache_invalidate_started, control.range.write_len);
+        // Record each committed chunk while the inode write lock still orders
+        // publication, including chunks preceding a later partial-write error.
+        // This range is scheduling information only: it does not pin an NVPage
+        // content version and must not authorize worker completion/acknowledgment.
+
         let migration_notify_started = pp::now();
         control.fs.request_nv_migration_for_inode(control.inode_id);
         pp::NV_COMMIT_MIGRATION_NOTIFY
@@ -2534,7 +2868,7 @@ impl Inode {
     /// is unchanged; chunking them needs a re-windowable data source the page-cache
     /// write API does not offer for an in-place bounded read (a P9 refinement,
     /// ledger: `within-file-write-restart`).
-    fn write_rnvpce_at(
+    fn write_rnvpce_native_at(
         &self,
         fs: &Arc<Ext4>,
         offset: usize,
@@ -2648,7 +2982,8 @@ impl Inode {
     ) -> Result<usize> {
         let mut done = 0usize;
         while reader.remain() != 0 {
-            let chunk_len = rnvpce_write_chunk_len(offset + done, reader.remain())?;
+            let chunk_len = rnvpce_write_chunk_len(offset + done, reader.remain())?
+                .min(PAGE_SIZE - (offset + done) % PAGE_SIZE);
             let mut chunk = reader.clone();
             chunk.limit(chunk_len);
             match self.write_rnvpce_at(fs, offset + done, &mut chunk) {
@@ -2679,12 +3014,6 @@ impl Inode {
             let started = pp::now();
             let result = self.write_rnvpce_all_at(&fs, offset, reader);
             if let Ok(written) = &result {
-                if *written != 0 {
-                    let end = offset
-                        .checked_add(*written)
-                        .ok_or_else(|| Error::new(Errno::EOVERFLOW))?;
-                    self.record_file_write(offset as u64..end as u64);
-                }
                 pp::NV_FOREGROUND_TOTAL.record_since(started, *written);
             }
             return result;
@@ -3274,6 +3603,7 @@ impl Inode {
     /// partial last block; expanding is sparse (the gap is a hole that reads as
     /// zeros). Directories are rejected with `EISDIR` (P2 resizes only files).
     pub(super) fn resize(&self, new_size: usize) -> Result<()> {
+        self.drain_async_writes()?;
         self.ensure_native_mutation()?;
         if self.type_ == InodeType::Dir {
             return_errno!(Errno::EISDIR);
@@ -4273,8 +4603,8 @@ impl Inode {
     /// `fdatasync` after one does NOT force its commit — POSIX's "does not flush
     /// modified metadata not needed to read the data."
     pub(super) fn sync_data_and_meta(&self, scope: SyncScope) -> Result<()> {
+        self.drain_async_writes()?;
         let fs = self.fs()?;
-        self.append_file_checkpoint();
         let wait_tid = {
             let mut inner = self.inner.write();
             self.resolve_delalloc_locked(&fs, &mut inner, usize::MAX)?;
@@ -4334,6 +4664,7 @@ impl Inode {
     /// which waits on the commit via `commit_and_wait_running` before issuing
     /// the single barrier (wired in P5), not per inode.
     pub(super) fn sync_data_and_meta_no_barrier(&self) -> Result<()> {
+        self.drain_async_writes()?;
         let fs = self.fs()?;
         let mut inner = self.inner.write();
         self.resolve_delalloc_locked(&fs, &mut inner, usize::MAX)?;

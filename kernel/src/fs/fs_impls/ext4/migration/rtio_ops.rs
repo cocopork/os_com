@@ -122,11 +122,7 @@ impl RtioFilesystemOps for Ext4RtioOps {
         fs.commit_ssd_mapping_batch(fs.rtio_ref().pool(), entries, mappings)
     }
 
-    fn submit_data(
-        &self,
-        submission: RtioSubmission,
-        completion: RtioCompletion,
-    ) -> Result<()> {
+    fn submit_data(&self, submission: RtioSubmission, completion: RtioCompletion) -> Result<()> {
         let fs = self.fs()?;
         let mut batch = IoBatch::new();
         fs.write_segments_on_queue_async(

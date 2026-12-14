@@ -262,8 +262,9 @@ pub struct Ext4 {
     mount_options: Ext4MountOptions,
     rnvpc_mode: RnvpcModeConfig,
     pub(super) cache_pressure: Arc<super::writeback::CachePressure>,
+    pub(super) drains: super::async_drain::DrainWorkers,
     pub(super) rtio: spin::Once<Arc<super::migration::Ext4RtioManager>>,
-    pub(super) allocation_metadata_pager: super::migration::Ext4MetadataPager,
+    pub(super) metadata_writeback_control: super::migration::Ext4MetadataWritebackControl,
     rnvpc_fs_id: u64,
     block_capacity: Arc<Capacity>,
     /// Immutable geometry avoids even a superblock read on allocation.
@@ -327,8 +328,8 @@ impl Ext4 {
     pub(super) fn rnvpc_extend_enabled(&self) -> bool {
         self.rnvpc_mode() == RnvpcMode::RnvpcExtend
     }
-    pub(super) fn allocation_metadata_pager_enabled(&self) -> bool {
-        self.rnvpc_mode.allocation_metadata_pager_enabled()
+    pub(super) fn metadata_writeback_enabled(&self) -> bool {
+        self.rnvpc_mode.metadata_writeback_enabled()
     }
 
     pub(super) fn rnvpc_fs_id(&self) -> u64 {
@@ -631,8 +632,9 @@ impl Ext4 {
             cache_pressure: super::writeback::CachePressure::new(
                 mount_options.pagecache_capacity_pages,
             ),
+            drains: super::async_drain::DrainWorkers::new(rnvpc_mode.mode() == RnvpcMode::RnvpcExtend),
             rtio: spin::Once::new(),
-            allocation_metadata_pager: super::migration::Ext4MetadataPager::new(),
+            metadata_writeback_control: super::migration::Ext4MetadataWritebackControl::new(),
             rnvpc_fs_id,
             block_capacity: Arc::new(Capacity::new(initial_free_blocks)),
             allocation_geometry,
@@ -1945,7 +1947,7 @@ impl Ext4 {
                             AllocIntent::RnvpceForeground | AllocIntent::RnvpceMigration
                         ) {
                             // The capacity ledger is the live rNVPCe aggregate.
-                            // The allocation-metadata pager batches the derived
+                            // The metadata writeback worker batches the derived
                             // superblock count with the group SSD writeback.
                             reservation.consume(allocated_count)?;
                             return Ok(range);
@@ -2810,7 +2812,7 @@ impl Ext4 {
 
     /// Persists only the allocation bitmap words covering one same-group
     /// range. The group gate remains held through the NVM update, preventing a
-    /// same-word allocator or pager handoff from losing this mutation.
+    /// same-word allocator or metadata-writeback transition from losing this mutation.
     pub(super) fn persist_rnvpce_allocation_range(
         &self,
         blocks: Range<Ext4Bid>,
@@ -2920,7 +2922,7 @@ impl Ext4 {
             .map_err(AllocationRangePersistFailure::uncertain)
     }
 
-    /// Writes one exact allocation generation back from the pager context.
+    /// Writes one exact allocation generation from the metadata writeback worker.
     /// NVM remains current until all SSD writes and the device flush
     /// complete; only then are its bitmap chunks released.
     pub(super) fn writeback_rnvpce_allocation_group(

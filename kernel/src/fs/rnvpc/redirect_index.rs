@@ -576,6 +576,11 @@ impl NvExtentEntryLease {
         &self.entry
     }
 
+    /// Conservatively retry this exact leased image after a newer operation.
+    pub(crate) fn redirty_migration(&self) {
+        self.entry.migration_redirtied.store(true, Ordering::Release);
+    }
+
     pub(crate) fn wait_for_writers(&self) {
         self.entry.wait_for_writers();
     }

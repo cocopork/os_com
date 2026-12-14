@@ -889,7 +889,14 @@ fn nv_route_rnvpce_completion_releases_uncached_write() {
 
     assert_eq!(fixture.ext4.migrate_nv_round(4).unwrap(), 4);
     assert_eq!(fixture.ext4.process_nv_completions().unwrap(), 4);
-    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(
+        fixture
+            .ext4
+            .rtio_ref()
+            .reclaim_pending
+            .load(Ordering::Acquire),
+        0
+    );
     let pool = crate::fs::rnvpc::pool().unwrap();
     for page_index in 0..4 {
         assert!(
@@ -924,7 +931,14 @@ fn nv_route_rnvpce_completion_retains_cached_nv() {
 
     assert_eq!(fixture.ext4.migrate_nv_round(4).unwrap(), 4);
     assert_eq!(fixture.ext4.process_nv_completions().unwrap(), 4);
-    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 4);
+    assert_eq!(
+        fixture
+            .ext4
+            .rtio_ref()
+            .reclaim_pending
+            .load(Ordering::Acquire),
+        4
+    );
     let pool = crate::fs::rnvpc::pool().unwrap();
     for page_index in 0..4 {
         assert!(
@@ -934,7 +948,14 @@ fn nv_route_rnvpce_completion_retains_cached_nv() {
     }
 
     assert_eq!(fixture.ext4.help_nv_reclaim(0, 4).unwrap(), 4);
-    assert_eq!(fixture.ext4.rtio_ref().reclaim_pending.load(Ordering::Acquire), 0);
+    assert_eq!(
+        fixture
+            .ext4
+            .rtio_ref()
+            .reclaim_pending
+            .load(Ordering::Acquire),
+        0
+    );
 }
 
 fn nv_route_rnvpce_same_group_entries_submit_independently() {
@@ -2214,7 +2235,13 @@ fn nv_route_rnvpce_reservation_abort_wakes_writer() {
         worker_state.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
     })
     .spawn();
-    while fixture.ext4.rtio_ref().capacity_waiters.load(Ordering::Acquire) == 0 {
+    while fixture
+        .ext4
+        .rtio_ref()
+        .capacity_waiters
+        .load(Ordering::Acquire)
+        == 0
+    {
         crate::thread::Thread::yield_now();
     }
     for _ in 0..32 {

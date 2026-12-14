@@ -534,6 +534,25 @@ impl Rnvpc {
         Ok(())
     }
 
+    /// Resolve redirects backed by existing written blocks with one control
+    /// publication per batch. The migration leases exclude target replacement.
+    pub(crate) fn publish_reused_mappings(
+        &self,
+        mappings: &[(&NvExtentEntryLease, Vec<Range<u64>>)],
+    ) -> Result<()> {
+        let records = mappings.iter().map(|(lease, _)| {
+            lease.entry().record_snapshot()?.with_latest_state(NvRedirectLatestState::NvLatestSsdMapped)
+        }).collect::<Result<Vec<_>>>()?;
+        self.persist.publish_redirect_extents(&records, None)?;
+        for (lease, runs) in mappings {
+            let entry = lease.entry();
+            entry.publish_ssd_mapping_runs(runs)
+                .and_then(|_| entry.publish_latest_state(NvRedirectLatestState::NvLatestSsdMapped))
+                .inspect_err(|_| self.persist.latch_publication_uncertain())?;
+        }
+        Ok(())
+    }
+
     /// Records that the native EXT4 tree now contains the SSD mapping for a
     /// migration range. The physical block remains volatile here; recovery
     /// resolves it from the native tree.
@@ -880,12 +899,12 @@ impl Rnvpc {
             .map(DirtyNvExtentEntry::new)
             .map(|entry| entry.map(Arc::new))
             .collect::<Result<Vec<_>>>()?;
+        let mut head = 0;
         for (entry, record) in new_entries.iter().zip(&records) {
             if record.latest_state()? == NvRedirectLatestState::NvLatestSsdMapped {
-                let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
-                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
-                entry.publish_ssd_mapping_start(prepared[offset].2)?;
+                entry.publish_ssd_mapping_start(prepared[head].2)?;
             }
+            head += usize::from(record.page_count());
         }
         let mut owners_installed = 0usize;
         for entry in &new_entries {
@@ -1123,12 +1142,12 @@ impl Rnvpc {
                 return Err(error);
             }
         };
+        let mut head = 0;
         for (entry, record) in entries.iter().zip(&records) {
             if record.latest_state()? == NvRedirectLatestState::NvLatestSsdMapped {
-                let offset = usize::try_from(record.logical_start() - prepared[0].1.page_index)
-                    .map_err(|_| Error::new(Errno::EOVERFLOW))?;
-                entry.publish_ssd_mapping_start(prepared[offset].2)?;
+                entry.publish_ssd_mapping_start(prepared[head].2)?;
             }
+            head += usize::from(record.page_count());
         }
         let data_slots = prepared
             .iter()

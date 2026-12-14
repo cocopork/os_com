@@ -62,7 +62,9 @@ impl<T> ReclaimQueueSet<T> {
     }
 
     pub(crate) fn worker_ready_units(&self, worker_id: usize) -> Option<usize> {
-        self.queues.get(worker_id).map(ReclaimReadyQueue::ready_units)
+        self.queues
+            .get(worker_id)
+            .map(ReclaimReadyQueue::ready_units)
     }
 
     pub(crate) fn total_ready_units(&self) -> usize {

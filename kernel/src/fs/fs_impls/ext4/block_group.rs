@@ -727,7 +727,7 @@ impl BlockGroup {
     }
 
     /// Writes the immutable block-allocation after-image captured by the
-    /// pager. Concurrent in-memory allocation may redirty the group, but
+    /// metadata writeback worker. Concurrent in-memory allocation may redirty the group, but
     /// cannot change these bytes.
     pub(super) fn write_allocation_bitmap_snapshot(
         &self,
@@ -2129,7 +2129,7 @@ mod tests {
     }
 
     #[ktest]
-    fn rnvpce_pager_group_foreground_redirties_inflight_snapshot() {
+    fn rnvpce_metadata_writeback_foreground_redirties_inflight_snapshot() {
         let mut state = AllocationWritebackState::new_dirty();
         let generation = state.begin().unwrap();
         assert!(state.permits_foreground_allocation());
@@ -2139,7 +2139,7 @@ mod tests {
     }
 
     #[ktest]
-    fn rnvpce_pager_group_old_completion_cannot_finish_new_writeback() {
+    fn rnvpce_metadata_writeback_old_completion_cannot_finish_new_writeback() {
         let mut state = AllocationWritebackState::new_dirty();
         let old = state.begin().unwrap();
         assert!(state.abort(old));

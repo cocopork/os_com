@@ -32,6 +32,9 @@ pub(crate) struct MigrationBatch {
     /// callback runs with local IRQs disabled and therefore must not acquire
     /// the sleepable `nv_entry_leases` mutex.
     migration_io_entries: Vec<Arc<DirtyNvExtentEntry>>,
+    /// One sample per NV entry lease in submission order.
+    pub(super) checkpoint_versions:
+        Mutex<Vec<Option<(Arc<super::super::inode::Inode>, core::ops::Range<u64>, u64)>>>,
     jobs: SpinLock<Vec<CompletionJob>, LocalIrqDisabled>,
 }
 
@@ -61,6 +64,7 @@ impl MigrationBatch {
             migration_leases: Mutex::new(Some(migration_leases)),
             nv_entry_leases: Mutex::new(Some(nv_entry_leases)),
             migration_io_entries,
+            checkpoint_versions: Mutex::new(Vec::new()),
             jobs: SpinLock::new(Vec::with_capacity(data_requests)),
         })
     }

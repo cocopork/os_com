@@ -31,6 +31,7 @@ use self::fs_type::Ext4Type;
 use crate::fs::vfs::registry;
 
 mod allocator;
+mod async_drain;
 mod block_group;
 mod checksum;
 mod feature;

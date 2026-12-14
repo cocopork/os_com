@@ -452,6 +452,8 @@ pub(crate) struct Rnvpc {
     objects: ObjectTable,
     // Diagnostic total only. Admission/freeing uses the slot-protected pins.
     pinned_frames: AtomicUsize,
+    staged_data_pages: AtomicUsize,
+    staging_waiters: WaitQueue,
     extent_mutation_epoch: AtomicU64,
     #[cfg(ktest)]
     extent_field_update_sessions: AtomicU64,
@@ -794,6 +796,8 @@ impl Rnvpc {
             config,
             objects,
             pinned_frames: AtomicUsize::new(0),
+            staged_data_pages: AtomicUsize::new(0),
+            staging_waiters: WaitQueue::new(),
             publication_contexts: Mutex::new(BTreeMap::new()),
             repair_workspace: Mutex::new(RepairWorkspace::new(config.meta_reserve_pages())),
             pending_extent_index: PendingExtentIndex::new(),
@@ -6873,5 +6877,165 @@ mod allocation_tests {
         pool.release_wal_pages(1);
         assert_eq!(pool.stats().free_pages, 8);
         drop(control);
+    }
+}
+
+/// Owns a bounded staging slot until redirect publication transfers ownership.
+pub(crate) struct ForegroundStagedPage {
+    pool: Arc<Rnvpc>,
+    id: NvPageId,
+    adopted: bool,
+}
+
+impl Rnvpc {
+    pub(crate) fn wait_for_staging_slot(&self) -> Result<()> {
+        let limit = self.config.data_limit_pages() / 2;
+        if limit == 0 {
+            return_errno!(Errno::ENOSPC);
+        }
+        // Retry outside the queue to observe shutdown and worker errors.
+        match self.staging_waiters.pause_until_or_timeout(
+            || (self.staged_data_pages.load(Ordering::Acquire) < limit).then_some(()),
+            &Duration::from_millis(100),
+        ) {
+            Err(error) if error.error() == Errno::ETIME => Ok(()),
+            result => result,
+        }
+    }
+
+    fn release_staging_slot(&self) {
+        if self.staged_data_pages.fetch_sub(1, Ordering::AcqRel) == self.config.data_limit_pages() / 2 {
+            self.staging_waiters.wake_all();
+        }
+    }
+
+    pub(crate) fn stage_foreground_page(self: &Arc<Self>) -> Result<ForegroundStagedPage> {
+        // The checkpoint writer needs a destination even when every staged
+        // page belongs to a different inode.
+        let limit = self.config.data_limit_pages() / 2;
+        self.staged_data_pages.fetch_update(Ordering::AcqRel, Ordering::Acquire,
+            |used| (used < limit).then_some(used + 1))
+            .map_err(|_| Error::new(Errno::EAGAIN))?;
+        let mut reservation = self.reserve_native_data_pages(1).inspect_err(|_| {
+            self.release_staging_slot();
+        })?;
+        let id = reservation.pages.pop().ok_or_else(|| Error::new(Errno::EUCLEAN))?;
+        let page = ForegroundStagedPage {
+            pool: self.clone(),
+            id,
+            adopted: false,
+        };
+        page.pool.backend.zero_page_range(id, 0, PAGE_SIZE)?;
+        Ok(page)
+    }
+}
+
+impl ForegroundStagedPage {
+    /// Update resident slots under entry write guards. Keep the guards until
+    /// the shared persistence fence completes, including for sparse overwrites.
+    pub(crate) fn overwrite_batch(
+        pages: &[(&Self, u64, &super::redirect_index::NvExtentWriteGuard)],
+    ) -> Result<()> {
+        use ostd::mm::io::util::HasVmReaderWriter;
+        let Some((first, _, _)) = pages.first() else { return Ok(()); };
+        let pool = &first.pool;
+        pool.ensure_publication_certain()?;
+        let mut slots = Vec::with_capacity(pages.len());
+        for (page, logical, guard) in pages {
+            let entry = guard.entry();
+            if !Arc::ptr_eq(pool, &page.pool) || page.adopted || !entry.logical_range().contains(logical) {
+                return_errno!(Errno::EINVAL);
+            }
+            let slot = usize::try_from(entry.nv_slot_range().start + (*logical - entry.logical_start()))
+                .map_err(|_| Error::new(Errno::EOVERFLOW))?;
+            let source = pool.backend.data_page_segment(page.id)?;
+            let mut reader = source.reader().to_fallible();
+            if pool.backend.copy_from_reader(NvPageId::try_from(slot)?, 0, &mut reader, PAGE_SIZE)? != PAGE_SIZE {
+                return_errno!(Errno::EIO);
+            }
+            slots.push(slot);
+        }
+        pool.persist.persist_data_slots(&slots)
+    }
+
+    /// Zero as the SSD target means rTIO still has to resolve the native
+    /// extent. No SSD address is part of the durable logical-to-NV mapping.
+    pub(crate) fn publish_batch(
+        pages: &mut [(&mut Self, PageKey)],
+        publish_metadata: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let Some((first, first_key)) = pages.first() else { return publish_metadata(); };
+        let pool = first.pool.clone();
+        pool.ensure_publication_certain()?;
+        let mut slots = Vec::with_capacity(pages.len());
+        for (page, key) in pages.iter() {
+            if key.fs_id != first_key.fs_id || key.inode != first_key.inode
+                || page.adopted || !Arc::ptr_eq(&pool, &page.pool) {
+                return_errno!(Errno::EINVAL);
+            }
+            slots.push((page.id, *key, 0));
+        }
+        let entries = pool.publish_redirect_entries(&slots, 1, None)?;
+        for (page, _) in pages.iter_mut() { page.adopted = true; }
+        // Once a redirect is durable its slot must never return to staging.
+        // A failed inode commit needs recovery before another publication.
+        publish_metadata().and_then(|_| pool.activate_redirect_entries(&entries)).inspect_err(|_| {
+            pool.persist.latch_publication_uncertain();
+        })
+    }
+
+    pub(crate) fn write_all(&mut self, input: &[u8]) -> Result<()> {
+        if input.len() != PAGE_SIZE {
+            return_errno!(Errno::EINVAL);
+        }
+        self.pool.backend.write_page(self.id, input)
+    }
+
+    pub(crate) fn zero_all(&mut self) -> Result<()> {
+        self.pool.backend.zero_page_range(self.id, 0, PAGE_SIZE)
+    }
+
+    pub(crate) fn read_all(&self, output: &mut [u8]) -> Result<()> {
+        if output.len() != PAGE_SIZE {
+            return_errno!(Errno::EINVAL);
+        }
+        self.pool.backend.read_page(self.id, output)
+    }
+
+    pub(crate) fn copy_from_reader(
+        &mut self,
+        offset: usize,
+        reader: &mut VmReader,
+        len: usize,
+    ) -> Result<usize> {
+        if offset > PAGE_SIZE || len > PAGE_SIZE - offset {
+            return_errno!(Errno::EINVAL);
+        }
+        self.pool
+            .backend
+            .copy_from_reader(self.id, offset, reader, len)
+    }
+
+    pub(crate) fn copy_to_writer(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        len: usize,
+    ) -> Result<usize> {
+        if offset > PAGE_SIZE || len > PAGE_SIZE - offset {
+            return_errno!(Errno::EINVAL);
+        }
+        self.pool
+            .backend
+            .copy_to_writer(self.id, offset, writer, len)
+    }
+}
+
+impl Drop for ForegroundStagedPage {
+    fn drop(&mut self) {
+        if !self.adopted && !self.pool.persist.publication_uncertain() {
+            let _ = self.pool.free_native_data_range(self.id.index()..self.id.index() + 1);
+        }
+        self.pool.release_staging_slot();
     }
 }

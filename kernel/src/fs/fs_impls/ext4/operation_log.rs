@@ -21,10 +21,74 @@ pub(super) enum FileOperation {
     Checkpoint { sequence: u64 },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct VersionedFileOperation {
+    pub(super) version: u64,
+    pub(super) operation: FileOperation,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct FileCheckpointBatch {
+    /// Identity only: this does not preserve data or prove durability.
+    pub(super) data_version: u64,
+    pub(super) versioned_operations: Vec<VersionedFileOperation>,
     pub(super) sequence: u64,
     pub(super) operations: Vec<FileOperation>,
+}
+
+fn range_updated(entries: &[VersionedFileOperation], range: &Range<u64>, version: u64) -> bool {
+    entries.iter().any(|entry| {
+        if entry.version <= version {
+            return false;
+        }
+        match &entry.operation {
+            FileOperation::Write { range: newer } | FileOperation::Truncate { range: newer } => {
+                range.start < newer.end && newer.start < range.end
+            }
+            FileOperation::Checkpoint { .. } => false,
+        }
+    })
+}
+
+/// Retains ownership until the sole consumer explicitly confirms success.
+/// These range batches describe live work; they are not recovery records.
+#[derive(Debug, Default)]
+pub(super) struct FileCheckpointQueue {
+    pending: Vec<FileCheckpointBatch>,
+    claimed: bool,
+}
+
+impl FileCheckpointQueue {
+    pub(super) fn range_updated_since(&self, range: &Range<u64>, version: u64) -> bool {
+        self.pending
+            .iter()
+            .any(|batch| range_updated(&batch.versioned_operations, range, version))
+    }
+
+    pub(super) fn push(&mut self, batch: FileCheckpointBatch) {
+        self.pending.push(batch);
+    }
+
+    pub(super) fn claim(&mut self) -> Option<FileCheckpointBatch> {
+        if self.claimed {
+            return None;
+        }
+        let batch = self.pending.first()?.clone();
+        self.claimed = true;
+        Some(batch)
+    }
+
+    /// Failure releases the claim while retaining the same oldest batch.
+    pub(super) fn finish(&mut self, sequence: u64, success: bool) -> bool {
+        if !self.claimed || self.pending.first().map(|b| b.sequence) != Some(sequence) {
+            return false;
+        }
+        if success {
+            self.pending.remove(0);
+        }
+        self.claimed = false;
+        true
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,9 +105,26 @@ pub(super) struct FileOperationLog {
     entries: Vec<FileOperation>,
     next_sequence: u64,
     bytes: usize,
+    data_version: u64,
+    versioned_entries: Vec<VersionedFileOperation>,
 }
 
 impl FileOperationLog {
+    /// Retires scheduling history after the serialized latest view is durable.
+    pub(super) fn retire_durable_view(&mut self) {
+        self.entries.clear();
+        self.versioned_entries.clear();
+        self.bytes = 0;
+    }
+
+    pub(super) fn range_updated_since(&self, range: &Range<u64>, version: u64) -> bool {
+        range_updated(&self.versioned_entries, range, version)
+    }
+
+    pub(super) fn data_version(&self) -> u64 {
+        self.data_version
+    }
+
     pub(super) fn append_write(&mut self, range: Range<u64>) {
         self.append(FileOperation::Write { range });
     }
@@ -76,6 +157,7 @@ impl FileOperationLog {
             return Vec::new();
         };
         let drained: Vec<_> = self.entries.drain(..=marker).collect();
+        self.versioned_entries.drain(..=marker);
         self.bytes = self
             .entries
             .len()
@@ -84,10 +166,24 @@ impl FileOperationLog {
     }
 
     pub(super) fn seal_checkpoint(&mut self, sequence: u64) -> Option<FileCheckpointBatch> {
+        let versioned_prefix = self
+            .entries
+            .iter()
+            .position(|entry| *entry == FileOperation::Checkpoint { sequence })
+            .map(|marker| self.versioned_entries[..=marker].to_vec())
+            .unwrap_or_default();
         let raw = self.take_before_checkpoint(sequence);
         if raw.is_empty() {
             return None;
         }
+        let versioned_operations: Vec<_> = versioned_prefix
+            .into_iter()
+            .filter(|entry| !matches!(entry.operation, FileOperation::Checkpoint { .. }))
+            .collect();
+        let data_version = versioned_operations
+            .last()
+            .map(|entry| entry.version)
+            .unwrap_or(self.data_version);
         let operations = coalesce_file_operations(
             &raw.into_iter()
                 .filter(|entry| !matches!(entry, FileOperation::Checkpoint { .. }))
@@ -97,6 +193,8 @@ impl FileOperationLog {
             return None;
         }
         Some(FileCheckpointBatch {
+            data_version,
+            versioned_operations,
             sequence,
             operations,
         })
@@ -127,6 +225,16 @@ impl FileOperationLog {
         // The ordering fence belongs to the production publication path.  The
         // log itself remains a pure data structure so its merge behavior can
         // be tested without architecture-specific persistence instructions.
+        if !matches!(operation, FileOperation::Checkpoint { .. }) {
+            self.data_version = self
+                .data_version
+                .checked_add(1)
+                .expect("file data version exhausted");
+        }
+        self.versioned_entries.push(VersionedFileOperation {
+            version: self.data_version,
+            operation: operation.clone(),
+        });
         self.entries.push(operation);
         self.bytes = self
             .bytes
@@ -179,7 +287,13 @@ fn add_write_range(result: &mut Vec<FileOperation>, range: Range<u64>) {
         return;
     }
     let mut merged = range;
-    let mut index = 0;
+    // A later write can recreate data removed by truncate. Merge and sort
+    // only writes after the last operation that must precede this write.
+    let start = result
+        .iter()
+        .rposition(|op| !matches!(op, FileOperation::Write { .. }))
+        .map_or(0, |index| index + 1);
+    let mut index = start;
     while index < result.len() {
         let FileOperation::Write { range: current } = &result[index] else {
             index += 1;
@@ -194,7 +308,7 @@ fn add_write_range(result: &mut Vec<FileOperation>, range: Range<u64>) {
         result.remove(index);
     }
     result.push(FileOperation::Write { range: merged });
-    result.sort_by_key(|entry| match entry {
+    result[start..].sort_by_key(|entry| match entry {
         FileOperation::Write { range } | FileOperation::Truncate { range } => range.start,
         FileOperation::Checkpoint { .. } => u64::MAX,
     });
@@ -227,6 +341,27 @@ fn subtract_range(result: &mut Vec<FileOperation>, removed: Range<u64>) {
     }
     *result = replacement;
     result.push(FileOperation::Truncate { range: removed });
+}
+
+#[cfg(test)]
+mod replay_order_tests {
+    use super::*;
+
+    #[test]
+    fn later_write_recreates_truncated_bytes() {
+        let mut log = FileOperationLog::default();
+        log.append_write(0..8);
+        log.append_truncate(4..8);
+        log.append_write(2..6);
+        assert_eq!(
+            log.coalesced(),
+            vec![
+                FileOperation::Write { range: 0..4 },
+                FileOperation::Truncate { range: 4..8 },
+                FileOperation::Write { range: 2..6 },
+            ]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +413,17 @@ mod tests {
         assert_eq!(
             log.seal_checkpoint(sequence),
             Some(FileCheckpointBatch {
+                data_version: 2,
+                versioned_operations: vec![
+                    VersionedFileOperation {
+                        version: 1,
+                        operation: FileOperation::Write { range: 0..4 }
+                    },
+                    VersionedFileOperation {
+                        version: 2,
+                        operation: FileOperation::Write { range: 4..8 }
+                    },
+                ],
                 sequence,
                 operations: vec![FileOperation::Write { range: 0..8 }],
             })
@@ -334,5 +480,57 @@ mod tests {
         assert_eq!(log.take_pending_checkpoint().unwrap().sequence, first);
         assert_eq!(log.take_pending_checkpoint().unwrap().sequence, second);
         assert_eq!(log.take_pending_checkpoint(), None);
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_queue_tests {
+    use super::*;
+
+    #[test]
+    fn retries_oldest_and_rejects_out_of_order_confirmation() {
+        let mut queue = FileCheckpointQueue::default();
+        for sequence in 0..2 {
+            queue.push(FileCheckpointBatch {
+                data_version: sequence + 1,
+                versioned_operations: Vec::new(),
+                sequence,
+                operations: alloc::vec![FileOperation::Write { range: 0..4096 }],
+            });
+        }
+        assert_eq!(queue.claim().unwrap().sequence, 0);
+        assert!(queue.claim().is_none());
+        assert!(!queue.finish(1, true));
+        assert!(queue.finish(0, false));
+        assert_eq!(queue.claim().unwrap().sequence, 0);
+        assert!(queue.finish(0, true));
+        assert!(!queue.finish(0, true));
+        assert_eq!(queue.claim().unwrap().sequence, 1);
+        assert!(queue.finish(1, true));
+        assert!(queue.claim().is_none());
+    }
+}
+
+#[cfg(test)]
+mod data_version_tests {
+    use super::*;
+    #[test]
+    fn partial_overwrite_and_retry_keep_identity() {
+        let mut log = FileOperationLog::default();
+        let mut queue = FileCheckpointQueue::default();
+        log.append_write(0..4096);
+        let marker = log.append_checkpoint();
+        queue.push(log.seal_checkpoint(marker).unwrap());
+        let batch = queue.claim().unwrap();
+        log.append_write(4096..8192);
+        assert!(!log.range_updated_since(&(0..4096), batch.data_version));
+        log.append_write(2048..3072);
+        assert!(log.range_updated_since(&(0..4096), batch.data_version));
+        assert!(!log.range_updated_since(&(0..2048), batch.data_version));
+        let marker = log.append_checkpoint();
+        queue.push(log.seal_checkpoint(marker).unwrap());
+        assert!(queue.range_updated_since(&(0..4096), batch.data_version));
+        assert!(queue.finish(batch.sequence, false));
+        assert_eq!(queue.claim(), Some(batch));
     }
 }

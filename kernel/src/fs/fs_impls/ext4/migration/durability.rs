@@ -10,8 +10,10 @@ use super::{super::pipeline_profile as pp, batch::MigrationBatch, worker::Durabl
 use crate::{
     fs::{
         fs_impls::ext4::fs::Ext4,
-        rnvpc::batch_metrics::{self, Phase},
-        rnvpc::rtio::RtioFilesystemOps,
+        rnvpc::{
+            batch_metrics::{self, Phase},
+            rtio::RtioFilesystemOps,
+        },
     },
     prelude::*,
 };
@@ -112,7 +114,9 @@ impl DurabilityArbiter {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
         if let Some(worker_id) = contender {
-            fs.rtio_ref().profile().record_leader_attempt(worker_id, won);
+            fs.rtio_ref()
+                .profile()
+                .record_leader_attempt(worker_id, won);
         }
         if !won {
             return Ok(0);
