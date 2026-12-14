@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # =========================================================================
-#  宏测试 harness：SQLite speedtest1（五档 writeback profile × sata/nvme）
+#  SQLite CLI smoke harness（多档 filesystem profile × sata/nvme）
 # =========================================================================
 #
 # 口径与 fio 基线（aster-ext4-baseline-test/run-baseline.sh）对齐：
 #   device : sata (/dev/sda4) | nvme (/dev/nvme3n1p2)   真盘，每轮重新 mke2fs
 #   fs     : 与 fio 基线一致的五档 writeback profile
-#   size   : speedtest1 --size（默认 1000）；可用 --sizes 做多档
+#   size   : 键查询数（默认 1000）；可用 --sizes 做多档
 #   runs   : 同一配置重复轮数（默认 3；每轮重建库文件）
 #
 #  测试点 = device × fs × size
@@ -59,7 +59,9 @@ RNVPC_KCMD="rnvpc_size=256M rnvpc_meta_reserve=64M rnvpc_data_limit=192M rnvpc_s
 NJMB="on"
 NJWB="on"
 
-declare -A DEVICE_PATHS=([sata]="/dev/sda4" [nvme]="/dev/nvme3n1p2")
+NVME_DEVICE="${SQLITE_NVME_DEVICE:-/dev/nvme1n1p2}"
+SQLITE_QEMU_DEVICE_ARGS="-drive if=none,format=raw,id=x2,file=${NVME_DEVICE} -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x2,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+declare -A DEVICE_PATHS=([sata]="/dev/sda4" [nvme]="${NVME_DEVICE}")
 DEVICES="sata,nvme"
 # 与 fio writeback 矩阵一致的五档；真实 rnvpc/rnvpc_extend 仍可显式指定。
 FS_LIST_STR="ext2like_sync,ext4_sync,ext2like_nomerge,ext4,ext4_nomerge"
@@ -71,6 +73,12 @@ TIMESTAMP=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --devices)   DEVICES="$2"; shift 2 ;;
+        --nvme-device)
+            NVME_DEVICE="$2"
+            DEVICE_PATHS[nvme]="$NVME_DEVICE"
+            SQLITE_QEMU_DEVICE_ARGS="-drive if=none,format=raw,id=x2,file=${NVME_DEVICE} -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x2,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+            shift 2
+            ;;
         --fs)        FS_LIST_STR="$2"; shift 2 ;;
         --sizes)     SIZES="$2"; shift 2 ;;
         --runs)      RUNS="$2"; shift 2 ;;
@@ -115,7 +123,7 @@ PARSE_SCRIPT="${TEST_DIR_CTR}/parse-sqlite.py"
 SUMMARY_CSV="${RESULTS_DIR}/summary.csv"
 
 if [[ "$DRY_RUN" == true ]]; then
-    echo "=== DRY-RUN: SQLite speedtest1 宏测试 ==="
+    echo "=== DRY-RUN: SQLite CLI smoke ==="
     echo "smp=${SMP} mem=${MEM} timeout=${TIMEOUT_SEC}s runs=${RUNS} sizes=${SIZES}"
     echo "fs=${FS_LIST_STR} wr-capacity=${WRCAP_MB}MiB"
     echo "rnvpc kcmd: ${RNVPC_KCMD}"
@@ -171,6 +179,7 @@ if [[ ! -f /.dockerenv ]]; then
         asterinas/asterinas:0.18.0-20260618 \
         bash "${TEST_DIR_CTR}/run-sqlite.sh" \
             --devices "$DEVICES" --fs "$FS_LIST_STR" --sizes "$SIZES" \
+            --nvme-device "$NVME_DEVICE" \
             --runs "$RUNS" --timeout "$TIMEOUT_SEC" --smp "$SMP" \
             --njmb "$NJMB" --njwb "$NJWB" --wr-capacity-mb "$WRCAP_MB" \
             --rnvpc-kcmd "$RNVPC_KCMD" --timestamp "$TIMESTAMP" \
@@ -209,9 +218,9 @@ prep_disk() {
         truncate -s 2G "${build_dir}/ext2.img"
         mke2fs -t ext2 -F -O ^ext_attr -O ^resize_inode -O ^dir_index "${build_dir}/ext2.img" 2>/dev/null || true
     fi
-    if [ ! -f "${build_dir}/xfstests_scratch.img" ]; then
-        truncate -s 256M "${build_dir}/xfstests_scratch.img"
-        mke2fs -F -q -t ext4 -b 4096 "${build_dir}/xfstests_scratch.img" 2>/dev/null || true
+    if [ ! -f "${build_dir}/xfstests_test.img" ]; then
+        truncate -s 256M "${build_dir}/xfstests_test.img"
+        mke2fs -F -q -t ext4 -b 4096 "${build_dir}/xfstests_test.img" 2>/dev/null || true
     fi
     sync
 }
@@ -220,14 +229,15 @@ build_kernel() {
     echo "[build] compiling Asterinas kernel (make kernel, RELEASE=${RELEASE})..."
     cd "${REPO_CTR}"
     make kernel "BENCHMARK=sqlite/${BENCHMARK_JOB_NAME}" "RELEASE=${RELEASE}" \
-        "RNVPC_KCMD=${RNVPC_KCMD}" >> "${LOGS_DIR}/build_kernel.log" 2>&1
+        "RNVPC_KCMD=${RNVPC_KCMD}" \
+        "QEMU_EXTRA_ARGS=${SQLITE_QEMU_DEVICE_ARGS}" >> "${LOGS_DIR}/build_kernel.log" 2>&1
     echo "[build] done."
 }
 
 run_matrix() {
     echo ""
     echo "================================================================"
-    echo "  SQLite speedtest1 宏测试 (smp=${SMP})  points=${N_POINTS} × runs=${RUNS}"
+    echo "  SQLite CLI smoke (smp=${SMP})  points=${N_POINTS} × runs=${RUNS}"
     echo "================================================================"
     : > "${ASTER_LOG}"
     for dev in "${DEVICE_LIST[@]}"; do
@@ -242,14 +252,18 @@ run_matrix() {
             XFSTESTS_TEST_CACHE="none" \
             XFSTESTS_TEST_AIO="threads" \
             ATTACH_XFSTESTS_IMAGES=true \
-            NETDEV=none \
+            set +e
             timeout "${TIMEOUT_SEC}" make run_kernel \
                 "BENCHMARK=sqlite/${BENCHMARK_JOB_NAME}" \
                 "BENCHMARK_ARGS=${dev} ${fs} ${sz} ${RUNS} ${NJMB} ${NJWB} ${WRCAP_MB}" \
                 "RELEASE=${RELEASE}" \
                 "SMP=${SMP}" \
                 "MEM=${MEM}" \
-                "RNVPC_KCMD=${RNVPC_KCMD}" >> "${ASTER_LOG}" 2>&1 || true
+                "RNVPC_KCMD=${RNVPC_KCMD}" \
+                "QEMU_EXTRA_ARGS=-drive if=none,format=raw,id=x2,file=${dev_path} -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x2,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off" >> "${ASTER_LOG}" 2>&1
+            local qemu_rc=$?
+            set -e
+            echo "[sqlite] qemu_rc=${qemu_rc} tag=${tag}" | tee -a "${ASTER_LOG}"
             cp "${REPO_CTR}/qemu-serial.log" "${LOGS_DIR}/qemu-serial-${tag}.log" 2>/dev/null || true
             echo "[sqlite] --- round done: ${tag} ---"
         done; done
@@ -266,10 +280,10 @@ parse_summary() {
 
 write_run_config() {
     cat > "${RESULTS_DIR}/run-config.txt" <<EOF
-test=sqlite-speedtest1
+test=sqlite-builtin-smoke
 timestamp=${TIMESTAMP}
 devices=${DEVICES}
-device_paths=sata:/dev/sda4,nvme:/dev/nvme3n1p2
+device_paths=sata:/dev/sda4,nvme:${NVME_DEVICE}
 profiles=${FS_LIST_STR}
 profile.ext2like_sync=nojournal,wb_sync_wait=on
 profile.ext4_sync=journal,wb_sync_wait=on
@@ -278,7 +292,7 @@ profile.ext4=journal,async,merge
 profile.ext4_nomerge=journal,wb_merge=off
 mkfs.common=ext4,block_size=4096,inode_size=256,extent,filetype,no_metadata_csum,no_dir_index,no_64bit,no_flex_bg,no_inline_data
 mkfs.nojournal_extra=no_has_journal
-benchmark=sqlite-speedtest1
+benchmark=sqlite3-builtin-query
 integrity_check=PRAGMA_integrity_check
 sizes=${SIZES}
 runs=${RUNS}
@@ -312,5 +326,5 @@ echo "================================================================"
 echo " 完成。结果目录（宿主）："
 echo "   ${IMPL_DIR_HOST}/test/sqlite-test/results/${TIMESTAMP}_sqlite-macro/"
 echo "     summary.csv              每轮 status/耗时/integrity/crash_tail"
-echo "     logs/baseline_run.log    全部轮次（speedtest1 原始输出在里面）"
+echo "     logs/baseline_run.log    全部轮次的 guest/QEMU 输出"
 echo "================================================================"

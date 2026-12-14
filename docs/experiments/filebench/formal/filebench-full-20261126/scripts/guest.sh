@@ -22,7 +22,7 @@ case "$MODE" in
         ;;
     rnvpce)
         OPTIONS="delalloc,rnvpc=off,rnvpc_extend=on,rtio=on,pagecache_capacity_mb=64"
-        TOTAL_DATA_CACHE_MIB=576
+        TOTAL_DATA_CACHE_MIB=256
         ;;
     *) fail invalid-mode ;;
 esac

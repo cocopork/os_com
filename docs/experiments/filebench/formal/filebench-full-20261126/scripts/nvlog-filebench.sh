@@ -121,7 +121,7 @@ echo "filebench workload loaded"
 run $runtime
 EOF
 
-echo "FILEBENCH_CONFIG case=$case_name device=$device mode=nvlog workload=$workload threads=16 nfiles=$nfiles filesize_kib=$filesize_kib filesize_distribution=fixed runtime_s=$runtime total_data_cache_mib=576"
+echo "FILEBENCH_CONFIG case=$case_name device=$device mode=nvlog workload=$workload threads=16 nfiles=$nfiles filesize_kib=$filesize_kib filesize_distribution=fixed runtime_s=$runtime total_data_cache_mib=320"
 sync
 echo 3 >/proc/sys/vm/drop_caches
 filebench_status=1

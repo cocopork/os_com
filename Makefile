@@ -5,6 +5,9 @@
 # Global build options.
 TARGET_ARCH ?= x86_64
 BENCHMARK ?= none
+BENCHMARK_ARGS ?=
+RNVPC_KCMD ?=
+QEMU_EXTRA_ARGS ?=
 BOOT_METHOD ?= grub-rescue-iso
 BOOT_PROTOCOL ?= multiboot2
 ENABLE_KVM ?= 1
@@ -110,6 +113,12 @@ CARGO_OSDK_BUILD_ARGS += --kcmd-args="ext4.power_protected=$(EXT4_POWER_PROTECTE
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="ext4.node_cache=$(EXT4_NODE_CACHE)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="ext4.node_cache_stats=$(EXT4_NODE_CACHE_STATS)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="console=$(CONSOLE)"
+ifneq ($(strip $(RNVPC_KCMD)),)
+CARGO_OSDK_BUILD_ARGS += --kcmd-args="$(RNVPC_KCMD)"
+endif
+ifneq ($(strip $(QEMU_EXTRA_ARGS)),)
+CARGO_OSDK_BUILD_ARGS += --qemu-args="$(QEMU_EXTRA_ARGS)"
+endif
 CARGO_OSDK_TEST_ARGS :=
 
 ifeq ($(AUTO_TEST), conformance)
@@ -157,7 +166,7 @@ endif
 
 # If the BENCHMARK is set, we will run the benchmark in the kernel mode.
 ifneq ($(BENCHMARK), none)
-CARGO_OSDK_BUILD_ARGS += --init-args="/benchmark/common/bench_runner.sh $(BENCHMARK) asterinas"
+CARGO_OSDK_BUILD_ARGS += --init-args="/benchmark/common/bench_runner.sh $(BENCHMARK) asterinas $(BENCHMARK_ARGS)"
 endif
 
 ifeq ($(INTEL_TDX), 1)

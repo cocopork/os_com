@@ -1,0 +1,27 @@
+--- a/kernel/src/fs/fs_impls/ext4/inode/mod.rs
++++ b/kernel/src/fs/fs_impls/ext4/inode/mod.rs
+@@ -1890,7 +1890,7 @@
+ 
+     pub(super) fn drain_async_batch(&self) -> Result<()> {
+         let _drain = self.async_drain.write();
+-        self.publish_staged_batch(&self.fs()?, super::async_drain::BATCH_PAGES)?;
++        let n=self.publish_staged_batch(&self.fs()?, super::async_drain::BATCH_PAGES)?; if n>0 {error!("DRAIN_BG ino={} pages={} owner={}",self.ino,n,self.drain_owner.get().unwrap());}
+         Ok(())
+     }
+ 
+@@ -1900,6 +1900,7 @@
+         // the tail and cannot keep fsync waiting indefinitely.
+         let _drain = self.async_drain.write();
+         let mut remaining = self.async_pages.read().order.len();
++        if remaining>0 {error!("DRAIN_SYNC ino={} pages={}",self.ino,remaining);}
+         while remaining != 0 {
+             remaining -= self.publish_staged_batch(&fs, remaining.min(super::async_drain::BATCH_PAGES))?;
+         }
+@@ -2028,6 +2029,7 @@
+                         // free the NV slots already adopted by redirects.
+                         drop(pages);
+                         fs.drains.request_progress()?;
++                        static PRESSURE: AtomicBool = AtomicBool::new(false); if !PRESSURE.swap(true,Ordering::Relaxed) { error!("DRAIN_PRESSURE"); }
+                         if fs.is_shutdown() {
+                             return_errno!(Errno::EIO);
+                         }

@@ -30,14 +30,14 @@ class FilebenchHarnessTests(unittest.TestCase):
                 "workload": "fileserver",
                 "repeat": 1,
                 "threads": 16,
-                "nfiles": 1280,
+                "nfiles": 2048,
                 "filesize_kib": 1024,
                 "filesize_distribution": "fixed",
-                "dataset_mib": 1280,
+                "dataset_mib": 2048,
                 "dram_cache_mib": 64,
-                "nvm_total_mib": 1024,
-                "nv_data_cache_mib": 512,
-                "nv_metadata_reserve_mib": 512,
+                "nvm_total_mib": 256,
+                "nv_data_cache_mib": 256,
+                "nv_metadata_reserve_mib": 0,
                 "virtqueues": 8,
                 "iothreads": 8,
                 "rtio_workers": 0,
@@ -77,20 +77,25 @@ class FilebenchHarnessTests(unittest.TestCase):
         nvlog = (SCRIPT_DIR / "run-nvlog.sh").read_text()
         self.assertIn('[[ $1 == nvme ]] && echo 8 || echo 1', nvlog)
 
-    def test_nvlog_uses_one_gib_nvdimm_and_512_mib_data_area(self):
-        init = (SCRIPT_DIR / "nvlog-guest-init.sh").read_text()
-        self.assertIn("nvpc_sz=131072", init)
+    def test_nvlog_runner_honors_explicit_case_selection(self):
         runner = (SCRIPT_DIR / "run-nvlog.sh").read_text()
-        self.assertIn('NVLOG_NVDIMM_SIZE=${NVLOG_NVDIMM_SIZE:-1026M}', runner)
+        self.assertIn('if [[ -n ${CASES:-} ]]; then', runner)
+        self.assertIn('run_selected_point "$device" "$workload" "$repeat"', runner)
+
+    def test_nvlog_uses_one_256_mib_pool_for_data_and_control_records(self):
+        init = (SCRIPT_DIR / "nvlog-guest-init.sh").read_text()
+        self.assertIn("nvpc_sz=65536", init)
+        runner = (SCRIPT_DIR / "run-nvlog.sh").read_text()
+        self.assertIn('NVLOG_NVDIMM_SIZE=${NVLOG_NVDIMM_SIZE:-258M}', runner)
         self.assertIn('truncate -s "$NVLOG_NVDIMM_SIZE" "$point/nvdimm.img"', runner)
         self.assertIn('size=$NVLOG_NVDIMM_SIZE', runner)
         self.assertIn('cp --reflink=auto "$BUILD_ROOT/rootfs-v5.ext4" "$ROOTFS"', runner)
 
-    def test_all_runners_use_the_1280_mib_low_metadata_file_sets(self):
+    def test_all_runners_use_two_gib_file_sets(self):
         expected = (
-            "fileserver) echo 1280",
-            "varmail) echo 2560",
-            "webserver-10r1w|webserver-1r1w) echo 2560",
+            "fileserver) echo 2048",
+            "varmail) echo 4096",
+            "webserver-10r1w|webserver-1r1w) echo 4096",
             "fileserver) echo 1024",
             "varmail) echo 512",
             "webserver-10r1w|webserver-1r1w) echo 512",
@@ -100,19 +105,20 @@ class FilebenchHarnessTests(unittest.TestCase):
             for contract in expected:
                 self.assertIn(contract, runner, f"{name} missing {contract}")
 
-    def test_case_metadata_records_expanded_nvm_capacity(self):
+    def test_case_metadata_records_256_mib_nvm_budget(self):
         matrix = (SCRIPT_DIR / "run-matrix.sh").read_text()
         nvlog = (SCRIPT_DIR / "run-nvlog.sh").read_text()
-        self.assertIn('nvm_total_mib=0 if mode == "ext4" else 1024', matrix)
-        self.assertIn('nv_data_cache_mib=0 if mode == "ext4" else 512', matrix)
-        self.assertIn('nvm_total_mib=1024, nv_data_cache_mib=512', nvlog)
+        self.assertIn('nvm_total_mib=0 if mode == "ext4" else 256', matrix)
+        self.assertIn('nv_data_cache_mib=0 if mode == "ext4" else 192', matrix)
+        self.assertIn('nv_metadata_reserve_mib=0 if mode == "ext4" else 32', matrix)
+        self.assertIn('nvm_total_mib=256, nv_data_cache_mib=256', nvlog)
 
     def test_guest_logs_record_the_actual_data_cache_capacity(self):
         guest = (SCRIPT_DIR / "guest.sh").read_text()
         nvlog_guest = (SCRIPT_DIR / "nvlog-filebench.sh").read_text()
         self.assertIn('TOTAL_DATA_CACHE_MIB=128', guest)
-        self.assertIn('TOTAL_DATA_CACHE_MIB=576', guest)
-        self.assertIn('total_data_cache_mib=576', nvlog_guest)
+        self.assertIn('TOTAL_DATA_CACHE_MIB=256', guest)
+        self.assertIn('total_data_cache_mib=320', nvlog_guest)
 
 
 if __name__ == "__main__":

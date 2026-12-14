@@ -24,7 +24,7 @@ if ! daxctl list -D | grep -q '"chardev"'; then
 fi
 
 nvpcctl config extend_lru=1 absorb_syn=1 promote_level=4 \
-    demote_before_promote=1 nvpc_lru_evict=1 nvpc_sz=131072 \
+    demote_before_promote=1 nvpc_lru_evict=1 nvpc_sz=65536 \
     rebuild=0 force_start=1
 config_status=$?
 echo "NVLOG_CONFIG_STATUS=$config_status"

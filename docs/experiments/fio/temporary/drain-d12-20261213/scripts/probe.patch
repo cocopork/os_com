@@ -1,0 +1,10 @@
+--- a/kernel/src/fs/fs_impls/ext4/inode/mod.rs
++++ b/kernel/src/fs/fs_impls/ext4/inode/mod.rs
+@@ -2007,6 +2007,7 @@
+             Some(fs.reserve_delayed_ssd_space(fresh.len() as u64)?)
+         };
+         ForegroundStagedPage::overwrite_batch(&resident)?;
++        error!("DRAIN_D12 fresh={} resident={}",fresh.len(),resident.len());
+         ForegroundStagedPage::publish_batch(&mut fresh, || {
+             if let Some(credit) = credit { let _ = credit.transfer(); }
+             if let Some(end) = eof {

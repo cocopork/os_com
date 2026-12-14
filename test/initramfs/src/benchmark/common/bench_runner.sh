@@ -73,7 +73,8 @@ main() {
     # Run the benchmark
     BENCHMARK_SCRIPT=${BENCHMARK_ROOT}/${BENCHMARK_NAME}/run.sh
     chmod +x ${BENCHMARK_SCRIPT}
-    ${BENCHMARK_SCRIPT}
+    shift 2
+    "${BENCHMARK_SCRIPT}" "$@"
 
     # Shutdown explicitly if running on Linux
     if [ "$SYSTEM" = "linux" ]; then

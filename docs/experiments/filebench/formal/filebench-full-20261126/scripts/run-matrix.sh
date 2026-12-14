@@ -23,9 +23,9 @@ queues_for() { [[ $1 == nvme ]] && echo 8 || echo 1; }
 source_for() { [[ $1 == nvme ]] && echo "$SOURCE_NVME" || echo "$SOURCE_SATA"; }
 workload_nfiles() {
     case "$1" in
-        fileserver) echo 1280 ;;
-        varmail) echo 2560 ;;
-        webserver-10r1w|webserver-1r1w) echo 2560 ;;
+        fileserver) echo 2048 ;;
+        varmail) echo 4096 ;;
+        webserver-10r1w|webserver-1r1w) echo 4096 ;;
         *) return 2 ;;
     esac
 }
@@ -152,9 +152,9 @@ row = dict(case=case, device=device, mode=mode, workload=workload, repeat=int(re
            threads=16, nfiles=int(nfiles), filesize_kib=int(filesize_kib),
            dataset_mib=int(dataset_mib), filesize_distribution="fixed",
            dram_cache_mib=128 if mode == "ext4" else 64,
-           nvm_total_mib=0 if mode == "ext4" else 1024,
-           nv_data_cache_mib=0 if mode == "ext4" else 512,
-           nv_metadata_reserve_mib=0 if mode == "ext4" else 512,
+           nvm_total_mib=0 if mode == "ext4" else 256,
+           nv_data_cache_mib=0 if mode == "ext4" else 192,
+           nv_metadata_reserve_mib=0 if mode == "ext4" else 32,
            virtqueues=8 if device == "nvme" else 1,
            iothreads=8 if device == "nvme" else 1,
            rtio_workers=(8 if device == "nvme" else 1) if mode == "rnvpce" else 0)

@@ -1,0 +1,43 @@
+--- a/kernel/src/fs/fs_impls/ext4/inode/mod.rs
++++ b/kernel/src/fs/fs_impls/ext4/inode/mod.rs
+@@ -1100,9 +1100,6 @@
+         };
+         if should_checkpoint {
+             self.append_file_checkpoint();
+-            if let Ok(fs) = self.fs() {
+-                fs.request_nv_migration_for_inode(u64::from(self.ino));
+-            }
+         }
+     }
+ 
+@@ -1891,9 +1888,12 @@
+             *self.async_claimed.write() = pages.iter().map(|(offset, _, _)| *offset).collect();
+             core::mem::take(&mut *pages)
+         };
++        if !claimed.is_empty() {
++            error!("ABLATION_DRAIN inode={} pages={}", self.ino, claimed.len());
++        }
+         let result = (|| {
+             while !claimed.is_empty() {
+-                let batch_len = claimed.iter().take_while(|(_, _, metadata)| !*metadata).count();
++                let batch_len = claimed.iter().take(32).take_while(|(_, _, metadata)| !*metadata).count();
+                 if batch_len != 0 && self.try_publish_staged_overwrites(&fs, &mut claimed[..batch_len])? {
+                     claimed.drain(..batch_len);
+                     continue;
+@@ -1988,7 +1988,7 @@
+                 drop(self.async_drain.read());
+                 continue;
+             }
+-            if pages.len() >= 32 {
++            if pages.len() >= 16384 {
+                 drop(pages);
+                 self.drain_async_writes()?;
+                 continue;
+@@ -2036,7 +2036,6 @@
+             reader.skip(copied);
+             self.record_file_write(offset as u64..(offset + copied) as u64);
+             drop(pages);
+-            fs.schedule_async_write(self);
+             return Ok(copied);
+         }
+     }

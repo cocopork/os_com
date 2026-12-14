@@ -7,7 +7,8 @@ ROOT_ART=${ROOT_ART:?set ROOT_ART to an existing writable result directory}
 BUILD_ROOT=${BUILD_ROOT:-/home/zn/asterinas-build-env/nvlog-comparison-20261120/build}
 ROOTFS=${ROOTFS:-/home/zn/asterinas-build-env/filebench-formal-20261126/nvlog-rootfs.ext4}
 TOOLS_IMAGE=${TOOLS_IMAGE:-os-com-recovery-tools:workspace-20261018}
-NVLOG_NVDIMM_SIZE=${NVLOG_NVDIMM_SIZE:-1026M}
+NVLOG_NVDIMM_SIZE=${NVLOG_NVDIMM_SIZE:-258M}
+FILEBENCH=${FILEBENCH:-}
 
 [[ -d $ROOT_ART && -O $ROOT_ART && -w $ROOT_ART ]] || exit 2
 [[ -f $BUILD_ROOT/bzImage && -f $BUILD_ROOT/rootfs-v5.ext4 ]] || exit 2
@@ -20,9 +21,9 @@ size_for() { [[ $1 == nvme ]] && echo 274877906944 || echo 274877890560; }
 queues_for() { [[ $1 == nvme ]] && echo 8 || echo 1; }
 workload_nfiles() {
     case "$1" in
-        fileserver) echo 1280 ;;
-        varmail) echo 2560 ;;
-        webserver-10r1w|webserver-1r1w) echo 2560 ;;
+        fileserver) echo 2048 ;;
+        varmail) echo 4096 ;;
+        webserver-10r1w|webserver-1r1w) echo 4096 ;;
         *) return 2 ;;
     esac
 }
@@ -44,6 +45,12 @@ prepare_rootfs() {
     debugfs -w -R "write $SCRIPT_DIR/nvlog-filebench.sh /opt/nvlog-filebench.sh" "$ROOTFS" >/dev/null
     debugfs -w -R "set_inode_field /opt/guest-init.sh mode 0100755" "$ROOTFS" >/dev/null
     debugfs -w -R "set_inode_field /opt/nvlog-filebench.sh mode 0100755" "$ROOTFS" >/dev/null
+    if [[ -n $FILEBENCH ]]; then
+        [[ -x $FILEBENCH ]] || { echo "missing Filebench binary: $FILEBENCH" >&2; return 2; }
+        debugfs -w -R "rm /usr/local/bin/filebench" "$ROOTFS" >/dev/null 2>&1 || true
+        debugfs -w -R "write $FILEBENCH /usr/local/bin/filebench" "$ROOTFS" >/dev/null
+        debugfs -w -R "set_inode_field /usr/local/bin/filebench mode 0100755" "$ROOTFS" >/dev/null
+    fi
 }
 
 preflight() {
@@ -76,7 +83,7 @@ run_guest() {
         -smp 64 -m 8G,slots=4,maxmem=16G -S \
         -qmp unix:/benchmark/qmp.sock,server=on,wait=off \
         -kernel /source/bzImage \
-        -append "root=/dev/vda rw init=/opt/guest-init.sh console=ttyS0 panic=-1 fb_case=$case_name fb_device=$device fb_workload=$workload fb_nfiles=$nfiles fb_filesize_kib=$filesize_kib fb_runtime=60 fb_repeat=$repeat" \
+        -append "root=/dev/vda rw init=/opt/guest-init.sh console=ttyS0 panic=-1 fb_case=$case_name fb_device=$device fb_workload=$workload fb_nfiles=$nfiles fb_filesize_kib=$filesize_kib fb_runtime=${TEST_RUNTIME:-60} fb_repeat=$repeat" \
         -drive file=/rootfs.ext4,if=none,format=raw,id=root,snapshot=on \
         -device virtio-blk-pci,drive=root \
         -drive if=none,format=raw,id=target,file=/dev/benchmark-target,cache=none,aio=threads \
@@ -126,7 +133,8 @@ path, case, device, workload, repeat, nfiles, size, dataset = sys.argv[1:]
 row = dict(case=case, device=device, mode="nvlog", workload=workload, repeat=int(repeat),
            threads=16, nfiles=int(nfiles), filesize_kib=int(size), dataset_mib=int(dataset),
            filesize_distribution="fixed", dram_cache_mib=64,
-           nvm_total_mib=1024, nv_data_cache_mib=512,
+           nvm_total_mib=256, nv_data_cache_mib=256,
+           nv_metadata_reserve_mib=0,
            virtqueues=8 if device == "nvme" else 1,
            iothreads=8 if device == "nvme" else 1, rtio_workers=0)
 open(path, "w").write(json.dumps(row, indent=2) + "\n")
@@ -175,13 +183,23 @@ run_selected_point() {
 }
 
 prepare_rootfs
-for device in nvme sata; do
-    for workload in fileserver varmail webserver-10r1w webserver-1r1w; do
-        for repeat in 1 2 3; do
-            run_selected_point "$device" "$workload" "$repeat"
+if [[ -n ${CASES:-} ]]; then
+    for case_name in $CASES; do
+        device=${case_name%%-*}
+        rest=${case_name#*-}; mode=${rest%%-*}; rest=${rest#*-}
+        [[ $mode == nvlog ]] || { echo "invalid NVLog case: $case_name" >&2; exit 2; }
+        repeat=${rest##*-r}; workload=${rest%-r*}
+        run_selected_point "$device" "$workload" "$repeat"
+    done
+else
+    for device in nvme sata; do
+        for workload in fileserver varmail webserver-10r1w webserver-1r1w; do
+            for repeat in 1 2 3; do
+                run_selected_point "$device" "$workload" "$repeat"
+            done
         done
     done
-done
+fi
 python3 "$SCRIPT_DIR/parse.py" "$ROOT_ART"
 python3 "$SCRIPT_DIR/summarize.py" "$ROOT_ART" | tee "$ROOT_ART/summary.txt"
 python3 "$SCRIPT_DIR/plot.py" "$ROOT_ART"

@@ -10,7 +10,8 @@ from matplotlib.patches import Patch
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULT_ROOT = ROOT / "raw" / "retest-low-metadata-20261208"
+CURRENT_NVME_ROOT = ROOT / "raw" / "retest-256m-2g-nvme-20261209"
+HISTORICAL_SATA_ROOT = ROOT / "raw" / "retest-low-metadata-20261208"
 OUTPUT = ROOT / "plots" / "filebench-ops-reference.png"
 
 WORKLOADS = ("fileserver", "varmail", "webserver-10r1w", "webserver-1r1w")
@@ -22,10 +23,28 @@ MODE_TO_SYSTEM = {"ext4": "EXT4", "nvlog": "NVLog", "rnvpce": "Achilles"}
 
 def load_results() -> dict[tuple[str, str, str], float]:
     values = {}
-    for mode, directory in (("ext4", "ext4"), ("nvlog", "nvlog"), ("rnvpce", "achilles")):
-        summary = RESULT_ROOT / directory / "summary.csv"
+
+    # The current NVMe run stores Asterinas EXT4 and Achilles together, while
+    # NVLog retains its Linux-specific runner and result directory.
+    for summary in (
+        CURRENT_NVME_ROOT / "asterinas" / "summary.csv",
+        CURRENT_NVME_ROOT / "nvlog" / "summary.csv",
+    ):
         with summary.open(newline="", encoding="utf-8") as stream:
             for row in csv.DictReader(stream):
+                if row["device"] != "nvme":
+                    continue
+                key = (row["device"], MODE_TO_SYSTEM[row["mode"]], row["workload"])
+                values[key] = float(row["ops_s_median"])
+
+    # SATA is intentionally not rerun in the 256 MiB experiment. Keep the
+    # previously published SATA bars until a matching SATA matrix is run.
+    for directory in ("ext4", "nvlog", "achilles"):
+        summary = HISTORICAL_SATA_ROOT / directory / "summary.csv"
+        with summary.open(newline="", encoding="utf-8") as stream:
+            for row in csv.DictReader(stream):
+                if row["device"] != "sata":
+                    continue
                 key = (row["device"], MODE_TO_SYSTEM[row["mode"]], row["workload"])
                 values[key] = float(row["ops_s_median"])
     return values
